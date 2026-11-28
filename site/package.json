@@ -8,10 +8,11 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build && node scripts/check-links.mjs",
+    "build": "astro build && node scripts/check-links.mjs && node scripts/check-csp.mjs",
     "preview": "astro preview",
     "check": "astro check",
     "check:links": "node scripts/check-links.mjs",
+    "check:csp": "node scripts/check-csp.mjs",
     "test:releases": "node --test tests/releases-core.test.mjs tests/markdown-core.test.mjs",
     "astro": "astro"
   },
