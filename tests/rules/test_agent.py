@@ -493,10 +493,10 @@ def test_suppression_next_to_a_finding_is_reported_once() -> None:
     ignore = "# codeveto-ignore: hygiene/conflict-marker -- fixture"
     new = f"<<<<<<< HEAD  {ignore}\na\n=======\nb\n>>>>>>> x\n"
     result = _review(FileChange.from_texts("notes.py", old, new))
-    # The engine proposes the ignore at the conflict marker's severity; the rule's
-    # own warning for the comment lands on the same line, so one finding remains.
-    lines = [f.line for f in result.findings if f.rule == "agent/suppression-added"]
-    assert lines == [1]
+    # The engine proposes the ignore at the conflict marker's severity; it wins over
+    # the rule's own warning for the same comment line, which is reported once.
+    found = [f for f in result.findings if f.rule == "agent/suppression-added"]
+    assert [(f.line, f.severity.value) for f in found] == [(1, "error")]
     assert [p.why for p in result.proposed_ignores] == ["added-by-change"]
     assert 1 in [f.line for f in result.findings if f.rule == "hygiene/conflict-marker"]
 

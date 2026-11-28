@@ -179,3 +179,37 @@ def test_suppression_added_uses_the_lowered_severity() -> None:
     assert by_rule == {"demo/level": Severity.WARNING, "agent/suppression-added": Severity.WARNING}
     assert [p.severity for p in result.proposed_ignores] == [Severity.WARNING]
     assert result.verdict is Verdict.CLEAR
+
+
+def _suppression_rule_that_reports_comments(reg: Registry) -> None:
+    """Like the agent pack's rule: its own warning on every ignore comment line."""
+
+    @reg.rule(id="agent/suppression-added", severity="error", **_TEXT)  # type: ignore[arg-type]
+    def own(ctx: FileContext) -> Iterator[Hit]:
+        for number, text in ctx.changed_lines():
+            if "codeveto-ignore" in text:
+                yield Hit(number, evidence="codeveto-ignore", severity=Severity.WARNING)
+
+
+def test_suppression_proposal_outranks_the_rules_own_warning() -> None:
+    reg = Registry()
+    level_rule(reg)
+    _suppression_rule_that_reports_comments(reg)
+    added = "# codeveto-ignore: demo/level -- later\nE:danger\n"
+    result = run(cs(FileChange.from_texts("a.py", None, added)), reg)
+    suppression = [f for f in result.findings if f.rule == "agent/suppression-added"]
+    assert [(f.line, f.severity, f.blocking) for f in suppression] == [(1, Severity.ERROR, True)]
+    assert suppression[0].evidence == "demo/level"  # the engine's proposal, not the own hit
+    assert result.verdict is Verdict.VETOED
+
+
+def test_suppression_own_warning_stays_without_a_finding_or_above_a_weaker_one() -> None:
+    reg = Registry()
+    level_rule(reg)
+    _suppression_rule_that_reports_comments(reg)
+    alone = "# codeveto-ignore: demo/level -- later\nplain\n"
+    weaker = "# codeveto-ignore: demo/level -- later\nN:minor\n"
+    for text in (alone, weaker):
+        result = run(cs(FileChange.from_texts("a.py", None, text)), reg)
+        suppression = [f for f in result.findings if f.rule == "agent/suppression-added"]
+        assert [(f.line, f.severity) for f in suppression] == [(1, Severity.WARNING)]

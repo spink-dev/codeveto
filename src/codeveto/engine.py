@@ -76,7 +76,9 @@ Order of work:
    and the covered line is not a pure insertion. Any other ignore next to a
    finding becomes a :class:`ProposedIgnore` and the finding stays; when
    ``agent/suppression-added`` is registered and enabled, each added or
-   edited one also raises that rule at the finding's severity.
+   edited one also raises that rule at the finding's severity. When the rule
+   itself reported the comment's line (its own, weaker hit), the finding with
+   the higher severity is kept, so the line is reported once.
 8. Redaction: every secret any hit marked (``Hit.redact``) is replaced by
    ``[redacted]`` in every snippet, message, evidence, proposed-ignore text
    and coverage reason the result carries. Paths are not redacted: a secret
@@ -1372,10 +1374,19 @@ class _Finisher:
                 config[id(raw)] = reason
         honoured = self.inline([r for r in raws if id(r) not in config])
         for raw in self.suppression_findings():
-            if raw.key in seen:
-                continue
-            seen[raw.key] = len(raws)
-            raws.append(raw)
+            at = seen.get(raw.key)
+            if at is not None:
+                # The rule may report the same comment itself (as a warning); the
+                # proposal carries the ignored finding's severity, so the higher wins.
+                current = raws[at]
+                if raw.severity <= current.severity:
+                    continue
+                config.pop(id(current), None)
+                honoured.pop(id(current), None)
+                raws[at] = raw
+            else:
+                seen[raw.key] = len(raws)
+                raws.append(raw)
             reason = self.config_reason(raw)
             if reason is not None:
                 config[id(raw)] = reason
