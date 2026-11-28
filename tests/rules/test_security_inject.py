@@ -899,3 +899,43 @@ def test_php_method_sql_sink_with_safe_values_stays_silent() -> None:
         '  $db->prepare("SELECT * FROM t WHERE id = ?");\n}\n'
     )
     assert [h for h in _hits("app/a.php", text) if h[0] == "sql-interpolation"] == []
+
+
+def test_sink_wrapping_another_sink_reports_only_the_inner_one() -> None:
+    text = (
+        "<?php\nfunction f($wpdb, $t, $id) {\n"
+        "  $n = $wpdb->get_var(\n"
+        "    $wpdb->prepare(\"SELECT COUNT(1) FROM t WHERE a = '$t' AND id = %d\", $id)\n"
+        "  );\n"
+        "  $sql = $wpdb->prepare(\"SELECT x FROM t WHERE a = '$t' AND id = %d\", $id);\n"
+        "  $r = $wpdb->get_var($sql);\n"
+        '  $r = $wpdb->get_var($wpdb->prepare("SELECT x FROM t WHERE id = %d", $id) . " AND $t");\n'
+        "}\n"
+    )
+    assert [h[1] for h in _hits("app/a.php", text) if h[0] == "sql-interpolation"] == [4, 6, 8]
+
+
+_PHP_IN_LIST = (
+    "<?php\nfunction f($wpdb, $ids) {\n"
+    '  return $wpdb->get_results("SELECT * FROM t WHERE id IN (" . {value} . ")");\n}\n'
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "implode(',', array_map('intval', $ids))",
+        "implode(',', array_map('absint', $ids))",
+        "implode(',', array_fill(0, count($ids), '%d'))",
+        "implode(\"', '\", esc_sql($ids))",
+    ],
+)
+def test_php_lists_of_safe_values_are_silent(value: str) -> None:
+    text = _PHP_IN_LIST.replace("{value}", value)
+    assert [h for h in _hits("app/a.php", text) if h[0] == "sql-interpolation"] == []
+
+
+@pytest.mark.parametrize("value", ["implode(',', $ids)", "implode(',', array_map('trim', $ids))"])
+def test_php_lists_of_other_values_are_reported(value: str) -> None:
+    text = _PHP_IN_LIST.replace("{value}", value)
+    assert ("sql-interpolation", 3, "error") in _hits("app/a.php", text)

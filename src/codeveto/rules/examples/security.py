@@ -1429,6 +1429,21 @@ _SQL_NEW = [
     good(
         "src/OrderRepository.php",
         "<?php\n"
+        "function byIds($wpdb, $ids) {\n"
+        "    $rows = $wpdb->get_results(\n"
+        '        $wpdb->prepare("SELECT * FROM orders WHERE id IN (" . '
+        "implode(',', array_fill(0, count($ids), '%d')) . \")\", $ids)\n"
+        "    );\n"
+        '    $wpdb->query("DELETE FROM carts WHERE id IN (" . '
+        "implode(',', array_map('intval', $ids)) . \")\");\n"
+        "    return $rows;\n"
+        "}\n",
+        note="PHP: placeholder and intval lists are safe; the outer call of a nested "
+        "prepare() is not reported again.",
+    ),
+    good(
+        "src/OrderRepository.php",
+        "<?php\n"
         "function find($wpdb, $id) {\n"
         '    $sql = $wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d", $id);\n'
         '    $one = $wpdb->get_row("SELECT * FROM orders WHERE id = " . (int) $id);\n'

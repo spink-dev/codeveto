@@ -780,17 +780,54 @@ def _strip_calls(rest: str, heads: re.Pattern[str]) -> str:
     return rest
 
 
+_PHP_LIST_CALL = re.compile(r"(?<![\w$>:\\])(array_map|array_fill)\s*\(")
+_PHP_SAFE_MAP = frozenset({"intval", "absint", "floatval", "esc_sql"})
+"""``array_map`` callbacks whose results cannot inject."""
+_PHP_SAFE_IMPLODE = re.compile(r"(?<![\w$>:\\])(?:implode|join)\s*\(\s*\x01\s*,\s*0\s*\)")
+"""``implode(',', x)`` of a safe array (``x`` already reduced to ``0``)."""
+
+
+def _php_safe_lists(f: _File, e: _Expr) -> str:
+    """``e.rest`` with each array of safe values replaced by ``0``.
+
+    ``array_map('intval', $ids)`` casts every element; ``array_fill(0, $n, '%s')``
+    is a list of placeholders. Read right to left, so the sentinels before a call
+    still line up with ``e.strings``.
+    """
+    rest = e.rest
+    sentinels = (_S, _I, _T)
+    for m in reversed(list(_PHP_LIST_CALL.finditer(rest))):
+        close = _close(rest, m.end() - 1)
+        if close is None:
+            continue
+        args = [rest[a:b].strip() for a, b in _split(rest, m.end(), close)]
+        if m.group(1) == "array_map":
+            k = sum(rest.count(c, 0, m.end()) for c in sentinels)
+            ok = (
+                len(args) >= 2
+                and args[0] == _S
+                and k < len(e.strings)
+                and f.content(e.strings[k]).strip() in _PHP_SAFE_MAP
+            )
+        else:
+            ok = len(args) == 3 and args[2] == _S
+        if ok:
+            rest = rest[: m.start()] + "0" + rest[close + 1 :]
+    return rest
+
+
 def _lkind(f: _File, e: _Expr) -> str | None:
     """``_kind`` read with the syntax of ``f``'s language."""
     lang = f.lang
     if lang not in _NEW_LANGS:
         return _kind(e)
-    rest = e.rest
+    rest = _php_safe_lists(f, e) if lang == "php" else e.rest
     safe = _SAFE_CALLS_NEW.get(lang)
     if safe is not None:
         rest = _strip_calls(rest, safe)
     if lang == "php":
         rest = _PHP_CAST.sub("0", rest)
+        rest = _PHP_SAFE_IMPLODE.sub("0", rest)
     if lang == "powershell":
         rest = _PS_LITERALS.sub("0", rest)
     rest = _CONST_MEMBER["arrow" if lang in ("php", "perl") else "dot"].sub("0", rest)
@@ -1872,6 +1909,31 @@ _SWIFT_SAFE_LABEL = re.compile(r"\A\s*(?:literal|arguments)\s*:")
 """GRDB ``literal:`` (an SQL literal with bound values) and ``arguments:``."""
 
 
+_SQL_RECEIVER = re.compile(
+    r"(?:(?:\$[A-Za-z_]\w{0,63}|[A-Za-z_\\][\w\\]{0,127})"
+    r"(?:\s{0,8}(?:->|::)\s{0,8}[A-Za-z_]\w{0,63}(?:\s{0,8}\([^()]{0,200}\))?){0,8}\s{0,8})?"
+)
+"""The receiver of a PHP or Perl method sink (``$wpdb``, ``$this->db``, ``DB::connection('x')``)."""
+_SQL_NESTED_LANGS = frozenset({"php", "perl"})
+
+
+def _whole_sql_call(f: _File, code: str, a: int, b: int) -> bool:
+    """``code[a:b]`` is one call of another SQL sink (``get_var($wpdb->prepare(...))``).
+
+    That sink reads its own arguments and reports them, so the outer one need not.
+    """
+    if f.lang not in _SQL_NESTED_LANGS:
+        return False
+    end = len(code[:b].rstrip())
+    a += len(code[a:end]) - len(code[a:end].lstrip())
+    for m in _SQL_SINKS[f.lang].finditer(code, a, end):
+        if not _SQL_RECEIVER.fullmatch(code, a, m.start()):
+            continue
+        close = _close(code, m.end() - 1)
+        return close is not None and close + 1 == end
+    return False
+
+
 def _sql_args(
     f: _File, view: _View, m: re.Match[str], *, strict: bool = True
 ) -> tuple[str, int, list[tuple[int, int]]] | None:
@@ -1980,6 +2042,8 @@ def _sql_text(f: _File) -> Iterator[Hit]:
             for a, b in args:
                 if f.lang == "swift" and _SWIFT_SAFE_LABEL.match(view.code[a:b]):
                     continue
+                if _whole_sql_call(f, view.code, a, b):
+                    continue
                 found = _sql_arg(f, view, env, a, b, fragment=is_fragment, loose=loose)
                 if (
                     found is not None
@@ -2031,7 +2095,7 @@ def _sql_arg(
     elif not _SIMPLE_PATH.match(e.rest):
         return None
     pieces = env.lookup(key)
-    if not pieces:
+    if not pieces or all(_whole_sql_call(f, p.stmt.masked, p.start, p.end) for p in pieces):
         return None
     if fragment:
         exprs = _binding_exprs(f, pieces)
