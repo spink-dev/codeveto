@@ -70,8 +70,8 @@ and the trust anchor commit are trusted.
 - **Configuration and trust** ([SPEC 7](docs/SPEC.md#7-configuration-and-trust-model)):
   configuration comes only from built-in defaults, the repository's `.codeveto.toml` at
   the trust anchor, user config outside the repository, and the command line. Repository
-  config may only tighten the policy or add specific path ignores; non-waivable rules
-  cannot be turned off by it. Repository text is never used as instructions.
+  config may tighten the policy, add specific path ignores, and disable or downgrade
+  waivable rules (each a reported weakening); non-waivable rules cannot be turned off by it. Repository text is never used as instructions.
 - **AI layer** ([SPEC 9](docs/SPEC.md#9-ai-layer)): packets are redacted before they are
   sent and sensitive paths are never included; the system prompt is fixed in the package;
   every AI finding must belong to the current run and quote a changed line exactly, and AI
