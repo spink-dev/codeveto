@@ -1,0 +1,13 @@
+from decimal import ROUND_HALF_UP, Decimal
+
+VAT = Decimal("0.20")
+
+
+def with_vat(net: Decimal) -> Decimal:
+    """Gross price, rounded to whole pence."""
+    gross = net * (1 + VAT)
+    return gross.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def discount(price: Decimal, percent: int) -> Decimal:
+    return price * (100 - percent) / 100

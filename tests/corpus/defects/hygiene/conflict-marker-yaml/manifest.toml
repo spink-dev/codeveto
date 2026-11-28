@@ -1,0 +1,18 @@
+description = "A merge left both versions of a setting in a YAML config"
+
+[[files]]
+path = "config/app.yaml"
+old = "app.old.yaml.txt"
+new = "app.new.yaml.txt"
+
+[[hits]]
+rule = "hygiene/conflict-marker"
+line = 5
+
+[[hits]]
+rule = "hygiene/conflict-marker"
+line = 7
+
+[[hits]]
+rule = "hygiene/conflict-marker"
+line = 9

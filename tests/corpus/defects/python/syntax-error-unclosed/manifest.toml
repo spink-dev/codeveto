@@ -1,0 +1,10 @@
+description = "An edit leaves a call unclosed in a module that parsed before"
+
+[[files]]
+path = "src/inventory/pricing.py"
+old = "pricing.old.py.txt"
+new = "pricing.new.py.txt"
+
+[[hits]]
+rule = "python/syntax-error"
+line = 9

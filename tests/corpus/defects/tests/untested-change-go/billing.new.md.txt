@@ -1,0 +1,3 @@
+# Billing
+
+Invoices are summed in cents and never go below zero.

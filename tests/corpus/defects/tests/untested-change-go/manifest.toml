@@ -1,0 +1,16 @@
+description = "Go business logic changes while its test file stays untouched"
+
+[[files]]
+path = "internal/billing/invoice.go"
+old = "invoice.old.go.txt"
+new = "invoice.new.go.txt"
+
+[[files]]
+path = "docs/billing.md"
+old = "billing.old.md.txt"
+new = "billing.new.md.txt"
+
+[[hits]]
+rule = "tests/untested-change"
+path = "internal/billing/invoice.go"
+line = 12
