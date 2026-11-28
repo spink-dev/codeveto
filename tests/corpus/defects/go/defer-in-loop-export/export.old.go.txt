@@ -1,0 +1,17 @@
+// Package export writes reports to disk.
+package export
+
+import (
+	"fmt"
+	"os"
+)
+
+// WriteAll writes one file per report.
+func WriteAll(dir string, reports map[string][]byte) error {
+	for name, body := range reports {
+		if err := os.WriteFile(dir+"/"+name, body, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	return nil
+}

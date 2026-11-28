@@ -1,0 +1,18 @@
+description = "Switching to os.Create defers every Close to the end of the loop and drops Sync's error"
+
+[[files]]
+path = "internal/export/export.go"
+old = "export.old.go.txt"
+new = "export.new.go.txt"
+
+[[hits]]
+rule = "go/defer-in-loop"
+line = 16
+
+[[hits]]
+rule = "go/print-debug"
+line = 17
+
+[[hits]]
+rule = "go/ignored-error"
+line = 21
