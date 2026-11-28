@@ -659,7 +659,7 @@ class _CLexer(_Base):
         self.nested = lang in ("rust", "kotlin")
         self.no_regex_before = 0
         code = "/'\"{}"
-        if lang in ("javascript", "typescript", "go"):
+        if lang in ("javascript", "typescript", "go", "kotlin"):
             code += "`"
         if self.js:
             code += "()"
@@ -787,6 +787,8 @@ class _CLexer(_Base):
         if c == "'":
             return self._squote(fr, pos)
         if c == "`":
+            if self.lang == "kotlin":
+                return self._kt_backtick(pos)
             if self.lang == "go":
                 close = text.find("`", pos + 1, end)
                 if close < 0:
@@ -937,6 +939,11 @@ class _CLexer(_Base):
             ):
                 return word, s
         return "", pos
+
+    def _kt_backtick(self, pos: int) -> int:
+        # A Kotlin backtick name is code; it ends at the next backtick on the line.
+        close = self.text.find("`", pos + 1, self.eol(pos))
+        return pos + 1 if close < 0 else close + 1
 
     def _dquote(self, stack: list[_CFrame], fr: _CCode, pos: int) -> int:
         text, end = self.text, self.end

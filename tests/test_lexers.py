@@ -636,6 +636,35 @@ def test_kotlin_nested_comments() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "fun `it's an {enigma} '{0}'`() {}\n",
+        'fun `say "hi" {here}`() {}\n',
+        "val x = `don't`.length\n",
+    ],
+)
+def test_kotlin_backtick_names_are_code(text: str) -> None:
+    clean("kotlin", text)
+    assert strs("kotlin", text) == []
+    assert masked("kotlin", text) == text
+
+
+@pytest.mark.parametrize("language", ["kotlin", "scala", "swift"])
+def test_backtick_names_before_char_and_string(language: str) -> None:
+    char = "'c'" if language != "swift" else '"c"'
+    text = f'val `it\'s "q"` = {char}; val t = "s"\n'
+    clean(language, text)
+    kinds = [src for _, src in strs(language, text)]
+    assert kinds == [char, '"s"']
+
+
+def test_kotlin_unclosed_backtick_keeps_char_literal() -> None:
+    text = "val a = `open 'c'\nval b = 'd'\n"
+    clean("kotlin", text)
+    assert strs("kotlin", text) == [("char", "'c'"), ("char", "'d'")]
+
+
 # --- Shell and Dockerfile ---------------------------------------------------------------
 
 
