@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+import time
+
+import pytest
+
+from codeveto import languages
 from codeveto.engine import DefaultPolicy, EngineResult, review
 from codeveto.model import Changeset, FileChange
 from codeveto.rules import load_rules
-from codeveto.rules.config import json_duplicates, parse_json, strip_jsonc
+from codeveto.rules.base import FileContext
+from codeveto.rules.config import (
+    _pick,
+    _RepeatedKeys,
+    duplicate_json_key,
+    is_jsonc,
+    json_duplicates,
+    parse_json,
+    strip_jsonc,
+)
 
 REGISTRY = load_rules()
 
@@ -155,3 +169,101 @@ def test_tab_before_a_block_key_or_entry_only() -> None:
     assert _hits("c/a.yaml", "foo:\n \tbar\n") == []
     assert _hits("c/a.yaml", "\t{}\n") == []
     assert _hits("c/a.yaml", "\t[\n\t]\n") == []
+
+
+# --- duplicate-json-key fast path (0.2.1) ------------------------------------------------
+
+
+def _ctx(path: str, new: str, old: str | None = None) -> FileContext:
+    change = FileChange.from_texts(path, old, new)
+    info = languages.classify(path, text=new)
+    changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+    return FileContext(change, info.language, info.file_class, changeset)
+
+
+def _tokenizer_only(ctx: FileContext) -> list[tuple[int | None, str, str | None]]:
+    """The 0.2.0 rule body: every decision by the tokenizer, no fast path."""
+    new = ctx.new_text or ""
+    jsonc = is_jsonc(ctx.path, ctx.language)
+    if parse_json(new, jsonc=jsonc)[1] is not None:
+        return []
+    return [
+        (
+            _pick(ctx, first.line, again.line),
+            f"Duplicate key {first.key!r} (lines {first.line} and {again.line})",
+            ".".join((*first.path, first.key)),
+        )
+        for first, again in json_duplicates(new, jsonc=jsonc)
+    ]
+
+
+def _nest(depth: int, inner: str) -> str:
+    return '{"n": ' * (depth - 1) + inner + "}" * (depth - 1)
+
+
+_TRICKY_JSON = [
+    ("c/a.json", '{"a": 1, "b": 2}\n', None),
+    ("c/a.json", '{"a": 1, "\\u0061": 2}\n', None),  # equal once decoded
+    ("c/a.json", '{"\\u00e9": 1, "\u00e9": 2}\n', None),
+    ("c/a.json", '{"\\/": 1, "/": 2}\n', None),
+    ("c/a.json", '{"a\\"b": 1, "a\\"b": 2}\n', None),  # an escaped quote in the key
+    ("c/a.json", '{"\\ud800": 1, "\\ud800": 2}\n', None),  # a lone surrogate
+    ("c/a.json", '{"a": 1, "A": 2, "a ": 3}\n', None),
+    ("c/a.json", '{"x": {"a": 1, "b": {"a": 2}}, "y": [{"a": 1}, {"a": 2}]}\n', None),
+    ("c/a.json", '{\n  "x": {\n    "a": 1,\n    "a": 2\n  }\n}\n', None),  # nested
+    ("c/a.json", '[{"a": 1}, {"a": 3, "a": 4}]\n', None),
+    ("c/a.json", '{"//": "one", "//": "two", "a": 1}\n', None),  # npm comment keys
+    ("c/a.json", '{"a": "{\\"a\\": 1, \\"a\\": 2}"}\n', None),  # braces inside a string
+    ("c/a.json", '\ufeff{"a": 1,\n "a": 2}\n', None),  # byte order mark
+    # Only the old side repeats a key; a repeat kept from the old side; the first changed.
+    ("c/a.json", '{\n  "a": 1\n}\n', '{\n  "a": 1,\n  "a": 2\n}\n'),
+    ("c/a.json", '{\n  "a": 1,\n  "a": 2,\n  "b": 3\n}\n', '{\n  "a": 1,\n  "a": 2\n}\n'),
+    ("c/a.json", '{\n "a": 9,\n "b": 2,\n "a": 3\n}\n', '{\n "x": 1,\n "b": 2,\n "a": 3\n}\n'),
+    # JSON with comments: keys in comments do not count, trailing commas are allowed.
+    ("tsconfig.json", '{\n  // "a": 0,\n  "a": 1, /* "a": 2 */\n  "b": 2,\n}\n', None),
+    ("tsconfig.json", '{\n  // c\n  "a": 1,\n  "a": 2,\n}\n', None),
+    ("c/a.json", '{\n  // c\n  "a": 1,\n  "a": 2\n}\n', None),  # comments in strict JSON
+    # Invalid JSON: neither reports.
+    ("c/a.json", '{"a": 1, "a": 2\n', None),
+    ("c/a.json", '{"a": 1, "a": 2,}\n', None),
+    ("c/a.json", '{"a": 1, "a": 2}\n{"b": 1}\n', None),
+    ("c/a.json", '{"a": NaN, "a": 2}\n', None),  # Python's parser accepts NaN: reported
+    # Nesting at and past the 512 limit, and past the tokenizer's 64-level path cap.
+    ("c/a.json", _nest(512, '{"k": 1, "k": 2}') + "\n", None),
+    ("c/a.json", _nest(513, '{"k": 1, "k": 2}') + "\n", None),
+    ("c/a.json", _nest(64, '{"k": 1, "k": 2}') + "\n", None),
+    ("c/a.json", _nest(65, '{"k": 1, "k": 2}') + "\n", None),
+    ("c/a.json", _nest(200, '{"k": 1, "j": 2}') + "\n", None),
+]
+
+
+@pytest.mark.parametrize(("path", "new", "old"), _TRICKY_JSON)
+def test_duplicate_json_fast_path_agrees_with_the_tokenizer(
+    path: str, new: str, old: str | None
+) -> None:
+    ctx = _ctx(path, new, old)
+    hits = [(h.line, h.message, h.evidence) for h in duplicate_json_key(ctx)]
+    assert hits == _tokenizer_only(ctx)
+    # The proof itself: no repeat in the C parse means no duplicate from the tokenizer.
+    jsonc = is_jsonc(path, ctx.language)
+    repeated = _RepeatedKeys()
+    error = parse_json(new, jsonc=jsonc, object_pairs_hook=repeated)[1]
+    assert error == parse_json(new, jsonc=jsonc)[1]
+    if error is None:
+        assert repeated.found or not list(json_duplicates(new, jsonc=jsonc))
+
+
+def test_duplicate_json_key_is_fast_on_large_data_without_repeats() -> None:
+    # The 0.1.0 worst case in small: many short objects and strings and no repeated key,
+    # as in wazero's spec-test vectors. 4 MiB: 0.18 s with the fast path, 0.7 s without.
+    row = (
+        '{"type": "assert_return", "line": %d, "action": {"type": "invoke", "field": "eq", '
+        '"args": [{"type": "v128", "lane_type": "f32", "value": ["1", "2", "3", "4"]}]}, '
+        '"expected": [{"type": "v128", "lane_type": "i32", "value": ["0", "0", "0", "0"]}]}'
+    )
+    rows = ",\n".join(row % i for i in range(17_000))
+    text = '{"source_filename": "x.wast",\n "commands": [\n' + rows + "\n]}\n"
+    ctx = _ctx("spec/vectors.json", text)
+    started = time.perf_counter()
+    assert list(duplicate_json_key(ctx)) == []
+    assert time.perf_counter() - started < 0.5

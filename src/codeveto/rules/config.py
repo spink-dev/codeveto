@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 from codeveto import jsonsafe, languages, lexers
 from codeveto.lexers import LineIndex
@@ -107,13 +108,21 @@ class JsonError:
     message: str
 
 
-def parse_json(text: str, *, jsonc: bool) -> tuple[object, JsonError | None]:
-    """Parse JSON (or JSONC); the error carries the 1-based line where parsing stopped."""
+def parse_json(
+    text: str,
+    *,
+    jsonc: bool,
+    object_pairs_hook: Callable[[list[tuple[str, Any]]], Any] | None = None,
+) -> tuple[object, JsonError | None]:
+    """Parse JSON (or JSONC); the error carries the 1-based line where parsing stopped.
+
+    ``object_pairs_hook`` goes to :func:`json.loads`: it changes the value, never the error.
+    """
     body = text.removeprefix("﻿")
     if jsonc:
         body = strip_jsonc(body)
     try:
-        return jsonsafe.loads(body), None
+        return jsonsafe.loads(body, object_pairs_hook=object_pairs_hook), None
     except json.JSONDecodeError as exc:
         return None, JsonError(max(exc.lineno, 1), exc.msg)
     except (ValueError, RecursionError, MemoryError) as exc:
@@ -190,6 +199,24 @@ def json_duplicates(text: str, *, jsonc: bool) -> Iterator[tuple[JsonKey, JsonKe
             seen[(key.obj, key.key)] = key
         elif not key.key.startswith("//"):  # npm's "//" comment keys repeat by design
             yield first, key
+
+
+class _RepeatedKeys:
+    """``object_pairs_hook`` noting whether any object repeats a decoded key (values dropped).
+
+    :func:`json_keys` compares decoded keys too, object by object, so on a
+    document that parses no repeat here means :func:`json_duplicates` finds
+    none: the C parser proves the common case, the tokenizer decides the rest.
+    """
+
+    __slots__ = ("found",)
+
+    def __init__(self) -> None:
+        self.found = False
+
+    def __call__(self, pairs: list[tuple[str, Any]]) -> None:
+        if not self.found and len(dict(pairs)) != len(pairs):
+            self.found = True
 
 
 # --- Anchoring ---------------------------------------------------------------------------
@@ -324,8 +351,11 @@ def duplicate_json_key(ctx: FileContext) -> Iterator[Hit]:
     if not new or not ctx.added_lines or _fixture(ctx.path):
         return
     jsonc = is_jsonc(ctx.path, ctx.language)
-    if parse_json(new, jsonc=jsonc)[1] is not None:
+    repeated = _RepeatedKeys()
+    if parse_json(new, jsonc=jsonc, object_pairs_hook=repeated)[1] is not None:
         return
+    if not repeated.found:
+        return  # no object repeats a decoded key, so the tokenizer finds no duplicate
     for first, again in json_duplicates(new, jsonc=jsonc):
         where = ".".join((*first.path, first.key))
         yield Hit(
