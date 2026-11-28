@@ -49,6 +49,7 @@ __all__ = [
     "YamlScalar",
     "YamlSeq",
     "parse",
+    "templated",
     "to_python",
 ]
 
@@ -199,6 +200,28 @@ class YamlResult:
 
 def _key_text(key: YamlScalar | YamlAlias) -> str:
     return "*" + key.name if isinstance(key, YamlAlias) else key.value
+
+
+_TEMPLATE = re.compile(r"(?<![$\\])\{\{|\{%")
+
+
+_COMMENT_START = re.compile(r"(?:^|[ \t])#")
+
+
+def templated(text: str) -> bool:
+    """Does ``text`` hold template markup that is rendered before YAML is read?
+
+    A ``{{`` or ``{%`` (Helm charts, Jinja, Ansible) outside a YAML comment;
+    a GitHub expression ``${{`` and an escaped ``\\{{`` do not count. Such a
+    file is not YAML until it is rendered, so its syntax errors and
+    unsupported constructs are expected. A marker only in a comment does not
+    make a file a template.
+    """
+    for line in text.splitlines():
+        comment = _COMMENT_START.search(line)
+        if _TEMPLATE.search(line, 0, len(line) if comment is None else comment.start()):
+            return True
+    return False
 
 
 def to_python(node: YamlNode | None) -> object:

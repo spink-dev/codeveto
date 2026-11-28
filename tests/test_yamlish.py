@@ -674,3 +674,21 @@ def test_resolver_follows_aliases_and_merge_keys_without_copying() -> None:
     assert nodes.scalar(nodes.get(c, "k")) is root.get("base").entries[0].value  # type: ignore[union-attr]
     assert nodes.scalar(nodes.get(c, "own")).value == "2"  # type: ignore[union-attr]
     assert nodes.deref(root.get("d")) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("a: {{ .Values.x }}\n", True),
+        ("{%- if x %}\na: 1\n{% endif %}\n", True),
+        ("run: echo ${{ github.sha }}\n", False),  # a GitHub expression
+        ("a: \\{{ literal\n", False),
+        ("a: {b: 1}\n", False),
+        ("a: 1  # {{ only in a comment }}\n# {% raw %}\n", False),
+        ("a: '{{ x }}'  # c\n", True),
+    ],
+)
+def test_templated(text: str, expected: bool) -> None:
+    from codeveto.yamlish import templated
+
+    assert templated(text) is expected
