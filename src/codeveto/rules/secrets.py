@@ -885,8 +885,16 @@ def _local_or_example(host: str) -> bool:
 
 
 def real_url_password(match: re.Match[str], strict_hosts: bool = True) -> bool:
-    """Is the password of a ``scheme://user:password@host`` match a real literal?"""
+    """Is the password of a ``scheme://user:password@host`` match a real literal?
+
+    The password runs to the last ``@`` before the host, so an unencoded ``@``
+    in it does not cut it short.
+    """
     user, password, host = match.group("user"), match.group("password"), match.group("host")
+    return _real_password(user, password, host, strict_hosts)
+
+
+def _real_password(user: str, password: str, host: str, strict_hosts: bool = True) -> bool:
     if is_placeholder(password) or password == user or user.lower() == "anonymous":
         return False  # anonymous FTP-style logins take an e-mail address, not a secret
     if password.isdigit() and len(password) <= 5:
@@ -902,6 +910,61 @@ def real_url_password(match: re.Match[str], strict_hosts: bool = True) -> bool:
     return True
 
 
+# A password in a URL's query (JDBC, ODBC-style URLs): scheme://host...?password=value.
+_QUERY_PASSWORD = re.compile(
+    r"(?<![A-Za-z0-9+.:-])[A-Za-z][A-Za-z0-9+.:-]{1,30}://"
+    r"(?P<host>\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9._~-]{1,253})"
+    r"[^\s\"'`<>]{0,512}?[?&;](?i:password|passwd|pwd)="
+    r"(?P<password>[^&;\s\"'`<>#]{1,256})"
+)
+_QUERY_USER = re.compile(r"[?&;](?i:user|username|uid)=(?P<user>[^&;\s\"'`<>#]{1,128})")
+
+# ADO.NET, ODBC, libpq and Azure connection strings: Key=Value pairs.
+_CONN_SECRET = re.compile(
+    r"(?:^|(?<=[;\"'`\s]))(?P<key>(?i:password|pwd|accountkey|sharedaccesskey))"
+    r"[ \t]{0,3}=[ \t]{0,3}(?P<value>\{[^}\r\n]{1,256}\}|[^;\"'`\s{][^;\"'`\s]{0,255})"
+)
+_CONN_KEY = re.compile(
+    r"(?:^|[;\"'`\s])(?i:server|data source|host|hostname|address|addr|user id|uid|user|"
+    r"accountname|endpoint|database|initial catalog|dbname|defaultendpointsprotocol|"
+    r"sharedaccesskeyname)[ \t]{0,3}="
+)
+_CONN_HOST = re.compile(
+    r"(?:^|[;\"'`\s])(?i:server|data source|host|hostname|address|addr)[ \t]{0,3}=[ \t]{0,3}"
+    r"(?:tcp:)?(?P<host>[^;,\\\"'`\s]{1,253})"
+)
+_DEV_STORAGE = ("devstoreaccount1", "usedevelopmentstorage")
+
+
+def _query_passwords(line: str, match: re.Match[str]) -> tuple[int, int] | None:
+    """The span of a real password in a URL's query (``?user=app&password=...``)."""
+    password, host = match.group("password"), match.group("host")
+    user = _QUERY_USER.search(line, match.start(), match.end())
+    name = user.group("user") if user is not None else ""
+    if not _real_password(name, password, host):
+        return None
+    return match.span("password")
+
+
+def _connection_secret(line: str, match: re.Match[str]) -> bool:
+    """Is a ``Password=...`` match a literal secret in a real connection string?"""
+    if _CONN_KEY.search(line) is None or ";" not in line:
+        return False
+    lowered = line.lower()
+    if any(marker in lowered for marker in _DEV_STORAGE):
+        return False  # the Azurite and storage-emulator account, published by Microsoft
+    value = match.group("value").strip("{}")
+    if is_placeholder(value) or (value.isdigit() and len(value) <= 5):
+        return False
+    host = _CONN_HOST.search(line)
+    if host is None:
+        return True
+    name = host.group("host").lower()
+    if name.startswith("(localdb)") or name in (".", "(local)"):
+        return False
+    return _real_password("", value, name.split(":", 1)[0])
+
+
 # --- Assignments ------------------------------------------------------------------
 
 _ASSIGNMENT = re.compile(
@@ -911,6 +974,13 @@ _ASSIGNMENT = re.compile(
     r"(?:(?P<q>[\"'`])(?P<quoted>[^\"'`\r\n]{1,512})(?P=q)|(?P<bare>[^\s\"'`,;#]{1,512})(?=[\s,;#]|$))"
 )
 _NAME_NEEDLES = ("pass", "pwd", "secret", "token", "key", "credential")
+
+# An Authorization header value after its scheme: "Authorization": "Bearer <token>",
+# -H "Authorization: Basic <base64>".
+_AUTHORIZATION = re.compile(
+    r"(?i:authorization)[\"']?[ \t]{0,3}[:=,][ \t]{0,3}[\"'`]?[ \t]{0,3}"
+    r"(?i:bearer|basic|token)[ \t]{1,3}(?P<value>[A-Za-z0-9._~+/=-]{12,512})(?![A-Za-z0-9._~+/=-])"
+)
 _UNQUOTED_LANGUAGES = frozenset({"yaml", "text", "shell", "dockerfile"})
 
 
@@ -936,11 +1006,13 @@ def is_template_path(path: str) -> bool:
 
 
 def is_env_file(path: str) -> bool:
-    """``.env``, ``.env.*`` and ``*.env``, but not templates or encrypted vaults."""
+    """``.env``, ``.env.*``, ``*.env`` and direnv's ``.envrc``, but not templates or vaults."""
     name = _basename(path)
-    if is_template_path(path) or name in (".env.vault", ".envrc"):
+    if is_template_path(path) or name == ".env.vault":
         return False
-    return name == ".env" or name.startswith(".env.") or (name.endswith(".env") and name != ".env")
+    if name in (".env", ".envrc") or name.startswith(".env."):
+        return True
+    return name.endswith(".env")
 
 
 _CREDENTIAL_NAMES = frozenset(
@@ -979,7 +1051,27 @@ def credential_kind(path: str) -> str | None:
         return "credentials.json"
     if lowered in _KEY_NAMES or lowered.endswith(_KEY_SUFFIXES):
         return "key"
+    if lowered == "gradle.properties":
+        return "gradle.properties"  # ~/.gradle: ossrhPassword, signing.password
+    if lowered == "settings.xml":
+        return "maven-settings"  # ~/.m2: <server><password>
+    if lowered in _KUBECONFIG_NAMES or lowered.endswith(".kubeconfig") or _parent_is(path, ".kube"):
+        return "kubeconfig" if lowered != "config.json" else None
+    if lowered == "config.json" and _parent_is(path, ".docker"):
+        return "docker-config"
     return None
+
+
+_KUBECONFIG_NAMES = frozenset({"kubeconfig", "kubeconfig.yaml", "kubeconfig.yml"})
+
+
+def _parent_is(path: str, directory: str) -> bool:
+    parts = path.rsplit("/", 2)
+    return (
+        len(parts) >= 2
+        and parts[-2] == directory
+        and (directory != ".kube" or parts[-1] == "config")
+    )
 
 
 _ENV_LINE = re.compile(
@@ -1041,8 +1133,23 @@ def _env_secret(key: str, value: str) -> bool:
 _REVISION_WORDS = frozenset({"commit", "commitish", "committish", "rev", "revision", "tag"})
 
 
+_MAVEN_SECRET = re.compile(r"<(?P<key>password|passphrase)>(?P<value>[^<\r\n]{1,512})</(?P=key)>")
+
+
+def _docker_auth(value: str) -> bool:
+    """Does a Docker ``auth`` value (base64 of ``user:secret``) hold a literal secret?"""
+    try:
+        decoded = base64.b64decode(value, validate=True).decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return False
+    user, colon, secret = decoded.partition(":")
+    return bool(colon) and secret != user and not is_placeholder(secret)
+
+
 def _credential_secret(key: str, value: str) -> bool:
     """Does a credential-file entry hold a literal secret?"""
+    if key.lower() == "auth":
+        return _docker_auth(value)
     if is_placeholder(value) or is_fake_token(value):
         return False
     lowered = key.lower().strip()
@@ -1054,7 +1161,14 @@ def _credential_secret(key: str, value: str) -> bool:
         "_password",
     ):
         return True
-    if lowered in ("npmauthtoken", "npmauthident", "client_secret", "refresh_token", "private_key"):
+    if lowered in (
+        "npmauthtoken",
+        "npmauthident",
+        "client_secret",
+        "refresh_token",
+        "private_key",
+        "client-key-data",
+    ):
         return True
     return is_secret_name(key)
 
@@ -1203,30 +1317,50 @@ _NOTE_CLASSES = frozenset({"test", "docs"})
         "error reports. Placeholders, references (${VAR}, $VAR, {password}, %s), a password equal "
         "to the user name, anonymous logins, documentation defaults and loopback or example hosts "
         "are not reported; on a single-label service host (a compose or cluster name) only a "
-        "strong password is. In test and documentation files, where URL fixtures and samples are "
+        "strong password is. The same holds for a password in a URL's query (JDBC "
+        "?password=) and in a Key=Value connection string (ADO.NET, ODBC, libpq, Azure "
+        "AccountKey). In test and documentation files, where URL fixtures and samples are "
         "common, a hit is a warning."
     ),
     hint="Pass the password separately (an environment variable, a secret store, a .netrc).",
     tags={"secrets", "cwe-798"},
 )
 def url_credentials(ctx: FileContext) -> Iterator[Hit]:
-    """``scheme://user:password@host`` with a literal, non-placeholder password."""
+    """``scheme://user:password@host``, a query or a connection-string password, literal."""
     covered: dict[int, list[tuple[int, int]]] | None = None
+    found: list[tuple[int, int, int, int, str]] = []  # line, column, start, end, message
     for number, _, match in _line_matches(ctx, URL_CREDENTIALS, ("@",)):
-        if not real_url_password(match):
-            continue
-        value = match.group("password")
-        start, end = match.span("password")
+        if real_url_password(match):
+            start, end = match.span("password")
+            message = f"Password in a {match.group('scheme')} URL"
+            found.append((number, match.start() + 1, start, end, message))
+    for number, full, match in _line_matches(ctx, _QUERY_PASSWORD, ("pass", "pwd"), folded=True):
+        span = _query_passwords(full, match)
+        if span is not None:
+            found.append((number, span[0] + 1, *span, "Password in a URL query"))
+    needles = ("password", "pwd", "accountkey", "sharedaccesskey")
+    for number, full, match in _line_matches(ctx, _CONN_SECRET, needles, folded=True):
+        if _connection_secret(full, match):
+            start, end = match.span("value")
+            if full[start] == "{":
+                start, end = start + 1, end - 1
+            message = f"{match.group('key')} in a connection string"
+            found.append((number, match.start() + 1, start, end, message))
+    reported: dict[int, list[tuple[int, int]]] = {}
+    for number, column, start, end, message in found:
         if covered is None:
             covered = _provider_spans(ctx)
-        if any(lo < end and start < hi for lo, hi in covered.get(number, ())):
-            continue  # a provider token in the URL: its own rule reports it
+        spans = (*covered.get(number, ()), *reported.get(number, ()))
+        if any(lo < end and start < hi for lo, hi in spans):
+            continue  # a provider token, or a password another form already reports
+        reported.setdefault(number, []).append((start, end))
+        value = ctx.lines[number - 1][start:end]
         yield Hit(
             number,
-            column=match.start() + 1,
-            message=f"Password in a {match.group('scheme')} URL",
+            column=column,
+            message=message,
             evidence=f"url-password {fingerprint(value)}",
-            redact=((number, match.start("password") + 1, match.end("password") + 1),),
+            redact=((number, start + 1, end + 1),),
             severity="warning" if ctx.file_class in _NOTE_CLASSES else None,
         )
 
@@ -1237,7 +1371,8 @@ def url_credentials(ctx: FileContext) -> Iterator[Hit]:
     title="Secret-looking value assigned to a secret name",
     rationale=(
         "A literal with the length and entropy of generated key material, assigned to a name "
-        "like password, secret, token or api_key, is most likely a real credential. Empty "
+        "like password, secret, token or api_key, or sent as an Authorization header, is most "
+        "likely a real credential. Empty "
         "strings, placeholders, references, password hashes, words and identifiers are not "
         "reported, nor are values a provider rule, .env or credential-file rule already "
         "reports. In test and documentation files and in-file test regions, where fixtures are "
@@ -1251,15 +1386,20 @@ def generic_assignment(ctx: FileContext) -> Iterator[Hit]:
     if is_env_file(ctx.path) or credential_kind(ctx.path) is not None:
         return
     covered: dict[int, list[tuple[int, int]]] | None = None
+    candidates: list[tuple[int, str, int, int]] = []
     for number, _, match in _line_matches(ctx, _ASSIGNMENT, _NAME_NEEDLES, folded=True):
         if not is_secret_name(match.group("name")):
             continue
         found = _assignment_value(match, ctx.language)
-        if found is None:
+        if found is not None:
+            candidates.append((number, *found))
+    for number, _, match in _line_matches(ctx, _AUTHORIZATION, ("authorization",), folded=True):
+        candidates.append((number, match.group("value"), *match.span("value")))
+    seen: set[tuple[int, int]] = set()
+    for number, value, start, end in candidates:
+        if (number, start) in seen or is_placeholder(value) or not looks_random(value):
             continue
-        value, start, end = found
-        if is_placeholder(value) or not looks_random(value):
-            continue
+        seen.add((number, start))
         if covered is None:
             covered = _provider_spans(ctx)
         if any(lo < end and start < hi for lo, hi in covered.get(number, ())):
@@ -1349,9 +1489,15 @@ def _credential_values(
             if span is not None:
                 yield span[0], span[1], match.group("key")
         return
-    if kind == "credentials.json":
+    if kind in ("credentials.json", "docker-config"):
         for match in _JSON_PAIR.finditer(line):
             yield match.start("value"), match.end("value"), match.group("key")
+        return
+    if kind == "maven-settings":
+        for match in _MAVEN_SECRET.finditer(line):
+            value = match.group("value")
+            if not (value.startswith("{") and value.endswith("}")):  # Maven-encrypted
+                yield match.start("value"), match.end("value"), match.group("key")
         return
     if line.lstrip().startswith(("#", ";", "[")):
         return
@@ -1391,7 +1537,8 @@ def _putty_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
     scope="file",
     rationale=(
         "Files like .netrc, .pypirc, .npmrc, .git-credentials, AWS credentials, Google "
-        "credentials.json and private key files exist to hold secrets; committed with literal "
+        "credentials.json, Docker config.json, kubeconfig, Gradle gradle.properties, Maven "
+        "settings.xml and private key files exist to hold secrets; committed with literal "
         "values they leak them. Templates (*.example, *.sample, *.template, *.dist) and files "
         "with only placeholders or references (${NPM_TOKEN}) are fine; a .pem holding only "
         "certificates is not a key file."
