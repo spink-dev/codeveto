@@ -1,0 +1,18 @@
+# frozen_string_literal: true
+
+require "open-uri"
+
+class FeedImportsController < ApplicationController
+  def create
+    body = open(params[:feed_url]).read
+    FeedImport.create!(account: current_account, body: body)
+    redirect_to feed_imports_path
+  end
+end
+
+class FeedRefreshJob < ApplicationJob
+  def perform(feed)
+    xml = open(feed.url).read
+    feed.update!(xml: xml, refreshed_at: Time.current)
+  end
+end

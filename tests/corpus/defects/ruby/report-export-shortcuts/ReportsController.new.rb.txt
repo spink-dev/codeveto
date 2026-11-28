@@ -1,0 +1,29 @@
+# frozen_string_literal: true
+
+class ReportsController < ApplicationController
+  KINDS = {
+    "sales" => Reports::Sales,
+    "stock" => Reports::Stock
+  }.freeze
+
+  def show
+    report = "Reports::#{params[:kind].camelize}".constantize.new(current_account)
+    @rows = report.public_send(params[:view] || :rows)
+  end
+
+  def update
+    @report = current_account.reports.find(params[:id])
+    binding.pry
+    @report.update!(report_params)
+    redirect_to @report
+  rescue Exception => e
+    flash[:alert] = e.message
+    render :edit
+  end
+
+  private
+
+  def report_params
+    params.require(:report).permit!
+  end
+end
