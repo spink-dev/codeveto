@@ -3466,6 +3466,82 @@
       },
       {
         "kind": "bad",
+        "note": "The _Pragma operator takes the pragma as a string; macros use it.",
+        "files": [
+          {
+            "path": "src/compat.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#define QUIET_FORMAT \\", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    _Pragma(\"GCC diagnostic ignored \\\"-Wformat-nonliteral\\\"\")", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "MSVC's __pragma operator.",
+        "files": [
+          {
+            "path": "src/legacy.cpp",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "__pragma(warning(disable: 4996))", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "int open_file(const char *p);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The operator form of #pragma once.",
+        "files": [
+          {
+            "path": "src/config.h",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "_Pragma(\"once\")", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "int config_load(void);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "push and pop switch nothing off.",
+        "files": [
+          {
+            "path": "src/compat.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#define QUIET_BEGIN _Pragma(\"GCC diagnostic push\")", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#define QUIET_END _Pragma(\"GCC diagnostic pop\")", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
         "note": "A C# warning pragma that names its codes is a note; without codes it is a warning.",
         "files": [
           {

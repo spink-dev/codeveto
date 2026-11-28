@@ -2490,6 +2490,121 @@
       },
       {
         "kind": "bad",
+        "note": "The group's output goes through an encoder to the log.",
+        "files": [
+          {
+            "path": ".github/workflows/debug.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "on: workflow_dispatch", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "permissions:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  contents: read", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  debug:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    runs-on: ubuntu-latest", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    env:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      API_KEY: ${{ secrets.API_KEY }}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    steps:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      - run: |", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          (echo \"key:\"; echo \"$API_KEY\") | base64", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Hiding standard error does not hide standard output.",
+        "files": [
+          {
+            "path": ".github/workflows/debug.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "on: workflow_dispatch", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "permissions:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  contents: read", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  debug:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    runs-on: ubuntu-latest", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    env:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      API_KEY: ${{ secrets.API_KEY }}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    steps:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      - run: |", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          { echo \"$API_KEY\"; } 2>/dev/null", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The subshell's output is piped into gpg, not printed.",
+        "files": [
+          {
+            "path": ".github/workflows/release.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "on: push", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "permissions:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  contents: read", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  sign:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    runs-on: ubuntu-latest", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    env:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    steps:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      - run: |", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          (echo \"$PGP_PASSPHRASE\"; echo; echo) | gpg --command-fd 0 --change-passphrase \"$KEY\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The brace group is written to a file.",
+        "files": [
+          {
+            "path": ".github/workflows/deploy.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "on: push", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "permissions:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  contents: read", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  deploy:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    runs-on: ubuntu-latest", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    env:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    steps:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      - run: |", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "            echo \"[deploy]\"", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "            echo \"key = $DEPLOY_KEY\"", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "          } > \"$RUNNER_TEMP/deploy.ini\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
         "note": "",
         "files": [
           {
