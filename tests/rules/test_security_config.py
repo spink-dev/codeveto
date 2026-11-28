@@ -186,7 +186,12 @@ def test_no_other_pack_reports_the_same_embedded_line() -> None:
     src = "FROM debian:12\nRUN curl -k https://example.org/x -o x && chmod 777 x\n"
     result = _review(FileChange.from_texts("Dockerfile", None, src))
     on_line = {f.rule for f in result.findings if f.line == 2}
-    assert on_line == {"security/tls-verification-disabled", "security/world-writable"}
+    # docker/add-remote-url reports another concern on this line (a download made
+    # executable without a checksum check), not disabled TLS or a world-writable mode.
+    assert on_line - {"docker/add-remote-url"} == {
+        "security/tls-verification-disabled",
+        "security/world-writable",
+    }
 
 
 # --- unsafe-deserialization ----------------------------------------------------------------------
