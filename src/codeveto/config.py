@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 
 from codeveto import git as _git
 from codeveto.globs import Glob, GlobError, compile_glob
-from codeveto.rules.base import Registry, RuleMeta, Severity
+from codeveto.rules.base import NON_WAIVABLE_RULES, Registry, RuleMeta, Severity
 
 __all__ = [
     "AI_PROVIDERS",
@@ -88,17 +88,8 @@ FailOn = Literal["error", "warning", "note", "never"]
 FAIL_ON_LEVELS: tuple[str, ...] = ("note", "warning", "error", "never")
 """Strictest first: a later level blocks on fewer findings."""
 
-NON_WAIVABLE_RULES: frozenset[str] = frozenset(
-    {
-        "agent/reviewer-config-weakened",
-        "agent/reviewer-directive",
-        "agent/hidden-unicode",
-        "agent/suppression-added",
-        "agent/codeveto-workflow-changed",
-        "secrets/private-key",
-    }
-)
-"""SPEC 6.3. A rule is also non-waivable when its metadata says so."""
+# NON_WAIVABLE_RULES (SPEC 6.3) comes from rules/base.py, the single source;
+# a rule is also non-waivable when its metadata says so.
 
 AI_PROVIDERS: tuple[str, ...] = ("claude", "openai", "none")
 NETWORK_PROVIDERS: frozenset[str] = frozenset({"claude", "openai"})
