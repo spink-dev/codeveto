@@ -749,3 +749,21 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
 
     assert _run(capsys, "version") == (0, f"codeveto {__version__}\n", "")
     assert main(["--version"]) == 0
+
+
+def test_a_reader_that_stops_early_is_not_an_error() -> None:
+    # `codeveto rules --format json | head -1`: the pipe closes after one line.
+    import subprocess
+
+    child = subprocess.Popen(
+        [sys.executable, "-m", "codeveto", "rules", "--format", "json"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert child.stdout is not None and child.stderr is not None
+    child.stdout.read(10)
+    child.stdout.close()
+    err = child.stderr.read().decode()
+    child.stderr.close()
+    assert child.wait(timeout=60) == 0
+    assert "internal error" not in err

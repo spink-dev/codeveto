@@ -53,15 +53,36 @@ def error_line(message: object) -> None:
     print(f"codeveto: {_safe.text(message, 2000)}", file=sys.stderr, flush=True)
 
 
+def _reader_gone() -> None:
+    # The reader closed the pipe (`codeveto ... | head`). Point stdout at the
+    # null device so the interpreter's final flush cannot fail again; the
+    # command still exits with its own code (a review keeps its verdict).
+    try:
+        fd = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, fd)
+    finally:
+        os.close(devnull)
+
+
 def write_stdout(text: str) -> None:
-    """Write ``text`` to stdout; characters the stream cannot encode become escapes."""
+    """Write ``text`` to stdout; characters the stream cannot encode become escapes.
+
+    A reader that stops reading early is not an error: the rest is dropped.
+    """
     stream = sys.stdout
     try:
-        stream.write(text)
-    except UnicodeEncodeError:
-        encoding = getattr(stream, "encoding", None) or "utf-8"
-        stream.write(text.encode(encoding, "backslashreplace").decode(encoding))
-    stream.flush()
+        try:
+            stream.write(text)
+        except UnicodeEncodeError:
+            encoding = getattr(stream, "encoding", None) or "utf-8"
+            stream.write(text.encode(encoding, "backslashreplace").decode(encoding))
+        stream.flush()
+    except BrokenPipeError:
+        _reader_gone()
 
 
 def _add_revision_flags(parser: argparse.ArgumentParser, *, repo: bool = True) -> None:
