@@ -25,65 +25,48 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import itertools
-import math
 import re
 import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from codeveto import jsonsafe
-from codeveto.rules.base import FileContext, Hit, rule
+
+# Re-exported: other packs used these from here before they moved to _placeholders.
+from codeveto.rules._placeholders import (
+    DEFAULT_WORDS as DEFAULT_WORDS,
+)
+from codeveto.rules._placeholders import (
+    _classes,
+    _words,
+)
+from codeveto.rules._placeholders import (
+    is_fake_token as is_fake_token,
+)
+from codeveto.rules._placeholders import (
+    is_known_hash as is_known_hash,
+)
+from codeveto.rules._placeholders import (
+    is_placeholder as is_placeholder,
+)
+from codeveto.rules._placeholders import (
+    looks_random as looks_random,
+)
+from codeveto.rules._placeholders import (
+    name_segments as name_segments,
+)
+from codeveto.rules._placeholders import (
+    shannon as shannon,
+)
+from codeveto.rules.base import FileContext, Hit, LineText, rule
 
 # --- Shared value checks ----------------------------------------------------------
-
-
-def _words(text: str) -> tuple[str, ...]:
-    return tuple(text.split())
 
 
 def fingerprint(value: str) -> str:
     """Short SHA-256 of ``value``: identifies a secret without revealing it."""
     data = value.encode("utf-8", "surrogatepass")
     return "sha256:" + hashlib.sha256(data).hexdigest()[:12]
-
-
-_FAKE_WORDS = _words(
-    "example xxxx placeholder your fake dummy sample redacted insert replace token secret"
-)
-
-
-def _longest_run(value: str) -> int:
-    best = run = 1 if value else 0
-    for a, b in itertools.pairwise(value):
-        run = run + 1 if a == b else 1
-        best = max(best, run)
-    return best
-
-
-def _longest_sequence(value: str) -> int:
-    """Longest run of consecutive code points (``0123``, ``abcd``, ``DCBA``)."""
-    best = 1 if value else 0
-    up = down = 1
-    for a, b in itertools.pairwise(value):
-        up = up + 1 if ord(b) == ord(a) + 1 and b.isalnum() else 1
-        down = down + 1 if ord(b) == ord(a) - 1 and b.isalnum() else 1
-        best = max(best, up, down)
-    return best
-
-
-def is_fake_token(body: str) -> bool:
-    """Is a provider token body an obvious stand-in rather than random material?"""
-    lowered = body.lower()
-    if any(word in lowered for word in _FAKE_WORDS):
-        return True
-    if _longest_run(body) >= 6 or _longest_sequence(body) >= 6:
-        return True
-    if len(body) >= 20:
-        kinds = any(c.islower() for c in body) + any(c.isupper() for c in body)
-        if kinds + any(c.isdigit() for c in body) < 2:
-            return True  # one character class: a word, a slug or a number
-    return len(set(body)) < min(10, len(body) // 3)
 
 
 def _mixed(body: str) -> bool:
@@ -94,113 +77,6 @@ def _mixed(body: str) -> bool:
         and any(c.isdigit() for c in body)
         and not is_fake_token(body)
     )
-
-
-_REFERENCE_MARKERS = _words(
-    "${ $( {{ }} <% %> #{ %( os.environ process.env getenv environ[ env( env. secrets. vault: "
-    "ssm: arn:aws: op:// keyring encrypted: enc["
-)
-
-_PLACEHOLDER_WORDS = _words(
-    "example sample placeholder changeme change_me change-me changeit replace your insert "
-    "dummy fake redacted fixme todo notreal not_real not-a- mock test xxx *** ..."
-)
-
-DEFAULT_WORDS = frozenset(
-    _words(
-        "password passwd pass pwd secret token admin administrator root guest user username dev "
-        "development local localhost postgres postgresql mysql mariadb mongo redis rabbitmq minio "
-        "minioadmin none null nil undefined true false default demo foo bar baz foobar qwerty "
-        "letmein hunter2 123456 12345678 123456789 password1 password123 secret123 tbd hidden "
-        "masked empty unset required optional string"
-    )
-)
-"""Values that are documentation defaults or local-development stand-ins, not secrets."""
-
-_FORMAT_SPEC = re.compile(r"%[-+ #0]{0,3}[0-9]{0,3}[sdvqrx]")
-
-
-def is_placeholder(value: str) -> bool:
-    """Is ``value`` empty, a placeholder, a default word or a reference to a secret?"""
-    stripped = value.strip()
-    if not stripped:
-        return True
-    lowered = stripped.lower()
-    if stripped[0] == "$" or (stripped[0] in "<[" and stripped[-1] in ">]"):
-        return True
-    if "{" in stripped and "}" in stripped:
-        return True  # str.format, Go and Jinja templates
-    if any(marker in lowered for marker in _REFERENCE_MARKERS):
-        return True
-    if any(word in lowered for word in _PLACEHOLDER_WORDS):
-        return True
-    if _FORMAT_SPEC.search(stripped):
-        return True
-    if lowered in DEFAULT_WORDS:
-        return True
-    core = stripped.strip("-_.*#=")
-    return len(set(core)) <= 2
-
-
-def shannon(value: str) -> float:
-    """Shannon entropy in bits per character."""
-    if not value:
-        return 0.0
-    counts: dict[str, int] = {}
-    for ch in value:
-        counts[ch] = counts.get(ch, 0) + 1
-    size = len(value)
-    return -sum(c / size * math.log2(c / size) for c in counts.values())
-
-
-def _classes(value: str) -> int:
-    lower = any(c.islower() for c in value)
-    upper = any(c.isupper() for c in value)
-    digit = any(c.isdigit() for c in value)
-    other = any(not c.isalnum() for c in value)
-    return lower + upper + digit + other
-
-
-_KNOWN_HASH = re.compile(
-    r"\$2[abxy]?\$[0-9]{2}\$|\$argon2(?:id|i|d)\$|\$[156]\$|\$scrypt\$|\$pbkdf2"
-    r"|pbkdf2[_:]sha|scrypt:|\{s?sha[0-9]{0,3}\}|(?:sha1|sha224|sha256|sha384|sha512|md5)[:$-]",
-    re.IGNORECASE,
-)
-
-
-def is_known_hash(value: str) -> bool:
-    """Is ``value`` a password hash or digest in a known algorithm's notation?"""
-    return _KNOWN_HASH.match(value) is not None
-
-
-_WORD = re.compile(r"[a-z]{4,}|[A-Z][a-z]{3,}|[A-Z]{4,}")
-
-
-def looks_random(value: str, minimum: int = 12) -> bool:
-    """Has ``value`` the length, variety and entropy of generated secret material?
-
-    Words and identifiers (``user_password``, ``AcmeCheckoutService2``,
-    ``checkout-v2,search-beta``) and anything with whitespace are not: at
-    most half the value may be letter runs that read like words. A value in
-    one letter case must also be at least 20 alphanumeric characters (``-``
-    and ``_`` allowed) with a fifth of them digits and 3.5 bits of entropy
-    per character, which long hex and base32 tokens have.
-    """
-    if len(value) < minimum or len(value) > 512 or any(c.isspace() for c in value):
-        return False
-    if "://" in value or value.startswith(("/", "./", "../", "~/")) or is_known_hash(value):
-        return False
-    if is_fake_token(value):
-        return False
-    if sum(len(w) for w in _WORD.findall(value)) * 2 > len(value):
-        return False
-    entropy = shannon(value)
-    mixed_case = any(c.islower() for c in value) and any(c.isupper() for c in value)
-    if mixed_case and _classes(value) >= 3:
-        return entropy >= 3.0
-    core = value.replace("-", "").replace("_", "")
-    digits = sum(c.isdigit() for c in core)
-    return len(core) >= 20 and core.isalnum() and digits * 5 >= len(core) and entropy >= 3.5
 
 
 # --- Secret-looking names ---------------------------------------------------------
@@ -224,28 +100,48 @@ _NAME_EXCLUDED = frozenset(
     )
 )
 
-_CAMEL = re.compile(r"[A-Z]{2,}(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
-
-
-def name_segments(name: str) -> list[str]:
-    """Lower-case words of an identifier (snake, kebab, dotted and camel case)."""
-    words: list[str] = []
-    for part in re.split(r"[^A-Za-z0-9]", name):
-        words.extend(w.lower() for w in _CAMEL.findall(part))
-    return words
+_NAME_QUALIFIERS = frozenset(
+    _words(
+        "hash hashed digest checksum fingerprint sha sha1 sha256 sha512 md5 salt salted public "
+        "pub publishable placeholder example"
+    )
+)
+"""Words that make any name about a secret rather than one, wherever they stand."""
 
 
 def is_secret_name(name: str) -> bool:
-    """Does ``name`` say its value is a secret (and not about one, like ``token_url``)?"""
+    """Does ``name`` say its value is a secret (and not about one, like ``token_url``)?
+
+    The secret word must be the name's last subject: an excluded word after it
+    (``token_url``, ``password_reset_template``, ``api_key_id``) makes the name
+    about the secret, an excluded word before it does not
+    (``PAYMENT_PROVIDER_API_KEY``, ``S3_BUCKET_SECRET``). Hash, salt and
+    public words veto the name wherever they stand (``hashed_password``).
+    """
     segments = name_segments(name)
-    if not segments or any(s in _NAME_EXCLUDED for s in segments):
+    if not segments or any(s in _NAME_QUALIFIERS for s in segments):
         return False
+    ends: list[int] = []  # end offset in the joined name of each segment
+    for segment in segments:
+        ends.append((ends[-1] if ends else 0) + len(segment))
     joined = "".join(segments)
-    return "pwd" in segments or any(k in joined for k in _NAME_KEYWORDS)
+    last = -1  # end offset of the last secret word
+    for keyword in _NAME_KEYWORDS:
+        at = joined.rfind(keyword)
+        if at >= 0:
+            last = max(last, at + len(keyword))
+    for index, segment in enumerate(segments):
+        if segment == "pwd":
+            last = max(last, ends[index])
+    if last < 0:
+        return False
+    first_after = next(i for i, end in enumerate(ends) if end >= last)
+    return not any(s in _NAME_EXCLUDED for s in segments[first_after:])
 
 
 _PUBLIC_PREFIXES = _words(
-    "VITE_ NEXT_PUBLIC_ REACT_APP_ EXPO_PUBLIC_ NUXT_PUBLIC_ GATSBY_ PUBLIC_ STORYBOOK_"
+    "VITE_ NEXT_PUBLIC_ REACT_APP_ EXPO_PUBLIC_ NUXT_PUBLIC_ GATSBY_ PUBLIC_ STORYBOOK_ "
+    "VUE_APP_ SANITY_STUDIO_ REDWOOD_ENV_ PLASMO_PUBLIC_"
 )
 
 
@@ -273,21 +169,45 @@ def _line_matches(
     longer token (the lookbehind sees the real line) is dropped.
     """
     seen: set[tuple[int, int]] = set()
-    lines = ctx.lines
     for number, text in ctx.changed_lines():
         probe = text.lower() if folded else text
         if needles and not any(n in probe for n in needles):
             continue
-        whole = text.at_line_start and text.at_line_end
-        full = lines[number - 1]
-        for window_match in pattern.finditer(text):
-            start = text.offset + window_match.start()
-            if (number, start) in seen:
-                continue
-            seen.add((number, start))
-            match = window_match if whole else pattern.match(full, start)
-            if match is not None:
-                yield number, full, match
+        yield from _window_matches(ctx, number, text, pattern, seen)
+
+
+def _window_matches(
+    ctx: FileContext,
+    number: int,
+    text: LineText,
+    pattern: re.Pattern[str],
+    seen: set[tuple[int, int]],
+) -> Iterator[tuple[int, str, re.Match[str]]]:
+    """The matches of :func:`_line_matches` in one window ``text`` of line ``number``."""
+    whole = text.at_line_start and text.at_line_end
+    full = ctx.lines[number - 1]
+    for window_match in pattern.finditer(text):
+        start = text.offset + window_match.start()
+        if (number, start) in seen:
+            continue
+        seen.add((number, start))
+        match = window_match if whole else pattern.match(full, start)
+        if match is not None:
+            yield number, full, match
+
+
+def _provider_matches(
+    ctx: FileContext, providers: tuple[Provider, ...]
+) -> Iterator[tuple[Provider, int, str, re.Match[str]]]:
+    """:func:`_line_matches` for several providers in one pass over the changed lines."""
+    seen: list[set[tuple[int, int]]] = [set() for _ in providers]
+    for number, text in ctx.changed_lines():
+        for index, provider in enumerate(providers):
+            if not provider.needles or any(n in text for n in provider.needles):
+                for _, full, match in _window_matches(
+                    ctx, number, text, provider.pattern, seen[index]
+                ):
+                    yield provider, number, full, match
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,7 +220,7 @@ class Token:
     value: str
     full_line: str
 
-    def hit(self, label: str, *, canary: bool = False) -> Hit:
+    def hit(self, label: str, *, canary: bool = False, severity: str | None = None) -> Hit:
         """The hit for this token; a known documentation dummy value is only a note."""
         return Hit(
             self.line,
@@ -308,7 +228,7 @@ class Token:
             message=f"Documentation dummy {label}" if canary else f"{label} in the change",
             evidence=f"{label} {fingerprint(self.value)}",
             redact=((self.line, self.start + 1, self.end + 1),),
-            severity="note" if canary else None,
+            severity="note" if canary else severity,
         )
 
 
@@ -323,16 +243,30 @@ class Provider:
     """Group of the match that is the secret (redacted and fingerprinted)."""
     valid: Callable[[re.Match[str], str, FileContext, int], bool] = lambda m, line, ctx, n: True
     canary: Callable[[str], bool] = lambda value: False
+    severity: str | None = None
+    """Per-hit severity below the rule's (``None``: the rule's own)."""
+    claims_shape: bool = True
+    """Every match of ``pattern`` is this provider's, valid or not, so the heuristic rules
+    leave it alone. ``False`` for patterns that only context makes a token."""
 
     def tokens(self, ctx: FileContext) -> Iterator[tuple[Token, bool]]:
         """``(token, is_canary)`` for every match that is real or a known canary."""
-        for number, full, match in _line_matches(ctx, self.pattern, self.needles):
-            value = match.group(self.group)
-            token = Token(number, match.start(self.group), match.end(self.group), value, full)
-            if self.canary(value):
-                yield token, True
-            elif self.valid(match, full, ctx, number):
-                yield token, False
+        for _, token, canary in _provider_tokens(ctx, (self,)):
+            yield token, canary
+
+
+def _provider_tokens(
+    ctx: FileContext, providers: tuple[Provider, ...]
+) -> Iterator[tuple[Provider, Token, bool]]:
+    """``(provider, token, is_canary)`` for every real or canary token of ``providers``."""
+    for provider, number, full, match in _provider_matches(ctx, providers):
+        group = provider.group
+        value = match.group(group)
+        token = Token(number, match.start(group), match.end(group), value, full)
+        if provider.canary(value):
+            yield provider, token, True
+        elif provider.valid(match, full, ctx, number):
+            yield provider, token, False
 
 
 # --- Token formats ----------------------------------------------------------------
@@ -382,6 +316,58 @@ AWS_SECRET_KEY = Provider(
     ),
     canary=lambda value: value.endswith("EXAMPLEKEY"),
 )
+
+# Lines before an AWS secret literal that may hold its key ID: positional credentials in
+# one call (boto3.Session, BasicAWSCredentials) or the next attribute of one block.
+_AWS_PAIR_LINES = 3
+
+
+def _after_aws_key_id(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+    """Is a 40-character literal the secret that follows an AWS key ID literal?"""
+    value = match.group("value")
+    if _classes(value) < 3 or is_fake_token(value):
+        return False
+    if AWS_ACCESS_KEY.pattern.search(line, 0, match.start()) is not None:
+        return True
+    lines = ctx.lines
+    for before in lines[max(0, number - 1 - _AWS_PAIR_LINES) : number - 1]:
+        if AWS_ACCESS_KEY.pattern.search(before[:4000]) is not None:
+            return True
+    return False
+
+
+AWS_SECRET_AFTER_ID = Provider(
+    label="AWS secret access key",
+    pattern=re.compile(r"(?<![A-Za-z0-9/+=])(?P<q>[\"'])(?P<value>[A-Za-z0-9/+]{40})(?P=q)"),
+    needles=('"', "'"),
+    group="value",
+    valid=_after_aws_key_id,
+    canary=lambda value: value.endswith("EXAMPLEKEY"),
+    claims_shape=False,
+)
+
+
+def _lower_aws_id(pattern: str, needles: tuple[str, ...]) -> Provider:
+    return Provider(
+        label="AWS access key ID",
+        pattern=re.compile(pattern),
+        needles=needles,
+        group="value",
+        valid=lambda m, line, ctx, n: not is_fake_token(m.group("value").upper()[4:]),
+        canary=lambda value: value.endswith("example"),
+    )
+
+
+_LOWER_AWS_ID = r"(?P<q>[\"'`])(?P<value>(?:akia|asia)[a-z0-9]{16})(?P=q)"
+AWS_ACCESS_KEY_LOWER = (
+    _lower_aws_id(
+        _LOWER_AWS_ID + r"[ \t]{0,3}\)?\.(?:upper\(\)|toUpperCase\(\)|upcase\b)",
+        ("upper", "UpperCase", "upcase"),
+    ),
+    _lower_aws_id(r"ToUpper\([ \t]{0,3}" + _LOWER_AWS_ID, ("ToUpper",)),
+)
+"""A key ID written in lower case and upper-cased when the program runs."""
+
 
 _GITHUB_DOC_BODIES = frozenset({"16C7e42F292c6912E7710c838347Ae178B4a"})
 
@@ -453,15 +439,36 @@ STRIPE_LIVE = Provider(
 )
 
 
+# The name a value is given just before it: ``NAME = "``, ``NAME: '``, ``"NAME": "``,
+# ``setdefault("NAME", "``, ``NAME=``.
+_NAME_BEFORE = re.compile(
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[\"'\]]?[ \t]{0,3}(?::=|=>|[:=,(])?[ \t]{0,3}"
+    r"[\"'`]?[ \t]{0,3}$"
+)
+_FIREBASE_FILES = frozenset({"google-services.json", "googleservice-info.plist"})
+_FIREBASE_WINDOW = 20
+
+
 def _not_firebase(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
-    """Firebase and other browser API keys are public identifiers by Google's design."""
+    """Firebase and other browser API keys are public identifiers by Google's design.
+
+    A key is public when it is the value of a browser-exposed name (``VITE_``,
+    ``NEXT_PUBLIC_`` and the like) or of a Firebase name, sits in a Firebase
+    configuration file, or is the ``apiKey`` of a configuration with Firebase
+    nearby. A server key next to an unrelated ``firebase_admin`` import is not.
+    """
     if is_fake_token(match.group("body")):
         return False
-    prefix = line[: match.start()]
-    if any(p in prefix.upper() for p in _PUBLIC_PREFIXES):
+    if _basename(ctx.path).lower() in _FIREBASE_FILES:
         return False
+    named = _NAME_BEFORE.search(line, max(0, match.start() - 120), match.start())
+    name = named.group("name") if named is not None else ""
+    if is_public_name(name) or "firebase" in name.lower():
+        return False
+    if "".join(name_segments(name)) not in ("apikey", "currentkey"):
+        return True
     lines = ctx.lines
-    nearby = lines[max(0, number - 21) : number]
+    nearby = lines[max(0, number - 1 - _FIREBASE_WINDOW) : number + _FIREBASE_WINDOW]
     return not any("firebase" in item[:2000].lower() for item in nearby)
 
 
@@ -475,7 +482,7 @@ GOOGLE_API_KEY = Provider(
 OPENAI_KEY = Provider(
     label="OpenAI API key",
     pattern=re.compile(
-        r"(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-(?P<a>[A-Za-z0-9_-]{40,250})"
+        r"(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin|None)-(?P<a>[A-Za-z0-9_-]{40,250})"
         r"|(?P<b>[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}))(?![A-Za-z0-9_-])"
     ),
     needles=("sk-",),
@@ -518,13 +525,26 @@ def _b64json(segment: str) -> object:
         return None
 
 
-def _jwt_valid(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+def _signed_jwt_payload(match: re.Match[str]) -> dict[str, object] | None:
+    """The payload of a JWT match with a JSON header that names a signing algorithm."""
     header = _b64json(match.group("header"))
     payload = _b64json(match.group("payload"))
     if not isinstance(header, dict) or not isinstance(payload, dict):
-        return False
+        return None
     alg = header.get("alg")
-    return isinstance(alg, str) and alg.lower() != "none" and not is_fake_token(match.group("sig"))
+    if not isinstance(alg, str) or alg.lower() == "none" or is_fake_token(match.group("sig")):
+        return None
+    return payload
+
+
+def _is_service_role(payload: dict[str, object]) -> bool:
+    return payload.get("role") == "service_role"
+
+
+def _jwt_valid(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+    payload = _signed_jwt_payload(match)
+    # A Supabase service_role key is secrets/supabase-service-key's (an error, not a warning).
+    return payload is not None and not _is_service_role(payload)
 
 
 def _jwt_canary(value: str) -> bool:
@@ -549,9 +569,101 @@ JWT = Provider(
     canary=_jwt_canary,
 )
 
+# --- Supabase -----------------------------------------------------------------------
+
+
+def _supabase_service_jwt(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+    payload = _signed_jwt_payload(match)
+    return payload is not None and _is_service_role(payload)
+
+
+def _supabase_demo(value: str) -> bool:
+    """The keys of a local ``supabase start`` stack (issuer ``supabase-demo``), published."""
+    parts = value.split(".")
+    payload = _b64json(parts[1]) if len(parts) == 3 else None
+    return isinstance(payload, dict) and payload.get("iss") == "supabase-demo"
+
+
+SUPABASE_SERVICE_JWT = Provider(
+    label="Supabase service_role key",
+    pattern=JWT.pattern,
+    needles=JWT.needles,
+    valid=_supabase_service_jwt,
+    canary=_supabase_demo,
+)
+
+# sb_secret_<22 random>_<8 checksum> (Supabase's self-hosting guide); the length range
+# leaves room for the hosted platform, which does not document one.
+SUPABASE_SECRET = Provider(
+    label="Supabase secret key",
+    pattern=re.compile(
+        r"(?<![A-Za-z0-9_-])sb_secret_(?P<body>[A-Za-z0-9_-]{28,64})(?![A-Za-z0-9_-])"
+    ),
+    needles=("sb_secret_",),
+    valid=_body_not_fake("body"),
+)
+
+
+# --- Other providers (secrets/provider-token) -----------------------------------------
+
+_BEFORE_PREFIX = r"(?<![A-Za-z0-9_.+/-])"
+_AFTER_BODY = r"(?![A-Za-z0-9_+/=-])"
+
+
+def _token(label: str, prefix: str, body: str, needle: str, **extra: object) -> Provider:
+    """A provider token: a fixed ``prefix`` and a ``body`` pattern, whole-token anchored."""
+    return Provider(
+        label=label,
+        pattern=re.compile(_BEFORE_PREFIX + prefix + "(?P<body>" + body + ")" + _AFTER_BODY),
+        needles=(needle,),
+        valid=_body_not_fake("body"),
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+# Formats as in the gitleaks default rule set (config/gitleaks.toml), each with a fixed
+# prefix. Formats documented by neither the provider nor gitleaks are left out (Docker
+# Hub dckr_pat_, Google GOCSPX-, Groq, OpenRouter, Replicate, xAI, Stripe whsec_).
+PROVIDER_TOKENS: tuple[Provider, ...] = (
+    _token("Hugging Face token", r"hf_", r"[A-Za-z0-9]{34}", "hf_"),
+    _token("SendGrid API key", r"SG\.", r"[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}", "SG."),
+    _token("Shopify access token", r"shp(?:at|ca|pa)_", r"[a-fA-F0-9]{32}", "shp"),
+    _token("Shopify shared secret", r"shpss_", r"[a-fA-F0-9]{32}", "shpss_"),
+    _token("DigitalOcean token", r"do[opr]_v1_", r"[a-f0-9]{64}", "_v1_"),
+    _token("Databricks token", r"dapi", r"[a-f0-9]{32}(?:-[0-9])?", "dapi"),
+    _token("HashiCorp Vault token", r"hvs\.", r"[A-Za-z0-9_-]{90,120}", "hvs."),
+    _token(
+        "Terraform Cloud token",
+        r"",
+        r"[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}",
+        ".atlasv1.",
+    ),
+    _token("Doppler token", r"dp\.pt\.", r"[A-Za-z0-9]{43}", "dp.pt."),
+    _token("Grafana service account token", r"glsa_", r"[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}", "glsa_"),
+    _token("Linear API key", r"lin_api_", r"[A-Za-z0-9]{40}", "lin_api_"),
+    _token("Postman API key", r"PMAK-", r"[A-Fa-f0-9]{24}-[A-Fa-f0-9]{34}", "PMAK-"),
+    _token("PlanetScale token", r"pscale_tkn_", r"[A-Za-z0-9_=.-]{32,64}", "pscale_tkn_"),
+    _token("Pulumi access token", r"pul-", r"[a-f0-9]{40}", "pul-"),
+    _token("RubyGems API key", r"rubygems_", r"[a-f0-9]{48}", "rubygems_"),
+    _token("Heroku API key", r"HRKU-AA", r"[0-9A-Za-z_-]{58}", "HRKU-AA"),
+    _token("Fly.io token", r"fo1_", r"[A-Za-z0-9_-]{43}", "fo1_"),
+    _token("Perplexity API key", r"pplx-", r"[A-Za-z0-9]{48}", "pplx-"),
+    Provider(
+        label="Azure AD client secret",
+        pattern=re.compile(
+            r"(?:^|(?<=[\\'\"`\s>=:(,)]))(?P<body>[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34})"
+            r"(?=$|[\\'\"`\s<),])"
+        ),
+        needles=("Q~",),
+        valid=_body_not_fake("body"),
+        severity="warning",  # a shorter, less distinctive shape than the prefixed tokens
+    ),
+)
+
+
 PROVIDERS: dict[str, tuple[Provider, ...]] = {
-    "secrets/aws-access-key": (AWS_ACCESS_KEY,),
-    "secrets/aws-secret-key": (AWS_SECRET_KEY,),
+    "secrets/aws-access-key": (AWS_ACCESS_KEY, *AWS_ACCESS_KEY_LOWER),
+    "secrets/aws-secret-key": (AWS_SECRET_KEY, AWS_SECRET_AFTER_ID),
     "secrets/github-token": (GITHUB_CLASSIC, GITHUB_FINE_GRAINED),
     "secrets/gitlab-token": (GITLAB,),
     "secrets/slack-token": (SLACK_TOKEN,),
@@ -563,23 +675,27 @@ PROVIDERS: dict[str, tuple[Provider, ...]] = {
     "secrets/npm-token": (NPM_TOKEN,),
     "secrets/pypi-token": (PYPI_TOKEN,),
     "secrets/jwt": (JWT,),
+    "secrets/supabase-service-key": (SUPABASE_SERVICE_JWT, SUPABASE_SECRET),
+    "secrets/provider-token": PROVIDER_TOKENS,
 }
 """Each provider rule and the token formats it reports."""
 
 
 def _provider_hits(ctx: FileContext, rule_id: str) -> Iterator[Hit]:
-    for provider in PROVIDERS[rule_id]:
-        for token, canary in provider.tokens(ctx):
-            yield token.hit(provider.label, canary=canary)
+    for provider, token, canary in _provider_tokens(ctx, PROVIDERS[rule_id]):
+        yield token.hit(provider.label, canary=canary, severity=provider.severity)
 
 
 def _provider_spans(ctx: FileContext) -> dict[int, list[tuple[int, int]]]:
     """Changed-line spans that a provider rule already reports (canaries included)."""
     spans: dict[int, list[tuple[int, int]]] = {}
-    for providers in PROVIDERS.values():
-        for provider in providers:
-            for number, _, match in _line_matches(ctx, provider.pattern, provider.needles):
-                spans.setdefault(number, []).append(match.span())
+    providers = tuple(p for group in PROVIDERS.values() for p in group)
+    shapes = tuple(p for p in providers if p.claims_shape)
+    for _, number, _, match in _provider_matches(ctx, shapes):
+        spans.setdefault(number, []).append(match.span())
+    contextual = tuple(p for p in providers if not p.claims_shape)
+    for _, token, _ in _provider_tokens(ctx, contextual):
+        spans.setdefault(token.line, []).append((token.start, token.end))
     return spans
 
 
@@ -753,13 +869,262 @@ def private_key_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
                 if block is not None:
                     yield block
             pos = line.find("-----BEGIN ", pos + 1)
+        pos = line.find("---- BEGIN SSH2 ")
+        while pos >= 0:
+            match = _SSH2_BEGIN.match(line, pos)
+            if match is not None:
+                end_marker = f"---- END {match.group('label')} ----"
+                end_at = line.find(end_marker, match.end())
+                if end_at >= 0:
+                    block = _single_line_key(number, line, match, end_at)
+                else:
+                    block = _multi_line_key(lines, number, match, end_marker)
+                if block is not None:
+                    yield block
+            pos = line.find("---- BEGIN SSH2 ", pos + 1)
+
+
+# --- Keys in other forms ----------------------------------------------------------
+
+# The SSH.com / RFC 4716 form PuTTYgen exports: four dashes and spaces.
+_SSH2_BEGIN = re.compile(r"---- BEGIN (?P<label>SSH2 (?:ENCRYPTED )?PRIVATE KEY) ----")
+
+_B64_RUN = re.compile(r"[A-Za-z0-9+/]{16,16384}={0,2}")
+_B64_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+_ENCODED_MAX_CHARS = 400_000
+
+
+def _encoded(*markers: bytes) -> tuple[str, ...]:
+    """The base64 text that encodes each marker, at each of the three byte alignments.
+
+    Only characters whose six bits all come from the marker are kept, so the
+    text appears in any base64 stream that holds the marker, wherever it sits
+    (the approach of the AI packet layer's backstop).
+    """
+    needles = []
+    for marker in markers:
+        for skew in range(3):
+            encoded = base64.b64encode(b"\0" * skew + marker).decode("ascii")
+            first = -(-8 * skew // 6)
+            last = (8 * (skew + len(marker)) - 6) // 6
+            needles.append(encoded[first : last + 1])
+    return tuple(needles)
+
+
+_ENCODED_KEY = _encoded(b"PRIVATE KEY", b"Private-Lines")
+
+
+def _decoded_texts(blob: str) -> Iterator[str]:
+    """``blob`` decoded from each of the four character offsets of a base64 group."""
+    core = blob.rstrip("=")
+    for skip in range(4):
+        chunk = core[skip:]
+        if len(chunk) % 4 == 1:
+            chunk = chunk[:-1]  # a lone character holds no whole byte
+        chunk += "=" * (-len(chunk) % 4)
+        try:
+            yield base64.b64decode(chunk, validate=True).decode("latin-1")
+        except (binascii.Error, ValueError):
+            continue
+
+
+def _decoded_key(blob: str) -> KeyBlock | None:
+    """The first private key block in the text that ``blob`` encodes."""
+    for text in _decoded_texts(blob):
+        if "PRIVATE KEY" not in text and "Private-Lines" not in text:
+            continue
+        inner = tuple(text.replace("\r\n", "\n").split("\n"))
+        for block in (*private_key_blocks(inner), *_putty_blocks(inner, require_header=True)):
+            return block
+    return None
+
+
+def encoded_key_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
+    """Private keys held as base64 (a Kubernetes ``tls.key``, Helm values, a constant).
+
+    A blob is a base64 run that holds the encoding of ``PRIVATE KEY`` or
+    ``Private-Lines`` at any byte alignment, with the lines after it that
+    hold nothing but base64 when the run ends its line (a value wrapped at
+    76 columns). It is a key only if its decoded text holds a private key
+    block that :func:`private_key_blocks` or a PuTTY body check accepts, so
+    the precision is that of the plain forms. Every base64 line of the blob
+    is redacted.
+    """
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not any(needle in line for needle in _ENCODED_KEY):
+            index += 1
+            continue
+        stop = index
+        for run in _B64_RUN.finditer(line):
+            if not any(needle in run.group() for needle in _ENCODED_KEY):
+                continue
+            spans = [(index + 1, run.start() + 1, run.end() + 1)]
+            parts = [run.group()]
+            last = index
+            if run.end() == _content_span(line)[1]:
+                while last + 1 < len(lines) and last - index < _PEM_MAX_LINES:
+                    if parts[-1].endswith("=") or sum(map(len, parts)) > _ENCODED_MAX_CHARS:
+                        break  # padding ends one encoded value
+                    following = lines[last + 1]
+                    lo, hi = _content_span(following)
+                    if hi - lo < 4 or not set(following[lo:hi].rstrip("=")) <= _B64_ALPHABET:
+                        break
+                    last += 1
+                    spans.append((last + 1, lo + 1, hi + 1))
+                    parts.append(following[lo:hi])
+            inner = _decoded_key("".join(parts))
+            if inner is not None:
+                yield KeyBlock(
+                    f"base64-encoded {inner.label}",
+                    index + 1,
+                    run.start() + 1,
+                    last + 1,
+                    tuple(spans),
+                    "".join(parts),
+                )
+                stop = max(stop, last)
+        index = stop + 1
+
+
+_PUTTY_PRIVATE = re.compile(r"Private-Lines:[ \t]{0,5}(?P<count>[0-9]{1,3})[ \t]{0,5}$")
+_PUTTY_HEADER = "PuTTY-User-Key-File-"
+_PUTTY_HEADER_LINES = 40
+
+
+def _putty_blocks(lines: tuple[str, ...], *, require_header: bool = False) -> Iterator[KeyBlock]:
+    """PuTTY ``.ppk`` private bodies: ``Private-Lines: N`` and the N base64 lines after it.
+
+    Outside key files the ``PuTTY-User-Key-File-`` header must come first
+    (``require_header``). Lines may carry string syntax or comment leaders,
+    as PEM body lines may.
+    """
+    for index, line in enumerate(lines):
+        if "Private-Lines:" not in line:
+            continue
+        lo, hi = _content_span(line)
+        match = _PUTTY_PRIVATE.match(line, lo, hi)
+        if match is None:
+            continue
+        if require_header:
+            before = lines[max(0, index - _PUTTY_HEADER_LINES) : index]
+            if not any(_PUTTY_HEADER in item for item in before):
+                continue
+        count = int(match.group("count"))
+        spans: list[tuple[int, int, int]] = []
+        parts: list[str] = []
+        for k in range(index + 1, min(len(lines), index + 1 + count)):
+            core = _body_core(lines[k])
+            if core is None:
+                break
+            spans.append((k + 1, core[0] + 1, core[1] + 1))
+            parts.append(lines[k][core[0] : core[1]])
+        body = "".join(parts)
+        if count and len(parts) == count and _plausible_key(body):
+            yield KeyBlock(
+                "PuTTY private key", index + 1, lo + 1, index + 1 + count, tuple(spans), body
+            )
+
+
+# age (age-encryption.org) identities: Bech32 with the human-readable part
+# "age-secret-key-", upper-cased, so the checksum tells a real key from a typed one.
+_AGE_KEY = re.compile(
+    r"(?<![A-Za-z0-9-])AGE-SECRET-KEY-1(?P<data>[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58})"
+    r"(?![A-Za-z0-9])"
+)
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32_GEN = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+
+
+def bech32_polymod(hrp: str, values: list[int]) -> int:
+    """The Bech32 checksum state of ``values`` (5-bit groups) after ``hrp``."""
+    check = 1
+    for value in [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + values:
+        top = check >> 25
+        check = (check & 0x1FFFFFF) << 5 ^ value
+        for bit, gen in enumerate(_BECH32_GEN):
+            if top >> bit & 1:
+                check ^= gen
+    return check
+
+
+def bech32_ok(hrp: str, data: str) -> bool:
+    """Does Bech32 ``data`` (lower case, checksum included) verify for ``hrp``?"""
+    return bech32_polymod(hrp, [_BECH32.index(c) for c in data]) == 1
+
+
+def _age_keys(ctx: FileContext) -> Iterator[Token]:
+    for number, full, match in _line_matches(ctx, _AGE_KEY, ("AGE-SECRET-KEY-1",)):
+        if bech32_ok("age-secret-key-", match.group("data").lower()):
+            yield Token(number, match.start(), match.end(), match.group(), full)
+
+
+# JSON Web Keys: the private members of an RSA, EC or OKP key ("d" for all three).
+_JWK_MEMBER = re.compile(
+    r"(?<![A-Za-z0-9_])[\"']?(?P<member>d|p|q|dp|dq|qi)[\"']?[ \t]{0,3}[:=][ \t]{0,3}"
+    r"[\"'](?P<value>[A-Za-z0-9_-]{20,4096})[\"']"
+)
+_JWK_TYPE = re.compile(r"[\"']?kty[\"']?[ \t]{0,3}[:=][ \t]{0,3}[\"'](?:RSA|EC|OKP)[\"']")
+_JWK_LINES = 15
+_JWK_MIN_D = 32
+
+
+def _same_object_kty(lines: tuple[str, ...], index: int, column: int, lo: int, hi: int) -> bool:
+    """Is there a ``kty`` of RSA, EC or OKP in the object that holds ``d`` at ``index``?
+
+    The object is approximated as the text between ``kty`` and ``d`` without a
+    closing brace, within ``lines[lo:hi]``.
+    """
+    for k in range(lo, hi):
+        for kty in _JWK_TYPE.finditer(lines[k][:8000]):
+            if (k, kty.start()) < (index, column):
+                between = [lines[k][kty.end() :], *lines[k + 1 : index], lines[index][:column]]
+                if k == index:
+                    between = [lines[k][kty.end() : column]]
+            else:
+                between = [lines[index][column:], *lines[index + 1 : k], lines[k][: kty.start()]]
+                if k == index:
+                    between = [lines[k][column : kty.start()]]
+            if not any("}" in part for part in between):
+                return True
+    return False
+
+
+def _jwk_keys(ctx: FileContext) -> Iterator[Hit]:
+    lines = ctx.lines
+    needles = ('"d"', "'d'", "d:", "d=", "d =")
+    for number, _, match in _line_matches(ctx, _JWK_MEMBER, needles):
+        value = match.group("value")
+        if match.group("member") != "d" or len(value) < _JWK_MIN_D:
+            continue
+        if is_fake_token(value) or len(set(value)) < 16:
+            continue
+        lo, hi = max(0, number - 1 - _JWK_LINES), min(len(lines), number + _JWK_LINES)
+        if not _same_object_kty(lines, number - 1, match.start(), lo, hi):
+            continue
+        spans = {(number, match.start("value") + 1, match.end("value") + 1)}
+        spans.update(
+            (k + 1, member.start("value") + 1, member.end("value") + 1)
+            for k in range(lo, hi)
+            for member in _JWK_MEMBER.finditer(lines[k])
+        )
+        end = max(span[0] for span in spans)
+        yield Hit(
+            number,
+            end_line=end if end > number else None,
+            column=match.start() + 1,
+            message="Private key (JSON Web Key) in the change",
+            evidence=f"JWK private key {fingerprint(value)}",
+            redact=tuple(sorted(spans)),
+        )
 
 
 # --- URL credentials --------------------------------------------------------------
 
 URL_CREDENTIALS = re.compile(
     r"(?<![A-Za-z0-9+.-])(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{1,20})://"
-    r"(?P<user>[^\s:/@?#\"'`<>]{0,128}):(?P<password>[^\s/@?#\"'`<>]{1,256})"
+    r"(?P<user>[^\s:/@?#\"'`<>]{0,128}):(?P<password>[^\s/?#\"'`<>]{1,256})"
     r"@(?P<host>\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9._~-]{1,253})"
 )
 
@@ -786,8 +1151,16 @@ def _local_or_example(host: str) -> bool:
 
 
 def real_url_password(match: re.Match[str], strict_hosts: bool = True) -> bool:
-    """Is the password of a ``scheme://user:password@host`` match a real literal?"""
+    """Is the password of a ``scheme://user:password@host`` match a real literal?
+
+    The password runs to the last ``@`` before the host, so an unencoded ``@``
+    in it does not cut it short.
+    """
     user, password, host = match.group("user"), match.group("password"), match.group("host")
+    return _real_password(user, password, host, strict_hosts)
+
+
+def _real_password(user: str, password: str, host: str, strict_hosts: bool = True) -> bool:
     if is_placeholder(password) or password == user or user.lower() == "anonymous":
         return False  # anonymous FTP-style logins take an e-mail address, not a secret
     if password.isdigit() and len(password) <= 5:
@@ -803,6 +1176,61 @@ def real_url_password(match: re.Match[str], strict_hosts: bool = True) -> bool:
     return True
 
 
+# A password in a URL's query (JDBC, ODBC-style URLs): scheme://host...?password=value.
+_QUERY_PASSWORD = re.compile(
+    r"(?<![A-Za-z0-9+.:-])[A-Za-z][A-Za-z0-9+.:-]{1,30}://"
+    r"(?P<host>\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9._~-]{1,253})"
+    r"[^\s\"'`<>]{0,512}?[?&;](?i:password|passwd|pwd)="
+    r"(?P<password>[^&;\s\"'`<>#]{1,256})"
+)
+_QUERY_USER = re.compile(r"[?&;](?i:user|username|uid)=(?P<user>[^&;\s\"'`<>#]{1,128})")
+
+# ADO.NET, ODBC, libpq and Azure connection strings: Key=Value pairs.
+_CONN_SECRET = re.compile(
+    r"(?:^|(?<=[;\"'`\s]))(?P<key>(?i:password|pwd|accountkey|sharedaccesskey))"
+    r"[ \t]{0,3}=[ \t]{0,3}(?P<value>\{[^}\r\n]{1,256}\}|[^;\"'`\s{][^;\"'`\s]{0,255})"
+)
+_CONN_KEY = re.compile(
+    r"(?:^|[;\"'`\s])(?i:server|data source|host|hostname|address|addr|user id|uid|user|"
+    r"accountname|endpoint|database|initial catalog|dbname|defaultendpointsprotocol|"
+    r"sharedaccesskeyname)[ \t]{0,3}="
+)
+_CONN_HOST = re.compile(
+    r"(?:^|[;\"'`\s])(?i:server|data source|host|hostname|address|addr)[ \t]{0,3}=[ \t]{0,3}"
+    r"(?:tcp:)?(?P<host>[^;,\\\"'`\s]{1,253})"
+)
+_DEV_STORAGE = ("devstoreaccount1", "usedevelopmentstorage")
+
+
+def _query_passwords(line: str, match: re.Match[str]) -> tuple[int, int] | None:
+    """The span of a real password in a URL's query (``?user=app&password=...``)."""
+    password, host = match.group("password"), match.group("host")
+    user = _QUERY_USER.search(line, match.start(), match.end())
+    name = user.group("user") if user is not None else ""
+    if not _real_password(name, password, host):
+        return None
+    return match.span("password")
+
+
+def _connection_secret(line: str, match: re.Match[str]) -> bool:
+    """Is a ``Password=...`` match a literal secret in a real connection string?"""
+    if _CONN_KEY.search(line) is None or ";" not in line:
+        return False
+    lowered = line.lower()
+    if any(marker in lowered for marker in _DEV_STORAGE):
+        return False  # the Azurite and storage-emulator account, published by Microsoft
+    value = match.group("value").strip("{}")
+    if is_placeholder(value) or (value.isdigit() and len(value) <= 5):
+        return False
+    host = _CONN_HOST.search(line)
+    if host is None:
+        return True
+    name = host.group("host").lower()
+    if name.startswith("(localdb)") or name in (".", "(local)"):
+        return False
+    return _real_password("", value, name.split(":", 1)[0])
+
+
 # --- Assignments ------------------------------------------------------------------
 
 _ASSIGNMENT = re.compile(
@@ -812,6 +1240,13 @@ _ASSIGNMENT = re.compile(
     r"(?:(?P<q>[\"'`])(?P<quoted>[^\"'`\r\n]{1,512})(?P=q)|(?P<bare>[^\s\"'`,;#]{1,512})(?=[\s,;#]|$))"
 )
 _NAME_NEEDLES = ("pass", "pwd", "secret", "token", "key", "credential")
+
+# An Authorization header value after its scheme: "Authorization": "Bearer <token>",
+# -H "Authorization: Basic <base64>".
+_AUTHORIZATION = re.compile(
+    r"(?i:authorization)[\"']?[ \t]{0,3}[:=,][ \t]{0,3}[\"'`]?[ \t]{0,3}"
+    r"(?i:bearer|basic|token)[ \t]{1,3}(?P<value>[A-Za-z0-9._~+/=-]{12,512})(?![A-Za-z0-9._~+/=-])"
+)
 _UNQUOTED_LANGUAGES = frozenset({"yaml", "text", "shell", "dockerfile"})
 
 
@@ -837,11 +1272,13 @@ def is_template_path(path: str) -> bool:
 
 
 def is_env_file(path: str) -> bool:
-    """``.env``, ``.env.*`` and ``*.env``, but not templates or encrypted vaults."""
+    """``.env``, ``.env.*``, ``*.env`` and direnv's ``.envrc``, but not templates or vaults."""
     name = _basename(path)
-    if is_template_path(path) or name in (".env.vault", ".envrc"):
+    if is_template_path(path) or name == ".env.vault":
         return False
-    return name == ".env" or name.startswith(".env.") or (name.endswith(".env") and name != ".env")
+    if name in (".env", ".envrc") or name.startswith(".env."):
+        return True
+    return name.endswith(".env")
 
 
 _CREDENTIAL_NAMES = frozenset(
@@ -880,7 +1317,27 @@ def credential_kind(path: str) -> str | None:
         return "credentials.json"
     if lowered in _KEY_NAMES or lowered.endswith(_KEY_SUFFIXES):
         return "key"
+    if lowered == "gradle.properties":
+        return "gradle.properties"  # ~/.gradle: ossrhPassword, signing.password
+    if lowered == "settings.xml" and "/res/" not in "/" + path:  # not an Android resource
+        return "maven-settings"  # ~/.m2: <server><password>
+    if lowered in _KUBECONFIG_NAMES or lowered.endswith(".kubeconfig") or _parent_is(path, ".kube"):
+        return "kubeconfig" if lowered != "config.json" else None
+    if lowered == "config.json" and _parent_is(path, ".docker"):
+        return "docker-config"
     return None
+
+
+_KUBECONFIG_NAMES = frozenset({"kubeconfig", "kubeconfig.yaml", "kubeconfig.yml"})
+
+
+def _parent_is(path: str, directory: str) -> bool:
+    parts = path.rsplit("/", 2)
+    return (
+        len(parts) >= 2
+        and parts[-2] == directory
+        and (directory != ".kube" or parts[-1] == "config")
+    )
 
 
 _ENV_LINE = re.compile(
@@ -942,8 +1399,23 @@ def _env_secret(key: str, value: str) -> bool:
 _REVISION_WORDS = frozenset({"commit", "commitish", "committish", "rev", "revision", "tag"})
 
 
+_MAVEN_SECRET = re.compile(r"<(?P<key>password|passphrase)>(?P<value>[^<\r\n]{1,512})</(?P=key)>")
+
+
+def _docker_auth(value: str) -> bool:
+    """Does a Docker ``auth`` value (base64 of ``user:secret``) hold a literal secret?"""
+    try:
+        decoded = base64.b64decode(value, validate=True).decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return False
+    user, colon, secret = decoded.partition(":")
+    return bool(colon) and secret != user and not is_placeholder(secret)
+
+
 def _credential_secret(key: str, value: str) -> bool:
     """Does a credential-file entry hold a literal secret?"""
+    if key.lower() == "auth":
+        return _docker_auth(value)
     if is_placeholder(value) or is_fake_token(value):
         return False
     lowered = key.lower().strip()
@@ -955,7 +1427,14 @@ def _credential_secret(key: str, value: str) -> bool:
         "_password",
     ):
         return True
-    if lowered in ("npmauthtoken", "npmauthident", "client_secret", "refresh_token", "private_key"):
+    if lowered in (
+        "npmauthtoken",
+        "npmauthident",
+        "client_secret",
+        "refresh_token",
+        "private_key",
+        "client-key-data",
+    ):
         return True
     return is_secret_name(key)
 
@@ -974,8 +1453,10 @@ _PROVIDER_HINT = (
     title="Private key",
     rationale=(
         "A committed private key is compromised for good: anyone with the history can "
-        "impersonate its owner, decrypt traffic or sign as them. A header alone or a "
-        "placeholder body is not reported."
+        "impersonate its owner, decrypt traffic or sign as them. PEM, PGP and SSH.com "
+        "blocks are found in clear or base64-encoded (a Kubernetes tls.key), and so are "
+        "PuTTY key bodies, age identities (by their checksum) and JSON Web Keys with private "
+        "members. A header alone or a placeholder body is not reported."
     ),
     hint=(
         "Remove the key, rotate it, and load keys from a secret store or a file outside "
@@ -984,14 +1465,30 @@ _PROVIDER_HINT = (
     tags={"secrets", "cwe-798"},
 )
 def private_key(ctx: FileContext) -> Iterator[Hit]:
-    """A PEM (RSA, EC, DSA, OpenSSH, PKCS#8, encrypted) or PGP private key block.
+    """A private key: PEM (RSA, EC, DSA, OpenSSH, PKCS#8, encrypted), PGP or SSH.com
+    blocks, plain or base64-encoded; PuTTY bodies; age identities; private JWKs.
 
     The hit spans the block from its BEGIN line; every body line is redacted.
     """
     if not ctx.added_lines:
         return
-    for block in private_key_blocks(ctx.lines):
+    lines = ctx.lines
+    blocks = (
+        *private_key_blocks(lines),
+        *encoded_key_blocks(lines),
+        *_putty_blocks(lines, require_header=True),
+    )
+    for block in blocks:
         yield block.hit(f"Private key ({block.label}) in the change")
+    for token in _age_keys(ctx):
+        yield Hit(
+            token.line,
+            column=token.start + 1,
+            message="Private key (age secret key) in the change",
+            evidence=f"age secret key {fingerprint(token.value)}",
+            redact=((token.line, token.start + 1, token.end + 1),),
+        )
+    yield from _jwk_keys(ctx)
 
 
 def _provider_rule(rule_id: str, title: str, rationale: str, severity: str = "error") -> None:
@@ -1082,6 +1579,23 @@ _provider_rule(
     "A PyPI (or TestPyPI) macaroon token can upload releases of the owner's projects.",
 )
 _provider_rule(
+    "secrets/provider-token",
+    "Provider access token",
+    "A token in a provider's documented format (Hugging Face, SendGrid, Shopify, "
+    "DigitalOcean, Databricks, Vault, Terraform Cloud, Doppler, Grafana, Linear, Postman, "
+    "PlanetScale, Pulumi, RubyGems, Heroku, Fly.io, Perplexity) acts as its owner at that "
+    "provider; the message names the provider. An Azure AD client secret has a less "
+    "distinctive shape and is a warning.",
+)
+_provider_rule(
+    "secrets/supabase-service-key",
+    "Supabase service key",
+    "A Supabase service_role JWT or sb_secret_ key bypasses row-level security and reads and "
+    "writes every table. Anon JWTs and sb_publishable_ keys are public by design and are not "
+    "reported here; the keys of a local supabase start stack (issuer supabase-demo) are "
+    "canaries and only a note.",
+)
+_provider_rule(
     "secrets/jwt",
     "JSON Web Token",
     "A signed JWT is a bearer credential until it expires, and expiry is often far away or "
@@ -1104,30 +1618,50 @@ _NOTE_CLASSES = frozenset({"test", "docs"})
         "error reports. Placeholders, references (${VAR}, $VAR, {password}, %s), a password equal "
         "to the user name, anonymous logins, documentation defaults and loopback or example hosts "
         "are not reported; on a single-label service host (a compose or cluster name) only a "
-        "strong password is. In test and documentation files, where URL fixtures and samples are "
+        "strong password is. The same holds for a password in a URL's query (JDBC "
+        "?password=) and in a Key=Value connection string (ADO.NET, ODBC, libpq, Azure "
+        "AccountKey). In test and documentation files, where URL fixtures and samples are "
         "common, a hit is a warning."
     ),
     hint="Pass the password separately (an environment variable, a secret store, a .netrc).",
     tags={"secrets", "cwe-798"},
 )
 def url_credentials(ctx: FileContext) -> Iterator[Hit]:
-    """``scheme://user:password@host`` with a literal, non-placeholder password."""
+    """``scheme://user:password@host``, a query or a connection-string password, literal."""
     covered: dict[int, list[tuple[int, int]]] | None = None
+    found: list[tuple[int, int, int, int, str]] = []  # line, column, start, end, message
     for number, _, match in _line_matches(ctx, URL_CREDENTIALS, ("@",)):
-        if not real_url_password(match):
-            continue
-        value = match.group("password")
-        start, end = match.span("password")
+        if real_url_password(match):
+            start, end = match.span("password")
+            message = f"Password in a {match.group('scheme')} URL"
+            found.append((number, match.start() + 1, start, end, message))
+    for number, full, match in _line_matches(ctx, _QUERY_PASSWORD, ("pass", "pwd"), folded=True):
+        span = _query_passwords(full, match)
+        if span is not None:
+            found.append((number, span[0] + 1, *span, "Password in a URL query"))
+    needles = ("password", "pwd", "accountkey", "sharedaccesskey")
+    for number, full, match in _line_matches(ctx, _CONN_SECRET, needles, folded=True):
+        if _connection_secret(full, match):
+            start, end = match.span("value")
+            if full[start] == "{":
+                start, end = start + 1, end - 1
+            message = f"{match.group('key')} in a connection string"
+            found.append((number, match.start() + 1, start, end, message))
+    reported: dict[int, list[tuple[int, int]]] = {}
+    for number, column, start, end, message in found:
         if covered is None:
             covered = _provider_spans(ctx)
-        if any(lo < end and start < hi for lo, hi in covered.get(number, ())):
-            continue  # a provider token in the URL: its own rule reports it
+        spans = (*covered.get(number, ()), *reported.get(number, ()))
+        if any(lo < end and start < hi for lo, hi in spans):
+            continue  # a provider token, or a password another form already reports
+        reported.setdefault(number, []).append((start, end))
+        value = ctx.lines[number - 1][start:end]
         yield Hit(
             number,
-            column=match.start() + 1,
-            message=f"Password in a {match.group('scheme')} URL",
+            column=column,
+            message=message,
             evidence=f"url-password {fingerprint(value)}",
-            redact=((number, match.start("password") + 1, match.end("password") + 1),),
+            redact=((number, start + 1, end + 1),),
             severity="warning" if ctx.file_class in _NOTE_CLASSES else None,
         )
 
@@ -1138,7 +1672,8 @@ def url_credentials(ctx: FileContext) -> Iterator[Hit]:
     title="Secret-looking value assigned to a secret name",
     rationale=(
         "A literal with the length and entropy of generated key material, assigned to a name "
-        "like password, secret, token or api_key, is most likely a real credential. Empty "
+        "like password, secret, token or api_key, or sent as an Authorization header, is most "
+        "likely a real credential. Empty "
         "strings, placeholders, references, password hashes, words and identifiers are not "
         "reported, nor are values a provider rule, .env or credential-file rule already "
         "reports. In test and documentation files and in-file test regions, where fixtures are "
@@ -1152,15 +1687,20 @@ def generic_assignment(ctx: FileContext) -> Iterator[Hit]:
     if is_env_file(ctx.path) or credential_kind(ctx.path) is not None:
         return
     covered: dict[int, list[tuple[int, int]]] | None = None
+    candidates: list[tuple[int, str, int, int]] = []
     for number, _, match in _line_matches(ctx, _ASSIGNMENT, _NAME_NEEDLES, folded=True):
         if not is_secret_name(match.group("name")):
             continue
         found = _assignment_value(match, ctx.language)
-        if found is None:
+        if found is not None:
+            candidates.append((number, *found))
+    for number, _, match in _line_matches(ctx, _AUTHORIZATION, ("authorization",), folded=True):
+        candidates.append((number, match.group("value"), *match.span("value")))
+    seen: set[tuple[int, int]] = set()
+    for number, value, start, end in candidates:
+        if (number, start) in seen or is_placeholder(value) or not looks_random(value):
             continue
-        value, start, end = found
-        if is_placeholder(value) or not looks_random(value):
-            continue
+        seen.add((number, start))
         if covered is None:
             covered = _provider_spans(ctx)
         if any(lo < end and start < hi for lo, hi in covered.get(number, ())):
@@ -1250,9 +1790,15 @@ def _credential_values(
             if span is not None:
                 yield span[0], span[1], match.group("key")
         return
-    if kind == "credentials.json":
+    if kind in ("credentials.json", "docker-config"):
         for match in _JSON_PAIR.finditer(line):
             yield match.start("value"), match.end("value"), match.group("key")
+        return
+    if kind == "maven-settings":
+        for match in _MAVEN_SECRET.finditer(line):
+            value = match.group("value")
+            if not (value.startswith("{") and value.endswith("}")):  # Maven-encrypted
+                yield match.start("value"), match.end("value"), match.group("key")
         return
     if line.lstrip().startswith(("#", ";", "[")):
         return
@@ -1263,28 +1809,6 @@ def _credential_values(
             yield span[0], span[1], match.group("key")
 
 
-_PUTTY_PRIVATE = re.compile(r"Private-Lines:[ \t]{0,5}(?P<count>[0-9]{1,3})[ \t]{0,5}$")
-
-
-def _putty_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
-    for index, line in enumerate(lines):
-        match = _PUTTY_PRIVATE.match(line.rstrip("\r"))
-        if match is None:
-            continue
-        count = int(match.group("count"))
-        body_lines = lines[index + 1 : index + 1 + count]
-        spans = tuple(
-            (index + 2 + k, 1, len(text.rstrip("\r")) + 1)
-            for k, text in enumerate(body_lines)
-            if text.rstrip("\r")
-        )
-        body = "".join(t.strip() for t in body_lines)
-        if spans and _plausible_key(body) and set(body) <= _BASE64_CHARS:
-            yield KeyBlock(
-                "PuTTY private key", index + 1, 1, index + 1 + len(body_lines), spans, body
-            )
-
-
 @rule(
     id="secrets/credentials-file",
     severity="error",
@@ -1292,7 +1816,8 @@ def _putty_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
     scope="file",
     rationale=(
         "Files like .netrc, .pypirc, .npmrc, .git-credentials, AWS credentials, Google "
-        "credentials.json and private key files exist to hold secrets; committed with literal "
+        "credentials.json, Docker config.json, kubeconfig, Gradle gradle.properties, Maven "
+        "settings.xml and private key files exist to hold secrets; committed with literal "
         "values they leak them. Templates (*.example, *.sample, *.template, *.dist) and files "
         "with only placeholders or references (${NPM_TOKEN}) are fine; a .pem holding only "
         "certificates is not a key file."
