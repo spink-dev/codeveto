@@ -4,6 +4,7 @@
 - `CLAUDE.md` — agent instructions: commands and conventions
 - `README.md` — project overview and install (stub until E1)
 - `CHANGELOG.md` — Keep a Changelog; orchestrator-owned
+- `RELEASING.md` — how to cut a release and the one-time PyPI, GitHub and Vercel setup
 - `LICENSE` — MIT
 - `.codeveto.toml` — this repository's own review policy (fixture-path ignores); orchestrator-owned
 - `.editorconfig` — editor whitespace and indent settings
@@ -28,11 +29,16 @@
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
 - `src/codeveto/data/` — package data shipped in the wheel
 - `tests/test_cli_smoke.py` — CLI smoke tests
+- `tests/test_release_notes.py` — release notes script tests
 - `tests/test_model.py` — model tests: Git line numbering, hunks, deletion points, invariants
 - `tests/rules/test_base_api.py` — rule API tests: Hit, Severity, `@rule` validation, registry, example markers, FileContext helpers
 
+## Scripts
+- `scripts/release_notes.py` — validates a release tag against `__version__` and extracts its CHANGELOG section
+
 ## CI
 - `.github/workflows/ci.yml` — lint, test matrix (3.11–3.14, macOS, Windows) and site build/check; actions pinned by SHA
+- `.github/workflows/release.yml` — tag-driven release: build, test, PyPI trusted publishing (env `pypi`), GitHub release, minor-tag move, site redeploy; dispatch is a dry run
 
 ## Website (`site/`)
 - `site/` — Astro website (own package.json, Node 24 via `.nvmrc`); run instructions in `site/README.md`
