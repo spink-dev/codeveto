@@ -214,3 +214,29 @@ def test_js_regex_ends_at_any_line_terminator() -> None:
     for brk in ("\r", "\u2028", "\u2029"):
         text = f"x = 1\n/ a{brk}eval(evil) /\n"
         visible("javascript", text, "eval(evil)")
+
+
+# --- C and Objective-C ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("language", "path"), [("c", "a.c"), ("c", "a.h"), ("objc", "a.m")])
+def test_c_raw_string_that_iso_c_reads_differently_is_partial(language: str, path: str) -> None:
+    # clang -std=c17 reads R, then the string "x(", then code: system() runs.
+    text = '#define R\nconst char *s = R"x(";  system("evil"); //)x";\n'
+    visible(language, text, "system(", path)
+    unsure(language, text, path)
+
+
+@pytest.mark.parametrize(("language", "path"), [("cpp", "a.cpp"), ("objc", "a.mm")])
+def test_cxx_raw_string_is_exact(language: str, path: str) -> None:
+    text = 'const char *s = R"x(";  system("evil"); //)x";\n'
+    result = lex(text, language, path=path)
+    assert not result.partial
+    assert "system" not in mask(text, result)
+
+
+def test_c_raw_string_both_readings_agree_on_is_clean() -> None:
+    text = 'const char *s = R"(abc)"; int x = 1;\n'
+    result = lex(text, "c", path="a.c")
+    assert not result.partial
+    assert mask(text, result) == 'const char *s = R"(   )"; int x = 1;\n'

@@ -1512,9 +1512,21 @@ class _CxLexer(_CLexer):
     ``gr``/``gr3`` (Groovy GStrings), ``grs`` (slashy) and ``grd`` (dollar-slashy).
     """
 
-    def __init__(self, text: str, start: int, end: int, index: LineIndex | None, lang: str) -> None:
+    def __init__(
+        self,
+        text: str,
+        start: int,
+        end: int,
+        index: LineIndex | None,
+        lang: str,
+        *,
+        cxx: bool = False,
+    ) -> None:
         super().__init__(text, start, end, index, lang)
         self.cpp = lang in _PREPROCESSED
+        # ISO C (and Objective-C) without GNU extensions has no raw strings;
+        # C++ (and Objective-C++) has them.
+        self.plain_c = self.cpp and not (lang == "cpp" or cxx)
         self.nested = lang in ("swift", "dart", "scala")
         self.slashy = lang in ("swift", "groovy")
         code = _CX_CODE_CHARS[lang]
@@ -1871,7 +1883,15 @@ class _CxLexer(_CLexer):
                 if close < 0:
                     self.issue(s, "unterminated raw string")
                     return self._emit(fr, StringSpan("raw", s, end, m.end(), end))
-                return self._emit(fr, StringSpan("raw", s, close + len(closer), m.end(), close))
+                e = close + len(closer)
+                if self.plain_c:
+                    # ISO C reads a name and an ordinary string here.
+                    _c, plain_end, _ok = _scan_quoted(
+                        self, pos + 1, '"', escapes=True, multiline=False
+                    )
+                    if plain_end != e:
+                        self.issue(s, "raw string: C without GNU extensions reads a plain string")
+                return self._emit(fr, StringSpan("raw", s, e, m.end(), close))
             self.issue(s, "raw string without a valid delimiter")
         start = s if word in _C_PREFIXES else pos
         if start == pos and self.lang == "objc" and pos > self.start and text[pos - 1] == "@":
@@ -5591,7 +5611,8 @@ def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
         if fam == "python":
             return _PythonLexer(text, begin, end, index).run()
         if fam == "c" and language in _CX_LANGUAGES:
-            return _CxLexer(text, begin, end, index, language).run()
+            cxx = bool(path and path.endswith(".mm"))
+            return _CxLexer(text, begin, end, index, language, cxx=cxx).run()
         if fam == "php":
             return _PhpLexer(text, begin, end, index).run()
         if fam == "c":
