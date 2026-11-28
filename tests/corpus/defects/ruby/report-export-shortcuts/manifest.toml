@@ -1,0 +1,26 @@
+description = "A report controller loads its class and method from params, keeps a breakpoint, rescues Exception and permits every attribute"
+
+[[files]]
+path = "app/controllers/reports_controller.rb"
+old = "ReportsController.old.rb.txt"
+new = "ReportsController.new.rb.txt"
+
+[[hits]]
+rule = "ruby/dynamic-send"
+line = 10
+
+[[hits]]
+rule = "ruby/dynamic-send"
+line = 11
+
+[[hits]]
+rule = "ruby/debugger"
+line = 16
+
+[[hits]]
+rule = "ruby/rescue-exception"
+line = 19
+
+[[hits]]
+rule = "ruby/permit-all"
+line = 27

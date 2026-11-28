@@ -1,0 +1,25 @@
+# frozen_string_literal: true
+
+class ReportsController < ApplicationController
+  KINDS = {
+    "sales" => Reports::Sales,
+    "stock" => Reports::Stock
+  }.freeze
+
+  def show
+    report = KINDS.fetch(params[:kind]).new(current_account)
+    @rows = report.rows
+  end
+
+  def update
+    @report = current_account.reports.find(params[:id])
+    @report.update!(report_params)
+    redirect_to @report
+  end
+
+  private
+
+  def report_params
+    params.require(:report).permit(:title, :period)
+  end
+end

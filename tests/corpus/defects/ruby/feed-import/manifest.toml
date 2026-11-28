@@ -1,0 +1,13 @@
+description = "A feed import reads a URL taken from params (error), and a job reads a stored URL (warning), with Kernel#open"
+
+[[files]]
+path = "app/controllers/feed_imports_controller.rb"
+new = "feed_import.new.rb.txt"
+
+[[hits]]
+rule = "ruby/kernel-open"
+line = 7
+
+[[hits]]
+rule = "ruby/kernel-open"
+line = 15
