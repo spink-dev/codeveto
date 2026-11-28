@@ -1,0 +1,12 @@
+[CmdletBinding()]
+param(
+    [string] $Environment = 'dev'
+)
+
+$ErrorActionPreference = 'Stop'
+
+Install-Module -Name Pester -RequiredVersion 5.6.1 -Scope CurrentUser -Force
+Import-Module ./src/Inventory/Inventory.psd1 -Force
+
+$credential = Get-Credential -Message "SQL login for $Environment"
+Get-StockLevel -ServerInstance "sql-$Environment.example.com" -Sku 'ABC-123' -Credential $credential

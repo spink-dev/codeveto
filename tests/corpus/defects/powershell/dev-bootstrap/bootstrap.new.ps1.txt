@@ -1,0 +1,18 @@
+[CmdletBinding()]
+param(
+    [string] $Environment = 'dev',
+    [string] $SetupArgs = ''
+)
+
+$ErrorActionPreference = 'Stop'
+Set-ExecutionPolicy Unrestricted -Scope CurrentUser -Force
+
+irm https://get.scoop.sh | iex
+Install-Module -Name Pester -RequiredVersion 5.6.1 -Scope CurrentUser -Force
+Import-Module ./src/Inventory/Inventory.psd1 -Force
+
+Invoke-Expression "./tools/setup.ps1 -Environment $Environment $SetupArgs"
+
+$password = ConvertTo-SecureString 'Inventory-Dev-2024' -AsPlainText -Force
+$credential = [pscredential]::new('inventory_app', $password)
+Get-StockLevel -ServerInstance "sql-$Environment.example.com" -Sku 'ABC-123' -Credential $credential

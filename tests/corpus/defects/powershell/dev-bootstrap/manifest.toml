@@ -1,0 +1,22 @@
+description = "A developer bootstrap script turns off the execution policy, pipes an installer download into iex, runs a setup command built from parameters and hard-codes the SQL password"
+
+[[files]]
+path = "tools/bootstrap.ps1"
+old = "bootstrap.old.ps1.txt"
+new = "bootstrap.new.ps1.txt"
+
+[[hits]]
+rule = "powershell/execution-policy-bypass"
+line = 8
+
+[[hits]]
+rule = "powershell/download-execute"
+line = 10
+
+[[hits]]
+rule = "powershell/invoke-expression"
+line = 14
+
+[[hits]]
+rule = "powershell/plaintext-secure-string"
+line = 16
