@@ -1,0 +1,22 @@
+description = "A test workflow moved to pull_request_target, runs the PR head and pastes its title into a script"
+
+[[files]]
+path = ".github/workflows/test.yml"
+old = "test.old.yml.txt"
+new = "test.new.yml.txt"
+
+[[hits]]
+rule = "ci/dangerous-trigger"
+line = 4
+
+[[hits]]
+rule = "ci/workflow-changed"
+line = 4
+
+[[hits]]
+rule = "ci/untrusted-checkout"
+line = 16
+
+[[hits]]
+rule = "ci/script-injection"
+line = 24

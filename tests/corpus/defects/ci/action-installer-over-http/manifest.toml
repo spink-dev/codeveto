@@ -1,0 +1,18 @@
+description = "A composite action swaps a pinned download for an http installer piped into sudo bash"
+
+[[files]]
+path = "tools/lint/action.yml"
+old = "action.old.yml.txt"
+new = "action.new.yml.txt"
+
+[[hits]]
+rule = "ci/curl-pipe-shell"
+line = 15
+
+[[hits]]
+rule = "ci/workflow-changed"
+line = 15
+
+[[hits]]
+rule = "ci/unpinned-action"
+line = 17
