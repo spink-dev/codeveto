@@ -233,16 +233,10 @@ def test_registry_lists_every_format() -> None:
         get_renderer("yaml")
 
 
-@pytest.mark.parametrize("name", ["sarif", "markdown", "github"])
-def test_later_formats_are_stubs(name: str) -> None:
-    with pytest.raises(NotImplementedError, match=name):
-        render(name, spec_example_report())
-
-
 def test_renderers_do_not_mutate_the_report() -> None:
     data = _hostile()
     before = copy.deepcopy(data)
-    for name in ("text", "json", "agent"):
+    for name in FORMATS:
         render(name, data, RenderOptions(color=True, width=30))
     assert data == before
 

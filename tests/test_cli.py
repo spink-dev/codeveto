@@ -390,15 +390,22 @@ def test_agent_format(repo: GitRepo, capsys: pytest.CaptureFixture[str]) -> None
     assert ESC not in out
 
 
-@pytest.mark.parametrize("fmt", ["sarif", "markdown", "github"])
-def test_unimplemented_formats_exit_2(
-    repo: GitRepo, capsys: pytest.CaptureFixture[str], fmt: str
+@pytest.mark.parametrize(
+    ("fmt", "expect"),
+    [
+        ("sarif", '"ruleId": "hygiene/conflict-marker"'),
+        ("markdown", "### CodeVeto: VETOED"),
+        ("github", "::error file=notes.txt,line=1"),
+    ],
+)
+def test_forge_formats_render_a_review(
+    repo: GitRepo, capsys: pytest.CaptureFixture[str], fmt: str, expect: str
 ) -> None:
     code, out, err = _run(
         capsys, "review", "--repo", str(repo.path), "--base", "HEAD~1", "--format", fmt
     )
-    assert (code, out) == (2, "")
-    assert f"--format {fmt} is not implemented yet" in err
+    assert (code, err) == (1, "")
+    assert expect in out
 
 
 # --- errors ---------------------------------------------------------------------------
@@ -556,8 +563,6 @@ def test_help_exits_0_and_no_command_exits_2(capsys: pytest.CaptureFixture[str])
     [
         ["packets", "--base", "HEAD~1"],
         ["verify", "--responses", "r.json"],
-        ["init", "github"],
-        ["publish", "forgejo", "--report", "r.json"],
     ],
 )
 def test_stub_commands_exit_2(capsys: pytest.CaptureFixture[str], argv: list[str]) -> None:
