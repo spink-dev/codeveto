@@ -146,7 +146,9 @@ CHECKLIST = {
     # SPEC 7.2 "may not"
     "may not do any restricted thing": "test_repo_may_not",
     "may not raise any limit": "test_repo_may_not_raise_any_limit",
-    "may not ignore every changed file": "test_repo_ignore_matching_every_changed_file",
+    "catch-all decided from the pattern alone": "test_catch_all_patterns",
+    "non-waivable path ignores literal and unprotected": "test_non_waivable_ignore_paths",
+    "user config inside the repository refused": "test_local_config_inside_repository",
     "may not set keys, binaries or output paths": "test_no_layer_has_keys_binaries_or_outputs",
     "changed config is never applied": "test_repo_config_comes_only_from_the_anchor",
     "--no-repo-config ignores layer 2": "test_no_repo_config_skips_the_layer",
@@ -212,7 +214,11 @@ def test_policy_ignore_selectors_and_classes() -> None:
         ("repository", ignore_toml("tests/fixtures/**", rules=("secrets/*",), reason="fake keys")),
         ("user", ignore_toml("docs/", rules=("hygiene/todo-added",), reason="docs todo")),
         ("cli", ignore_toml("**", rules=("*",), reason="everything")),
-        ("user", '[classes]\nvendored = ["third/**"]\ngenerated = ["gen/**", "third/gen/**"]\n'),
+        (
+            "user",
+            '[classes]\nvendored = ["third/**"]\ngenerated = ["gen/**", "third/gen/**"]\n'
+            'minified = ["static/*.js", "gen/*.min.js"]\n',
+        ),
     )
     policy = cfg.policy()
     assert policy.ignore_reason("secrets/aws-key", "tests/fixtures/a.txt") == "fake keys"
@@ -222,6 +228,8 @@ def test_policy_ignore_selectors_and_classes() -> None:
     assert policy.file_class("third/lib.js") == "vendored"
     assert policy.file_class("third/gen/x.py") == "vendored"  # SPEC 5.4 order
     assert policy.file_class("gen/x.py") == "generated"
+    assert policy.file_class("static/app.js") == "minified"
+    assert policy.file_class("gen/app.min.js") == "generated"  # SPEC 5.4 order
     assert policy.file_class("src/x.py") is None
 
 
@@ -241,7 +249,7 @@ SCHEMA_ERRORS = [
         "ignore[0].note",
         "unknown key",
     ),
-    ("unknown class", '[classes]\nminified = ["x"]', "classes.minified", "unknown key"),
+    ("unknown class", '[classes]\ntest = ["x"]', "classes.test", "unknown key"),
     ("odd key quoted", '"\u202ex" = 1', '"\\u202ex"', "unknown key"),
     ("fail_on type", "fail_on = 1", "fail_on", "not an integer"),
     ("fail_on date", "fail_on = 1979-05-27", "fail_on", "not a date"),
@@ -465,7 +473,6 @@ def test_repo_may_enable_and_raise_severity() -> None:
 def test_repo_may_ignore_specific_paths(rules: tuple[str, ...]) -> None:
     text = ignore_toml("tests/fixtures/**", "examples/demo/keys.txt", rules=rules)
     cfg = config_of(("repository", text))
-    cfg.check_changed_paths(["tests/fixtures/a.pem", "src/app.py"])
     policy = cfg.policy()
     assert policy.ignore_reason("secrets/aws-key", "tests/fixtures/a.pem") == "fake"
     assert policy.ignore_reason("secrets/aws-key", "examples/demo/keys.txt") == "fake"
@@ -581,6 +588,23 @@ MAY_NOT = [
     ("raise deadline", "[ai]\ndeadline_s = 600.5", "ai.deadline_s", "budget-raised"),
     ("raise concurrency", "[ai]\nconcurrency = 5", "ai.concurrency", "budget-raised"),
     ("raise effort", '[ai]\neffort = "xhigh"', "ai.effort", "budget-raised"),
+    ("ignore *.*", ignore_toml("*.*"), "ignore[0].paths[0]", "catch-all-ignore"),
+    ("ignore **/.*", ignore_toml("**/.*"), "ignore[0].paths[0]", "catch-all-ignore"),
+    ("ignore **/[!.]*", ignore_toml("**/[!.]*"), "ignore[0].paths[0]", "catch-all-ignore"),
+    ("ignore *[!q]*", ignore_toml("*[!q]*"), "ignore[0].paths[0]", "catch-all-ignore"),
+    ("ignore */**/*.*", ignore_toml("*/**/*.*"), "ignore[0].paths[0]", "catch-all-ignore"),
+    (
+        "non-waivable glob first segment",
+        ignore_toml("**/fixtures/**", rules=("secrets/private-key",)),
+        "ignore[0].paths[0]",
+        "non-waivable-path",
+    ),
+    (
+        "non-waivable protected path",
+        ignore_toml("tests/fixtures/**", ".github/**", rules=("agent/*",)),
+        "ignore[0].paths[1]",
+        "non-waivable-path",
+    ),
 ]
 
 
@@ -621,53 +645,6 @@ def test_repo_may_not_raise_any_limit(name: str) -> None:
 def test_no_layer_has_keys_binaries_or_outputs(text: str, kind: str) -> None:
     err = error_of(text, kind)
     assert "unknown key" in err.problem
-
-
-def test_repo_ignore_matching_every_changed_file() -> None:
-    one = config_of(("repository", ignore_toml("src/**", "tests/**", rules=("*",))))
-    with pytest.raises(ConfigError) as raised:
-        one.check_changed_paths(["src/a.py", "tests/test_a.py"])
-    assert (raised.value.key, raised.value.restriction) == ("ignore[0]", "catch-all-ignore")
-    assert "every changed file" in raised.value.problem
-    # One unmatched file is enough.
-    one.check_changed_paths(["src/a.py", "tests/test_a.py", "README.md"])
-    # An empty change is never a catch-all.
-    one.check_changed_paths([])
-    # Split across entries that cover the same rule.
-    split = config_of(
-        (
-            "repository",
-            ignore_toml("src/**", rules=("secrets/*",))
-            + ignore_toml("tests/**", rules=("secrets/aws-key",)),
-        )
-    )
-    with pytest.raises(ConfigError) as raised:
-        split.check_changed_paths(["src/a.py", "tests/b.py"])
-    assert raised.value.key == "ignore"
-    assert "ignore[0] and ignore[1]" in raised.value.problem
-    assert "secrets/aws-key" in raised.value.problem
-    # Entries for different rules never add up.
-    apart = config_of(
-        (
-            "repository",
-            ignore_toml("src/**", rules=("hygiene/*",))
-            + ignore_toml("tests/**", rules=("python/*",)),
-        )
-    )
-    apart.check_changed_paths(["src/a.py", "tests/b.py"])
-    # Trusted layers are unrestricted.
-    config_of(("user", ignore_toml("**", rules=("*",)))).check_changed_paths(["a.py"])
-
-
-def test_load_config_checks_changed_paths(git_repo: GitRepo) -> None:
-    base = git_repo.commit_files({".codeveto.toml": ignore_toml("src/**"), "src/a.py": "x\n"})
-    with pytest.raises(ConfigError) as raised:
-        load_config(
-            REG, repo=git_repo.path, anchor=base, user_config=False, changed_paths=["src/a.py"]
-        )
-    assert raised.value.restriction == "catch-all-ignore"
-    changed = ["src/a.py", "README.md"]
-    load_config(REG, repo=git_repo.path, anchor=base, user_config=False, changed_paths=changed)
 
 
 def test_non_waivable_ignore_is_noted() -> None:
@@ -747,8 +724,8 @@ def test_rules_override_key_by_key() -> None:
 
 def test_ignores_accumulate() -> None:
     cfg = config_of(
-        ("repository", ignore_toml("a/", reason="repo")),
-        ("user", ignore_toml("a/", reason="user") + ignore_toml("b/", reason="user b")),
+        ("repository", ignore_toml("x/", reason="repo")),
+        ("user", ignore_toml("x/", reason="user") + ignore_toml("b/", reason="user b")),
         ("cli", ignore_toml("c/", rules=("*",), reason="cli")),
     )
     assert [i.reason for i in cfg.ignores] == ["repo", "user", "user b", "cli"]
@@ -759,10 +736,10 @@ def test_ignores_accumulate() -> None:
         "cli (test)",
     ]
     policy = cfg.policy()
-    assert policy.ignore_reason("secrets/aws-key", "a/x") == "repo"
+    assert policy.ignore_reason("secrets/aws-key", "x/y") == "repo"
     assert policy.ignore_reason("secrets/aws-key", "b/x") == "user b"
     assert policy.ignore_reason("hygiene/todo-added", "c/x") == "cli"
-    assert policy.ignore_reason("hygiene/todo-added", "a/x") is None
+    assert policy.ignore_reason("hygiene/todo-added", "x/y") is None
 
 
 def test_limits_and_budgets_take_the_minimum() -> None:
@@ -832,9 +809,7 @@ def test_repo_config_comes_only_from_the_anchor(git_repo: GitRepo) -> None:
     assert changeset.anchor == base
     paths = [f.path for f in changeset.files]
     assert ".codeveto.toml" in paths
-    cfg = load_config(
-        REG, repo=git_repo.path, anchor=changeset.anchor, user_config=False, changed_paths=paths
-    )
+    cfg = load_config(REG, repo=git_repo.path, anchor=changeset.anchor, user_config=False)
     assert cfg.fail_on == "note"
     assert cfg.policy().enabled(meta("python/print-call")) is True
     (repo_layer,) = cfg.layers
@@ -860,7 +835,17 @@ def test_empty_tree_anchor_has_no_config(git_repo: GitRepo) -> None:
     assert changeset.anchor == EMPTY_TREE["sha1"]
     cfg = load_config(REG, repo=git_repo.path, anchor=changeset.anchor, user_config=False)
     assert cfg.layers == ()
+    assert cfg.config_notes == (
+        "repository config (.codeveto.toml at anchor 4b825dc642cb): the anchor is the empty "
+        "tree (a root commit), so no repository config exists at the anchor",
+    )
     assert read_anchor_file(git_repo.path, EMPTY_TREE["sha1"]) is None
+    # A commit without the file adds no note.
+    second = git_repo.commit_files({"README.md": "x\n"})
+    git_repo.remove(".codeveto.toml")
+    third = git_repo.commit("drop config", stage=False)
+    assert second != third
+    assert load_config(REG, repo=git_repo.path, anchor=third, user_config=False).config_notes == ()
 
 
 def test_no_repo_config_skips_the_layer(git_repo: GitRepo) -> None:
@@ -1205,7 +1190,7 @@ WEAKENED_CASES: list[tuple[str, str | None, list[tuple[str, str]]]] = [
         edit("max_files = 500", "max_files = 1000"),
         [("limit-raised", "limits.max_files")],
     ),
-    ("limit removed", edit("max_files = 500", ""), [("limit-raised", "limits.max_files")]),
+    ("limit removed", edit("max_files = 500", ""), [("limit-removed", "limits.max_files")]),
     ("invalid toml", ANCHOR + "[[ignore\n", [("invalid", "")]),
     (
         "restriction broken",
@@ -1226,7 +1211,7 @@ WEAKENED_CASES: list[tuple[str, str | None, list[tuple[str, str]]]] = [
             ("fail-on-raised", "fail_on"),
             ("ai-blocking-off", "ai.blocking"),
             ("ai-required-off", "ai.required"),
-            ("limit-raised", "limits.max_files"),
+            ("limit-removed", "limits.max_files"),
         ],
     ),
 ]
@@ -1269,4 +1254,452 @@ def test_weakened_without_anchor_config() -> None:
     # An anchor config that does not parse is compared as if absent.
     assert weakened("[[broken", 'fail_on = "warning"\n', REG) == []
     gone = weakened(ANCHOR, None, REG)
-    assert {w.kind for w in gone} >= {"fail-on-raised", "ai-blocking-off", "limit-raised"}
+    assert {w.kind for w in gone} >= {"fail-on-raised", "ai-blocking-off", "limit-removed"}
+
+
+def kinds(found: list[Weakening]) -> list[tuple[str, str]]:
+    return [(w.kind, w.key) for w in found]
+
+
+def printable_ascii(text: str) -> bool:
+    return all(0x20 <= ord(c) < 0x7F for c in text)
+
+
+# --- catch-all patterns (SPEC 7.2, review probe 1) -----------------------------------
+
+CATCH_ALL = {
+    "**": True,
+    "*": True,
+    "**/*": True,
+    "*/**/*.*": True,
+    "*.*": True,
+    "**/*.*": True,
+    "**/.*": True,
+    ".*": True,
+    "[!.]*": True,
+    "**/[!.]*": True,
+    "*[!q]*": True,
+    "[!z]*": True,
+    "**/": True,
+    "*/": True,
+    "**/**": True,
+    "?*": True,
+    "**/?*": True,
+    "*\\.*": True,
+    "[]]": True,
+    "**/[a-zA-Z0-9_.-]*": True,
+    "tests/fixtures/**": False,
+    "*.py": False,
+    "\\*": False,
+    "**/[]]x": False,
+    "a*": False,
+    "src/": False,
+    "**/fixtures/**": False,
+}
+
+
+@pytest.mark.parametrize(("pattern", "catch_all"), CATCH_ALL.items(), ids=list(CATCH_ALL))
+def test_catch_all_patterns(pattern: str, catch_all: bool) -> None:
+    assert configmod._is_catch_all(pattern) is catch_all
+    # TOML literal strings keep the backslashes as written.
+    text = f"[[ignore]]\npaths = ['{pattern}']\nrules = ['hygiene/*']\nreason = 'r'\n"
+    if catch_all:
+        err = error_of(text)
+        assert (err.key, err.restriction) == ("ignore[0].paths[0]", "catch-all-ignore")
+        layer(text, "user")  # trusted layers are unrestricted
+    else:
+        layer(text)
+
+
+def test_catch_all_is_decided_from_the_pattern_alone() -> None:
+    assert not hasattr(Config, "check_changed_paths")
+    assert "changed_paths" not in inspect.signature(load_config).parameters
+    # A fixture ignore stays valid whatever files a change touches.
+    config_of(("repository", ignore_toml("tests/fixtures/**")))
+
+
+# --- non-waivable path ignores (SPEC 6.3) ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("pattern", "selector", "problem"),
+    [
+        ("tests/fixtures/**", "secrets/private-key", None),
+        ("tests/fixtures/keys/a.pem", "*", None),
+        ("docs/", "agent/*", None),
+        ("site/src/data/*.json", "*", None),
+        ("examples/demo/head/**", "*", None),
+        (".github/**", "hygiene/*", None),  # waivable rules only
+        ("CLAUDE.md", "secrets/aws-key", None),
+        ("**/fixtures/**", "secrets/private-key", "literal"),
+        ("*.pem", "secrets/*", "literal"),
+        ("[t]ests/**", "*", "literal"),
+        ("?ests/**", "agent/*", "literal"),
+        ("\\tests/**", "*", "literal"),
+        (".github/**", "agent/hidden-unicode", "'.github/CODEOWNERS'"),
+        (".github/**", "agent/custom-guard", "'.github/CODEOWNERS'"),  # by metadata
+        ("a/**", "*", "'a/.codeveto.toml'"),
+        ("a/b/*.md", "*", "'a/b/AGENTS.md'"),
+        (".claude/", "agent/*", "'.claude/settings.json'"),
+        (".vscode/*.json", "*", "'.vscode/settings.json'"),
+        ("CODEOWNERS", "secrets/private-key", "'CODEOWNERS'"),
+        (".devcontainer/**", "*", "'.devcontainer/devcontainer.json'"),
+        (".forgejo/workflows/", "secrets/*", "'.forgejo/workflows/x.yaml'"),
+    ],
+)
+def test_non_waivable_ignore_paths(pattern: str, selector: str, problem: str | None) -> None:
+    text = f"[[ignore]]\npaths = ['tests/x/', '{pattern}']\nrules = ['{selector}']\nreason = 'r'\n"
+    if problem is None:
+        layer(text)
+        return
+    err = error_of(text)
+    assert (err.key, err.restriction) == ("ignore[0].paths[1]", "non-waivable-path")
+    assert problem in err.problem
+    layer(text, "user")
+
+
+@pytest.mark.parametrize("probe", configmod.PROTECTED_PROBES)
+def test_every_protected_probe_is_refused(probe: str) -> None:
+    err = error_of(ignore_toml(probe, rules=("secrets/private-key",)))
+    assert err.restriction == "non-waivable-path"
+    assert f"it matches the protected path '{probe}'" in err.problem
+    layer(ignore_toml(probe, rules=("secrets/aws-key",)))  # waivable rules may
+
+
+def test_protected_probes_cover_three_depths() -> None:
+    probes = set(configmod.PROTECTED_PROBES)
+    assert len(probes) == 3 * 22
+    for path in (".codeveto.toml", ".github/workflows/x.yml", "CLAUDE.md", ".mcp.json"):
+        assert {path, f"a/{path}", f"a/b/{path}"} <= probes
+
+
+def test_this_repository_config_stays_valid() -> None:
+    path = Path(__file__).resolve().parents[1] / ".codeveto.toml"
+    if not path.is_file():  # pragma: no cover - sdist without the policy file
+        pytest.skip("repository policy file not present")
+    cfg = build_config([layer(path.read_text(encoding="utf-8"))], REG)
+    assert cfg.fail_on == "error"
+    (note,) = cfg.config_notes
+    assert "tests/corpus/**" in note and "secrets/private-key" in note
+
+
+# --- reasons and messages (review probes 2 and 6) ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reason", "problem"),
+    [
+        ("a\\u001bb", "U+001B at 1"),
+        ("tab\\there", "U+0009 at 3"),
+        ("new\\nline", "U+000A"),
+        ("bidi\\u202e", "U+202E"),
+        ("zero\\u200bwidth", "U+200B"),
+        ("nel\\u0085", "U+0085"),
+        ("line\\u2028sep", "U+2028"),
+        ("para\\u2029sep", "U+2029"),
+        ("x" * 501, "at most 500 characters"),
+    ],
+)
+def test_ignore_reason_validation(reason: str, problem: str) -> None:
+    text = f'[[ignore]]\npaths = ["a/"]\nrules = ["hygiene/*"]\nreason = "{reason}"\n'
+    for kind in ("repository", "user"):
+        err = error_of(text, kind)
+        assert err.key == "ignore[0].reason" and problem in err.problem
+
+
+def test_ignore_reason_accepts_plain_text() -> None:
+    for reason in ("x" * 500, "Fixture keys are fake (caf\\u00e9, \\u00fc)"):
+        text = f'[[ignore]]\npaths = ["a/"]\nrules = ["hygiene/*"]\nreason = "{reason}"\n'
+        assert layer(text).ignores[0].reason
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"' + "k" * 60000 + '" = 1',
+        '"\\u001b[2Jevil\\u202e" = 1',
+        '[[ignore]]\npaths = ["a/[\\u202e\\u0085-\\u0084]"]\nrules = ["*"]\nreason = "r"',
+        '[rules]\ndisable = ["x/' + "y" * 60000 + '"]',
+        '[rules.severity]\n"secrets/private\\u2010key" = "note"',
+        '[ai]\nprovider = "\\u202eclaude"',
+        '[ai]\nmodel = "\\u0085"',
+        'fail_on = = "\\u001b[31m"',
+        "[[ignore]\u001b]2;title\u0007",
+        '[[ignore]]\npaths = ["\\u202e/**b"]\nrules = ["hygiene/*"]\nreason = "r"',
+    ],
+)
+def test_messages_are_bounded_and_ascii(text: str) -> None:
+    for kind in ("repository", "user"):
+        message = str(error_of(text, kind))
+        assert len(message) < 400, len(message)
+        assert printable_ascii(message), ascii(message)
+
+
+def test_notes_and_details_are_ascii() -> None:
+    text = ignore_toml("tests/fixtures/\\u202e/**", rules=("secrets/private-key",))
+    (note,) = config_of(("repository", text)).config_notes
+    assert printable_ascii(note) and "\\u202e" in note
+    (w,) = weakened(None, text, REG)
+    assert printable_ascii(w.detail) and "\\u202e" in w.detail
+
+
+def test_long_key_parts_are_capped() -> None:
+    err = error_of('"' + "k" * 60000 + '" = 1')
+    assert err.key is not None and len(err.key) == 120 and err.key.endswith("...")
+
+
+# --- hostile TOML (review probes 2 and 3) -------------------------------------------------
+
+HOSTILE_TOML = [
+    ("deep arrays", "a = " + "[" * 3000 + "]" * 3000, "nested too deeply"),
+    ("deep inline tables", "a = " + "{b=" * 2000 + "1" + "}" * 2000, "nested too deeply"),
+    ("huge int", "[limits]\nmax_files = " + "1" * 5000, "an integer has too many digits"),
+    ("huge ai int", "[ai]\nmax_packets = " + "9" * 4301, "an integer has too many digits"),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"), [c[1:] for c in HOSTILE_TOML], ids=[c[0] for c in HOSTILE_TOML]
+)
+def test_hostile_toml(text: str, problem: str) -> None:
+    with pytest.raises(ConfigError, match=f"^src: invalid TOML: {problem}$"):
+        parse_toml(text, "src")
+    assert kinds(weakened(ANCHOR, text, REG)) == [("invalid", "")]
+    assert weakened(text, 'fail_on = "note"\n', REG) == []  # unreadable anchor: as if absent
+
+
+# --- weakened(): budgets, limits, narrowing (review probes 3 and 7) -------------------------
+
+BUDGETS = [
+    ("max_packets", "5", "10"),
+    ("max_output_tokens", "100", "200"),
+    ("max_total_input_tokens", "100", "200"),
+    ("max_total_output_tokens", "100", "200"),
+    ("deadline_s", "1.5", "30"),
+    ("concurrency", "1", "2"),
+    ("effort", '"low"', '"medium"'),
+]
+
+
+@pytest.mark.parametrize(("name", "low", "higher"), BUDGETS, ids=[b[0] for b in BUDGETS])
+def test_weakened_ai_budgets(name: str, low: str, higher: str) -> None:
+    key = f"ai.{name}"
+    lowered, raised = f"[ai]\n{name} = {low}\n", f"[ai]\n{name} = {higher}\n"
+    assert kinds(weakened(None, lowered, REG)) == [("ai-budget-lowered", key)]
+    assert kinds(weakened(raised, lowered, REG)) == [("ai-budget-lowered", key)]
+    assert kinds(weakened(lowered, None, REG)) == [("ai-budget-removed", key)]
+    assert kinds(weakened(lowered, "", REG)) == [("ai-budget-removed", key)]
+    assert weakened(lowered, lowered, REG) == []
+    assert weakened(lowered, raised, REG) == []  # raising a lowered budget is not weaker
+
+
+def test_weakened_limits_raised_or_removed() -> None:
+    assert kinds(weakened("[limits]\nmax_files = 10\n", "", REG)) == [
+        ("limit-removed", "limits.max_files")
+    ]
+    assert kinds(weakened("[limits]\nmax_files = 2000\n", None, REG)) == [
+        ("limit-removed", "limits.max_files")
+    ]
+    assert kinds(weakened("[limits]\ngit_seconds = 5\n", "[limits]\ngit_seconds = 6\n", REG)) == [
+        ("limit-raised", "limits.git_seconds")
+    ]
+    assert weakened("", "[limits]\nmax_files = 10\n", REG) == []
+
+
+def ig(path: str, rule: str = "secrets/aws-key") -> str:
+    return f'[[ignore]]\npaths = ["{path}"]\nrules = ["{rule}"]\nreason = "r"\n'
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        ("**/fixtures/**", "a/fixtures/x.pem", []),
+        ("tests/fixtures/*.pem", "tests/fixtures/a.pem", []),
+        ("tests/fixtures/**", "tests/fixtures/[ab].pem", []),
+        ("tests/fixtures/", "tests/fixtures", []),
+        ("tests/fixtures/**", "tests/fixtures/**/*", []),
+        (
+            "tests/fixtures/a.pem",
+            "tests/fixtures/*.pem",
+            [("ignore-widened-paths", "ignore[0].paths[0]")],
+        ),
+        (
+            "tests/fixtures/*.pem",
+            "tests/fixtures/a.key",
+            [("ignore-widened-paths", "ignore[0].paths[0]")],
+        ),
+        ("t/a.py", "t/[a-z].py", [("ignore-widened-paths", "ignore[0].paths[0]")]),
+        ("t/f/**", "t/**", [("ignore-widened-paths", "ignore[0].paths[0]")]),
+    ],
+)
+def test_weakened_ignore_narrowing(old: str, new: str, expected: list[tuple[str, str]]) -> None:
+    assert kinds(weakened(ig(old), ig(new), REG)) == expected
+
+
+def test_weakened_merged_entries_widen_rules() -> None:
+    before = ig("t/a") + ig("t/b", "secrets/private-key")
+    after = '[[ignore]]\npaths = ["t/a", "t/b"]\nrules = ["secrets/aws-key"]\nreason = "r"\n' + ig(
+        "t/b", "secrets/private-key"
+    )
+    assert kinds(weakened(before, after, REG)) == [("ignore-widened-rules", "ignore[0].paths[1]")]
+
+
+# --- anchor reads (review probe 4) --------------------------------------------------------
+
+
+def literal_commit(repo: GitRepo, *entries: tuple[str, str, str]) -> str:
+    """A commit over a tree written byte for byte (``hash-object --literally``)."""
+    body = b"".join(
+        mode.encode() + b" " + name.encode() + b"\0" + bytes.fromhex(oid)
+        for mode, name, oid in entries
+    )
+    tree = repo.git("hash-object", "-t", "tree", "-w", "--literally", "--stdin", input=body)
+    return repo.git("commit-tree", tree, "-m", "literal")
+
+
+def blob(repo: GitRepo, text: str) -> str:
+    return repo.git("hash-object", "-w", "--stdin", input=text.encode())
+
+
+def outcome(repo: GitRepo, anchor: str) -> str:
+    try:
+        cfg = load_config(REG, repo=repo.path, anchor=anchor, user_config=False)
+    except ConfigError as exc:
+        return f"error: {exc.problem}"
+    return f"fail_on={cfg.fail_on} layers={len(cfg.layers)}"
+
+
+def test_anchor_reads(git_repo: GitRepo, make_git_repo: Callable[..., GitRepo]) -> None:
+    base = git_repo.commit_files({".codeveto.toml": 'fail_on = "warning"\n'}, "anchor")
+    note = blob(git_repo, 'fail_on = "note"\n')
+    git_repo.git("tag", "-a", "-m", "t", "anchortag", base)
+    cases = {
+        "tag object": (git_repo.git("rev-parse", "anchortag"), "error: cannot be read"),
+        "tree object": (git_repo.git("rev-parse", f"{base}^{{tree}}"), "error: cannot be read"),
+        "upper case": (base.upper(), "error: the anchor must be a full commit object ID"),
+        "abbreviated": (base[:12], "error: the anchor must be a full commit object ID"),
+        "mode 100664": (
+            literal_commit(git_repo, ("100664", ".codeveto.toml", note)),
+            "error: not a regular",
+        ),
+        "mode 0100644": (
+            literal_commit(git_repo, ("0100644", ".codeveto.toml", note)),
+            "error: not a regular",
+        ),
+        "unsorted tree": (
+            literal_commit(git_repo, ("100644", "zzz", note), ("100644", ".codeveto.toml", note)),
+            "fail_on=note layers=1",
+        ),
+        "name with slash": (
+            literal_commit(git_repo, ("100644", ".codeveto.toml/", note)),
+            "fail_on=error layers=0",
+        ),
+        "foreign commit": ("1" * 40, "error: cannot be read"),
+    }
+    for name, (anchor, expected) in cases.items():
+        assert outcome(git_repo, anchor).startswith(expected), name
+    # Replace refs and grafts in the target never change what the anchor holds.
+    head = git_repo.commit_files({".codeveto.toml": 'fail_on = "note"\n'}, "head")
+    git_repo.git("replace", base, head)
+    (git_repo.git_dir / "info").mkdir(exist_ok=True)
+    (git_repo.git_dir / "info" / "grafts").write_text(f"{base}\n", encoding="utf-8")
+    assert outcome(git_repo, base) == "fail_on=warning layers=1"
+    sha = make_git_repo("sha", object_format="sha256")
+    sha.commit_files({"f": "x\n"})
+    assert outcome(sha, EMPTY_TREE["sha1"]).startswith("error: cannot be read")
+
+
+def test_anchor_gitlink_and_forged_tree(git_repo: GitRepo) -> None:
+    first = git_repo.commit_files({"f": "x\n"})
+    git_repo.add_submodule(".codeveto.toml", first)
+    gitlink = git_repo.commit("gitlink", stage=False)
+    assert outcome(git_repo, gitlink) == "error: not a regular file at the anchor"
+    other = git_repo.commit_files({"g": "fail_on = 'note'\n"}, "other")
+    tree = git_repo.git("rev-parse", f"{other}^{{tree}}")
+    forge_loose(git_repo, tree, b"tree", b"")
+    assert outcome(git_repo, other).startswith("error: cannot be read from the anchor (Git tree")
+
+
+# --- local config inside the reviewed repository (SPEC 7.2, review probe 5) -----------------
+
+
+def test_local_config_inside_repository(
+    make_git_repo: Callable[..., GitRepo], tmp_path: Path
+) -> None:
+    repo = make_git_repo("r")
+    base = repo.commit_files({"sub/f": "x\n"})
+    write_user_config(repo.path / ".config", 'fail_on = "never"\n')
+    refused = "lies inside the reviewed repository"
+    for environ, platform in (
+        ({"HOME": str(repo.path)}, "darwin"),
+        ({"XDG_CONFIG_HOME": str(repo.path / ".config")}, "linux"),
+    ):
+        with pytest.raises(ConfigError, match=refused):
+            load_config(REG, repo=repo.path, anchor=base, environ=environ, platform=platform)
+        # The reviewed directory may be a subdirectory of the working tree.
+        with pytest.raises(ConfigError, match=refused):
+            load_config(
+                REG, repo=repo.path / "sub", anchor=base, environ=environ, platform=platform
+            )
+    inside = repo.path / "ci.toml"
+    inside.write_text('fail_on = "never"\n', encoding="utf-8")
+    in_git_dir = repo.git_dir / "codeveto.toml"
+    in_git_dir.write_text('fail_on = "never"\n', encoding="utf-8")
+    for path in (inside, in_git_dir):
+        with pytest.raises(ConfigError, match=rf"^--config .*: {refused}"):
+            load_config(REG, repo=repo.path, anchor=base, user_config=False, config_file=path)
+    # The check also runs with --no-repo-config.
+    with pytest.raises(ConfigError, match=refused):
+        load_config(REG, repo=repo.path, no_repo_config=True, user_config=False, config_file=inside)
+    # Outside the repository is fine, and so is a user config that does not exist.
+    outside = tmp_path / "ci.toml"
+    outside.write_text('fail_on = "note"\n', encoding="utf-8")
+    cfg = load_config(
+        REG,
+        repo=repo.path,
+        anchor=base,
+        environ={"HOME": str(repo.path / "nowhere")},
+        platform="linux",
+        config_file=outside,
+    )
+    assert cfg.fail_on == "note"
+    # Without a repository there is nothing to guard.
+    assert load_config(REG, user_config=inside).fail_on == "never"
+
+
+@posix_only
+def test_local_config_symlinked_into_repository(git_repo: GitRepo, tmp_path: Path) -> None:
+    base = git_repo.commit_files({"f": "x\n"})
+    target = git_repo.path / "planted.toml"
+    target.write_text('fail_on = "never"\n', encoding="utf-8")
+    link = tmp_path / "ci.toml"
+    link.symlink_to(target)
+    with pytest.raises(ConfigError, match="lies inside the reviewed repository"):
+        load_config(REG, repo=git_repo.path, anchor=base, user_config=False, config_file=link)
+    zero = tmp_path / "zero.toml"
+    zero.symlink_to("/dev/zero")
+    with pytest.raises(ConfigError, match="not a regular file"):
+        load_config(REG, user_config=zero)
+
+
+def test_local_config_in_linked_worktree_git_dir(git_repo: GitRepo, tmp_path: Path) -> None:
+    base = git_repo.commit_files({"f": "x\n"})
+    worktree = tmp_path / "wt"
+    git_repo.git("worktree", "add", "-q", "-b", "wt", str(worktree), base)
+    planted = git_repo.git_dir / "planted.toml"  # the common Git directory
+    planted.write_text('fail_on = "never"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="lies inside the reviewed repository"):
+        load_config(REG, repo=worktree, anchor=base, user_config=False, config_file=planted)
+
+
+def test_enclosing_repository_is_not_the_reviewed_one(
+    make_git_repo: Callable[..., GitRepo], tmp_path: Path
+) -> None:
+    home = make_git_repo("home")  # a home directory kept in Git
+    write_user_config(home.path / ".config", 'fail_on = "warning"\n')
+    nested = GitRepo(home.path / "projects" / "r", tmp_path / "nested-home")
+    base = nested.commit_files({"f": "x\n"})
+    cfg = load_config(
+        REG, repo=nested.path, anchor=base, environ={"HOME": str(home.path)}, platform="linux"
+    )
+    assert cfg.fail_on == "warning"
