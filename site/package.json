@@ -12,7 +12,7 @@
     "preview": "astro preview",
     "check": "astro check",
     "check:links": "node scripts/check-links.mjs",
-    "test:releases": "node --test tests/releases-core.test.mjs",
+    "test:releases": "node --test tests/releases-core.test.mjs tests/markdown-core.test.mjs",
     "astro": "astro"
   },
   "dependencies": {

@@ -1,7 +1,8 @@
 /**
  * Build-time Markdown for the documentation pages (src/content/docs/).
  *
- * markdown-it with raw HTML off. On top of CommonMark and tables:
+ * markdown-it with raw HTML off and link targets limited to http(s), mailto and relative
+ * URLs (markdown-core.mjs). On top of CommonMark and tables:
  * - headings get stable ids (deduplicated) and become anchor links to themselves;
  *   h2 and h3 are returned for the on-page table of contents;
  * - fenced code becomes a figure with a language label and the shared copy button
@@ -11,9 +12,10 @@
  * - tables sit in their own horizontal scroller;
  * - links to other sites get rel="noopener noreferrer".
  */
-import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type Token } from 'markdown-it';
+import type { MarkdownIt as MarkdownItInstance, Token } from 'markdown-it';
 import { SITE_URL } from '../config';
 import { highlightShell, highlightYaml, type SnippetLine } from './highlight';
+import { createSafeMarkdown } from './markdown-core.mjs';
 
 export interface DocHeading {
   depth: 2 | 3;
@@ -173,7 +175,7 @@ function markCallouts(tokens: Token[]): void {
 }
 
 function createRenderer(): { md: MarkdownItInstance; headings: DocHeading[] } {
-  const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
+  const md = createSafeMarkdown();
   const headings: DocHeading[] = [];
   const used = new Map<string, number>();
 
