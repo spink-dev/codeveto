@@ -1044,3 +1044,586 @@ jobs:
         good("docs/workflows/release.md", "# Release\n\nTag and push.\n"),
     ],
 }
+
+# --- Phase G hardening: new rules and variants the bypass probe found -------------------
+
+PRT_HEADER = """on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+"""
+ISSUES_HEADER = """on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+"""
+# Credential-shaped values are assembled from fragments, never written whole.
+LITERAL_PASSWORD = "s3cr3t" + "-value-" + "71a9c0"
+SETUP_PYTHON = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065"
+CACHE = "actions/cache@5a3ec84eff668545956fd18022155c47e93e2684"
+UPLOAD = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+
+_HARDENING = {
+    "ci/insecure-commands": [
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ACTIONS_ALLOW_UNSECURE_COMMANDS: true  # expect
+    steps:
+      - run: make
+""",
+            note="Any line a step prints can now set environment variables and PATH.",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + '          echo "ACTIONS_ALLOW_UNSECURE_COMMANDS=true" >> "$GITHUB_ENV"  # expect\n'
+            + "      - run: make\n",
+        ),
+        bad(
+            ".github/workflows/legacy.yml",
+            """on:
+  workflow_call:
+    inputs:
+      legacy:
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          ACTIONS_ALLOW_UNSECURE_COMMANDS: ${{ inputs.legacy }}  # expect
+        run: make
+""",
+            note="Given by an expression: reported as a warning.",
+        ),
+        good(WF, PUSH_HEADER + '      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"\n'),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - env:\n          ACTIONS_ALLOW_UNSECURE_COMMANDS: false\n"
+            + "        run: make\n",
+        ),
+    ],
+    "ci/unsound-condition": [
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - name: Publish\n"
+            + "        if: |  # expect\n"
+            + "          ${{ github.ref == 'refs/heads/main' }}\n"
+            + "        run: make publish\n",
+            note="The block keeps its trailing newline: the string is never empty.",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - if: ${{ github.actor }} == 'release-bot'  # expect\n"
+            + "        run: make release\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - if: github.ref == 'refs/heads/main'\n        run: make publish\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - if: |-\n"
+            + "          ${{ github.ref == 'refs/heads/main' }}\n"
+            + "        run: make publish\n",
+            note="|- strips the trailing newline.",
+        ),
+    ],
+    "ci/overprovisioned-secrets": [
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - env:\n          ALL_SECRETS: ${{ toJSON(secrets) }}  # expect\n"
+            + "        run: ./deploy.sh\n",
+        ),
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        token_name: [STAGING_TOKEN, PROD_TOKEN]
+    steps:
+      - uses: example-org/deploy@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          token: ${{ secrets[matrix.token_name] }}  # expect
+""",
+            note="The matrix picks which secret the step receives.",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - env:\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n"
+            + "        run: npm publish\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - uses: example-org/deploy@08eba0b27e820071cde6df949e0beb9ba4906955\n"
+            + "        with:\n          token: ${{ secrets['DEPLOY_TOKEN'] }}\n",
+        ),
+    ],
+    "ci/cache-poisoning": [
+        bad(
+            ".github/workflows/release.yml",
+            f"""on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - uses: {SETUP_PYTHON}  # expect
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m build
+      - uses: pypa/gh-action-pypi-publish@76f52bc884231f62b9a034ebfe128415bbaabdfc
+""",
+            note="The release restores a pip cache any default-branch run could have written.",
+        ),
+        bad(
+            WF,
+            PRT_HEADER
+            + f"      - uses: {CHECKOUT}\n"
+            + "        with:\n"
+            + "          ref: ${{ github.event.pull_request.head.sha }}\n"
+            + "          persist-credentials: false\n"
+            + f"      - uses: {CACHE}  # expect\n"
+            + "        with:\n"
+            + "          path: ~/.npm\n"
+            + "          key: npm-${{ hashFiles('package-lock.json') }}\n",
+            note="The pull request's code can write cache entries the default branch restores.",
+        ),
+        good(
+            ".github/workflows/release.yml",
+            f"""on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci && npm run build
+""",
+        ),
+        good(
+            WF,
+            f"""on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - uses: {CACHE}
+        with:
+          path: ~/.npm
+          key: npm-${{{{ hashFiles('package-lock.json') }}}}
+      - run: npm ci && npm test
+""",
+            note="pull_request runs cannot write the default branch's cache.",
+        ),
+    ],
+    "ci/spoofable-bot-check": [
+        bad(
+            ".github/workflows/automerge.yml",
+            """on: pull_request_target
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  automerge:
+    if: github.actor == 'dependabot[bot]'  # expect
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr merge --auto --squash "$PR"
+        env:
+          PR: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ github.token }}
+""",
+        ),
+        bad(
+            ".github/workflows/after-ci.yml",
+            """on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - if: ${{ github.triggering_actor == 'renovate[bot]' }}  # expect
+        run: echo "renovate run"
+""",
+        ),
+        good(
+            ".github/workflows/automerge.yml",
+            """on: pull_request_target
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  automerge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr merge --auto --squash "$PR"
+        env:
+          PR: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ github.token }}
+""",
+            note="The pull request's author cannot be spoofed by a later event.",
+        ),
+        good(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.actor == 'dependabot[bot]'
+        run: echo "dependency update"
+""",
+            note="An unprivileged workflow.",
+        ),
+    ],
+    "ci/hardcoded-credentials": [
+        bad(
+            WF,
+            f"""on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/example-org/ci@sha256:{"ab" * 32}
+      credentials:
+        username: ci
+        password: {LITERAL_PASSWORD}  # expect
+    steps:
+      - run: make test
+""",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772\n"
+            + "        with:\n"
+            + "          registry: ghcr.io\n"
+            + "          username: release-bot\n"
+            + f'          password: "{LITERAL_PASSWORD}"  # expect\n',
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772\n"
+            + "        with:\n"
+            + "          registry: ghcr.io\n"
+            + "          username: release-bot\n"
+            + "          password: ${{ secrets.REGISTRY_PASSWORD }}\n",
+        ),
+        good(
+            WF,
+            f"""on: push
+permissions:
+  contents: read
+  packages: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: ghcr.io/example-org/db@sha256:{"cd" * 32}
+        credentials:
+          username: ${{{{ github.actor }}}}
+          password: ${{{{ github.token }}}}
+    steps:
+      - run: make test
+""",
+        ),
+    ],
+    # Variants of existing rules (bypass report section 2).
+    "ci/untrusted-checkout": [
+        bad(
+            WF,
+            PRT_HEADER
+            + f"      - uses: {CHECKOUT}\n"
+            + "        with:\n"
+            + "          ref: ${{ github.event.pull_request.merge_commit_sha }}  # expect\n"
+            + "          persist-credentials: false\n"
+            + "      - run: make test\n",
+            note="The merge commit holds the pull request's code too.",
+        ),
+        bad(
+            WF,
+            PRT_HEADER
+            + f"      - uses: {CHECKOUT}\n"
+            + "        with:\n"
+            + "          persist-credentials: false\n"
+            + "          allow-unsafe-pr-checkout: true  # expect\n"
+            + "      - run: npm ci && npm test\n",
+            note="actions/checkout v7 refuses the head unless this opt-out is set.",
+        ),
+        bad(
+            ".github/workflows/test-reusable.yml",
+            f"""on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          ref: ${{{{ github.event.pull_request.head.sha }}}}  # expect
+          persist-credentials: false
+      - run: make test
+""",
+            note="A reusable workflow: a warning, since the caller decides the trigger.",
+        ),
+    ],
+    "ci/script-injection": [
+        bad(
+            WF,
+            ISSUES_HEADER
+            + "      - run: echo \"${{ github.event_name == 'issues' && github.event.issue.title"
+            + " || 'none' }}\"  # expect\n",
+            note="cond && value || default yields the value.",
+        ),
+        bad(
+            WF,
+            ISSUES_HEADER
+            + "      - env:\n          TITLE: ${{ github.event.issue.title }}\n"
+            + '        run: echo "${{ env.TITLE }}"  # expect\n',
+            note="${{ env.X }} pastes the value into the script again.",
+        ),
+        bad(
+            WF,
+            ISSUES_HEADER
+            + "      - run: echo '${{ toJSON(github.event) }}' > event.json  # expect\n",
+            note="The serialised event holds the title and body; JSON does not escape '.",
+        ),
+        bad(
+            WF,
+            ISSUES_HEADER
+            + "      - env:\n          T: ${{ github.event.issue.title }}\n"
+            + '        run: echo "t=$T" | tee -a "$GITHUB_OUTPUT"  # expect\n',
+        ),
+        bad(
+            ".github/actions/greet/action.yml",
+            """name: greet
+inputs:
+  title:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "${{ inputs.title }}"  # expect
+""",
+            note="Composite action inputs come from the caller: a warning.",
+        ),
+    ],
+    "ci/untrusted-artifact": [
+        bad(
+            WF,
+            """on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          gh run download ${{ github.event.workflow_run.id }}  # expect
+          bash ./report.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+""",
+        ),
+    ],
+    "ci/curl-pipe-shell": [
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + "          curl -fsSLo install.sh http://get.example.org/install.sh\n"
+            + "          sh install.sh  # expect\n",
+            note="Downloaded to a file and run without a checksum check.",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - shell: pwsh\n"
+            + "        run: irm https://get.example.org/install.ps1 | iex  # expect\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + "          curl -fsSLo install.sh https://get.example.org/install.sh\n"
+            + '          echo "${INSTALL_SHA256}  install.sh" | sha256sum -c -\n'
+            + "          sh install.sh\n"
+            + "        env:\n          INSTALL_SHA256: ${{ vars.INSTALL_SHA256 }}\n",
+            note="Verified before it runs.",
+        ),
+    ],
+    "ci/secret-echo": [
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - env:\n          T: ${{ secrets.DEPLOY_TOKEN }}\n"
+            + '        run: base64 <<< "$T"  # expect\n',
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - env:\n          T: ${{ secrets.DEPLOY_TOKEN }}\n"
+            + "        run: printenv T | sed 's/./& /g'  # expect\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - env:\n          T: ${{ secrets.DEPLOY_TOKEN }}\n"
+            + '        run: echo "$T" | base64 -d | docker login -u bot --password-stdin\n',
+            note="Piped into a command that consumes it, not into the log.",
+        ),
+    ],
+    "ci/persist-credentials": [
+        bad(
+            WF,
+            PUSH_HEADER
+            + f"      - uses: {CHECKOUT}  # expect\n"
+            + f"      - uses: {UPLOAD}  # expect\n"
+            + "        with:\n"
+            + "          name: workspace\n"
+            + "          path: .\n"
+            + "          include-hidden-files: true\n",
+            note="The artifact carries .git/config with the token.",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + f"      - uses: {CHECKOUT}\n"
+            + "        with:\n          persist-credentials: ${{ false }}\n",
+            note="A literal false written as an expression.",
+        ),
+    ],
+    "ci/self-hosted-pr": [
+        bad(
+            WF,
+            """on: discussion  # expect
+permissions:
+  contents: read
+jobs:
+  greet:
+    runs-on:
+      group: build-farm  # expect
+    steps:
+      - run: echo hello
+""",
+            note="Anyone can open a discussion; runner groups are self-hosted machines.",
+        ),
+    ],
+    "ci/disabled-check": [
+        bad(WF, PUSH_HEADER + '      - run: pytest || echo "tests failed"  # expect\n'),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n          set +e\n          pytest  # expect\n          exit 0\n",
+        ),
+        bad(WF, PUSH_HEADER + "      - run: pytest | tee pytest.log  # expect\n"),
+        bad(WF, PUSH_HEADER + '      - run: HUSKY=0 git commit -am "bump"  # expect\n'),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - shell: bash\n        run: pytest | tee pytest.log\n"
+            + '      - run: pytest || { echo "tests failed"; exit 1; }\n',
+            note="shell: bash adds pipefail; the failure is re-raised.",
+        ),
+    ],
+    "ci/git-hooks-changed": [
+        bad(
+            "package.json",
+            '{\n  "name": "app",\n  "simple-git-hooks": {\n'
+            '    "pre-commit": "node scripts/check.js"  // expect\n  }\n}\n',
+            old='{\n  "name": "app",\n  "simple-git-hooks": {\n'
+            '    "pre-commit": "npx lint-staged"\n  }\n}\n',
+            note="Hook commands kept in package.json.",
+        ),
+        Example(
+            kind="bad",
+            files={
+                "lefthook.toml": Change(new='[pre-commit.commands.lint]\nrun = "npm run lint"\n')
+            },
+            expect=(("lefthook.toml", None, "new"),),
+        ),
+        good(
+            "package.json",
+            '{\n  "name": "app",\n  "version": "1.0.1",\n  "simple-git-hooks": {\n'
+            '    "pre-commit": "npx lint-staged"\n  }\n}\n',
+            old='{\n  "name": "app",\n  "version": "1.0.0",\n  "simple-git-hooks": {\n'
+            '    "pre-commit": "npx lint-staged"\n  }\n}\n',
+            note="The hooks did not change.",
+        ),
+    ],
+}
+
+for _rule_id, _more in _HARDENING.items():
+    EXAMPLES.setdefault(_rule_id, []).extend(_more)
