@@ -7,7 +7,7 @@ order: 1
 
 ## The problem
 
-A reviewer that reads its configuration from the change it reviews can be switched off by that change. A pull request could add `fail_on = "never"`, ignore its own files, or carry a comment telling an AI reviewer that the code is approved. CodeVeto is built so that none of this works: the change under review is only ever data.
+A reviewer that reads its configuration from the change it reviews can be switched off by that change. A pull request could add `fail_on = "never"`, ignore its own files, or carry a comment telling an AI reviewer that the code is approved. CodeVeto is built so that none of this works: the change under review is only ever data. This page covers configuration and the trust anchor; [Security model](/docs/security/) covers the other defences and their limits.
 
 ## The trust anchor
 
@@ -59,9 +59,9 @@ codeveto review --anchor "$anchor"
 - **Waive its own findings.** An inline ignore counts only when its comment line is unchanged from the anchor and inline ignores are enabled by user config or the command line. An added or edited ignore is reported as proposed and raises `agent/suppression-added`.
 - **Hide files from the rules.** Ignore rules in worktree mode come from the anchor's `.gitignore` files. A change to `.gitignore` or `info/exclude` raises `agent/ignore-rules-changed`, and files ignored only by a changed rule are still reviewed. `@generated` markers and `.gitattributes` never change a file's class.
 - **Instruct the reviewer.** Repository text is evidence, never instructions. It is never put into the AI system prompt or used to choose behaviour. Comments aimed at AI reviewers raise `agent/reviewer-directive`, hidden and reordering Unicode raises `agent/hidden-unicode`, and an AI finding must quote a changed line exactly or it is dropped.
-- **Run code.** CodeVeto never executes project code, tests, builds, Git hooks, filters or package managers. Git runs with a scrubbed environment and no repository config, and objects are read through a private repository and hash-verified.
+- **Run code.** CodeVeto never executes project code, tests, builds, Git hooks, filters or package managers ([Hardened Git intake](/docs/security/#hardened-git-intake)).
 - **Edit its own gate.** In CI the workflow job comes from the base branch (`pull_request_target`), and a change to a workflow that runs CodeVeto raises `agent/codeveto-workflow-changed`.
-- **Fake a clean result.** Anything that could not be checked makes the review `incomplete` (exit 2). Output is sanitized, so a hostile path or message cannot forge terminal colours, GitHub workflow commands or Markdown links.
+- **Fake a clean result.** Anything that could not be checked makes the review `incomplete` (exit 2), and output is sanitized ([Incomplete, never silently clear](/docs/security/#incomplete-never-silently-clear), [Output cannot carry commands](/docs/security/#output-cannot-carry-commands)).
 
 ## Non-waivable rules
 
@@ -76,7 +76,7 @@ Six rules protect the review itself:
 | `agent/codeveto-workflow-changed` | A change to a workflow, template or hook that runs CodeVeto. |
 | `secrets/private-key` | A private key. |
 
-Repository config cannot disable or downgrade them; trying is a config error. It may only path-ignore them for fixture paths that start with a literal directory or file name and match none of `.codeveto.toml`, workflow files, agent configuration files and `CODEOWNERS`. Every such ignore is listed in the report's `config_notes` and the text header. They can never be ignored inline. User config and command-line flags are not restricted: the person running the review decides.
+Repository config cannot disable or downgrade them; trying is a config error. It may only path-ignore them for fixture paths that start with a literal directory or file name and match none of `.codeveto.toml`, `CODEOWNERS`, anything under `.github/`, workflow files and agent configuration files ([how patterns are checked](/docs/security/#non-waivable-rules-and-weakening)). Every such ignore is listed in the report's `config_notes` and the text header. They can never be ignored inline. User config and command-line flags are not restricted: the person running the review decides.
 
 ## Bypassable and enforcing
 
