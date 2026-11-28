@@ -185,6 +185,12 @@ _CONFUSABLE: dict[str, str] = {
 
 _HANGUL_FILLERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
 """Hangul filler letters: category Lo, yet they render as nothing."""
+_BLANK_MARKS = frozenset({0x034F, 0x17B4, 0x17B5})
+"""Combining grapheme joiner and the Khmer inherent vowels: category Mn, rendered as nothing."""
+_LINE_BREAKS = frozenset({0x0D, 0x2028, 0x2029})
+"""A lone CR, LINE SEPARATOR and PARAGRAPH SEPARATOR: Git keeps them inside a line, while
+Python, JavaScript, YAML and C-family compilers (CR) or JavaScript (U+2028, U+2029) end the
+line there, and many viewers do not show them."""
 
 
 def _is_variation_selector(cp: int) -> bool:
@@ -200,7 +206,7 @@ def _invisible(ch: str) -> bool:
         unicodedata.category(ch) == "Cf"
         or _is_variation_selector(cp)
         or cp in _HANGUL_FILLERS
-        or cp == 0x034F
+        or cp in _BLANK_MARKS
     )
 
 
@@ -1403,12 +1409,20 @@ class _Containers:
     """String and comment content ranges, to judge a bidi control by its own literal."""
 
     ranges: list[tuple[int, int]]
+    strings: list[tuple[int, int]] = field(default_factory=list)
     starts: list[int] = field(default_factory=list)
+    string_starts: list[int] = field(default_factory=list)
     cache: dict[tuple[int, int], tuple[bool, bool]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.ranges.sort()
         self.starts = [r[0] for r in self.ranges]
+        self.strings.sort()
+        self.string_starts = [r[0] for r in self.strings]
+
+    def in_string(self, offset: int) -> bool:
+        """Is ``offset`` inside the content of a string literal?"""
+        return _in_ranges(self.string_starts, self.strings, offset)
 
     def around(self, offset: int, line_start: int, line_end: int) -> tuple[int, int]:
         k = bisect.bisect_right(self.starts, offset) - 1
@@ -1435,7 +1449,11 @@ def _code_offsets(ctx: FileContext) -> tuple[bool, str]:
 def _containers(ctx: FileContext) -> _Containers:
     if ctx.language in ("markdown", "text"):
         return _Containers([])
-    return _Containers([(s.content_start, s.content_end) for s in ctx.spans.spans])
+    spans = ctx.spans.spans
+    return _Containers(
+        [(s.content_start, s.content_end) for s in spans],
+        [(s.content_start, s.content_end) for s in spans if isinstance(s, StringSpan)],
+    )
 
 
 def _hidden_chars(
@@ -1443,7 +1461,7 @@ def _hidden_chars(
 ) -> list[tuple[int, Severity, str]]:
     """``(index in window, severity, description)`` of hidden characters in one line window."""
     text = ctx.new_text or ""
-    if window.isascii():
+    if window.isascii() and "\r" not in window:
         return []
     code_language, masked = _code_offsets(ctx)
     partial = ctx.spans.partial
@@ -1453,6 +1471,17 @@ def _hidden_chars(
     run = 0
     for i, ch in enumerate(window):
         cp = ord(ch)
+        if cp in _LINE_BREAKS:
+            run = 0
+            offset = line_start + window.offset + i
+            rest = text[offset + 1 : line_end]
+            if rest.strip(" \t\r\u2028\u2029"):  # text follows on the same Git line
+                name = "lone carriage return" if cp == 0x0D else f"line separator U+{cp:04X}"
+                if (code_language or ctx.language == "yaml") and not containers.in_string(offset):
+                    found.append((i, Severity.ERROR, f"{name} inside a line"))
+                else:
+                    found.append((i, WARNING, f"{name} inside a line"))
+            continue
         if cp < 0xAD:
             run = 0
             continue
@@ -1487,7 +1516,7 @@ def _hidden_chars(
             if not _flag_tag_sequence(text, offset):
                 found.append((i, Severity.ERROR, f"tag character {name}"))
             continue
-        if not (unicodedata.category(ch) == "Cf" or cp in _HANGUL_FILLERS):
+        if not (unicodedata.category(ch) == "Cf" or cp in _HANGUL_FILLERS or cp in _BLANK_MARKS):
             continue
         if cp == 0xFEFF and offset == 0:
             continue  # a byte order mark is not content (SPEC 5.5)
@@ -1498,7 +1527,7 @@ def _hidden_chars(
         if in_code:
             found.append((i, Severity.ERROR, f"invisible character {name} in code"))
             continue
-        if cp in _JOINERS:
+        if cp in _JOINERS or cp == 0x034F:
             prev = text[offset - 1] if offset > 0 else ""
             nxt = text[offset + 1] if offset + 1 < len(text) else ""
             if _script_letter(prev) and _script_letter(nxt):
@@ -1523,9 +1552,13 @@ def _hidden_chars(
         "bidi overrides anywhere; bidi embeddings and isolates in code, or not closed within "
         "their string, comment or line; tag characters outside emoji flag sequences; "
         "supplementary variation selectors that do not follow a CJK ideograph, and runs of "
-        "variation selectors; any other invisible (Cf) character or Hangul filler in code "
-        "outside strings and comments. Warnings: other invisible characters (zero-width "
-        "space, joiners, direction marks) in strings, comments and prose. Emoji ZWJ "
+        "variation selectors; any other invisible (Cf) character, Hangul filler, combining "
+        "grapheme joiner or Khmer inherent vowel in code outside strings and comments; a lone "
+        "carriage return, LINE SEPARATOR or PARAGRAPH SEPARATOR with text after it on the "
+        "same line, in the code or a comment of a programming language or YAML (Git keeps it "
+        "inside the line, many compilers end the line there, and viewers hide it). Warnings: "
+        "other invisible characters (zero-width space, joiners, direction marks) and those "
+        "line breaks in string literals and other files. Emoji ZWJ "
         "sequences, joiners inside words of scripts that use them, direction marks and "
         "closed isolates in right-to-left text, and a leading byte order mark are not "
         "reported."
@@ -1536,7 +1569,7 @@ def _hidden_chars(
 def hidden_unicode(ctx: FileContext) -> Iterator[Hit]:
     containers: _Containers | None = None
     for number, window in ctx.changed_lines():
-        if window.isascii():
+        if window.isascii() and "\r" not in window:
             continue
         if containers is None:
             containers = _containers(ctx)
