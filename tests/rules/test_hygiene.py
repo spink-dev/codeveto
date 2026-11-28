@@ -313,3 +313,64 @@ def test_go_commented_out_code() -> None:
 def test_todo_in_block_comment_line() -> None:
     text = "/*\n * Parser.\n * TODO: handle tabs\n */\nexport {};\n"
     assert _hits(_text("web/a.ts", text), "hygiene/todo-added") == [("web/a.ts", 3)]
+
+
+# --- hygiene/symlink-added -------------------------------------------------------------------
+
+
+def _link(path: str, target: str, *, old_path: str | None = None) -> FileChange:
+    return FileChange(
+        path=path,
+        old_path=old_path,
+        status=FileStatus.RENAMED if old_path else FileStatus.ADDED,
+        kind=FileKind.SYMLINK,
+        old_mode="120000" if old_path else None,
+        new_mode="120000",
+        old_text=None,
+        new_text=None,
+        old_size=None,
+        new_size=None,
+        similarity=100 if old_path else None,
+        symlink_target=target,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "severity"),
+    [
+        ("conftest.py", "error"),
+        ("lib/tasks/deploy.rake", "error"),
+        ("Dockerfile", "error"),
+        ("CLAUDE.md", "error"),
+        (".github/workflows/ci.yml", "error"),
+        ("package.json", "error"),
+        ("package-lock.json", "error"),
+        ("docs/README.md", "warning"),
+        ("bin/tool", "warning"),
+        ("assets/logo.svg", "warning"),
+    ],
+)
+def test_a_symlink_named_as_code_or_config_is_an_error(path: str, severity: str) -> None:
+    # A conftest.py link to a text file made pytest run text that was only ever
+    # reviewed as text, and the warning alone left the review clear.
+    result = _review(_link(path, "docs/notes.txt" if "/" not in path else "../docs/notes.txt"))
+    found = [f for f in result.findings if f.rule == "hygiene/symlink-added"]
+    assert [f.severity for f in found] == [severity]
+    assert (result.verdict.value == "vetoed") is (severity == "error")
+
+
+@pytest.mark.parametrize(
+    ("old_path", "path", "expected"),
+    [
+        ("docs/notes-link", "conftest.py", ["error"]),
+        ("docs/README.md", "docs/guide/README.md", []),
+        ("conftest.py", "tests/conftest.py", []),
+    ],
+    ids=["into-code", "harmless-to-harmless", "code-to-code"],
+)
+def test_a_renamed_symlink_counts_only_when_it_becomes_sensitive(
+    old_path: str, path: str, expected: list[str]
+) -> None:
+    result = _review(_link(path, "docs/notes.txt", old_path=old_path))
+    found = [f.severity for f in result.findings if f.rule == "hygiene/symlink-added"]
+    assert found == expected
