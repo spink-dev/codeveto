@@ -422,6 +422,13 @@ EXAMPLES = {
             "export const label = 'type: any';\n",
             note="JavaScript, a function named any, a comment and a string.",
         ),
+        good(
+            "types/legacy-widget.d.ts",
+            "declare module 'legacy-widget' {\n"
+            "  export function render(el: HTMLElement, options?: any): any;\n"
+            "}\n",
+            note="A declaration file describing untyped JavaScript.",
+        ),
     ],
     "js/var-declaration": [
         bad(

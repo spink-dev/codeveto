@@ -643,6 +643,7 @@ _ANY_BEFORE = re.compile(
     r"[\w$]{1,100}(?:<[^>]{0,200}>)?\s{0,16}=)\s{0,16}$"
 )
 _ANY_GENERIC_ARG = re.compile(r",\s{0,16}$")
+_DECLARATION_FILES = (".d.ts", ".d.mts", ".d.cts")
 _ANY_AFTER_GENERIC = re.compile(r"\s{0,16}(?:\[\s{0,16}\])*\s{0,16}[>,]")
 _ANY_ARRAY = re.compile(r"\s{0,16}\[\s{0,16}\]")
 
@@ -655,7 +656,9 @@ _ANY_ARRAY = re.compile(r"\s{0,16}\[\s{0,16}\]")
     scope="line",
     rationale=(
         "any turns type checking off for the value and everything derived from it; "
-        "unknown or a real type keeps the checker useful."
+        "unknown or a real type keeps the checker useful. Declaration files (.d.ts) are not "
+        "checked: they describe untyped JavaScript, where any is often the honest type, and "
+        "held half of the hits in node_modules."
     ),
     hint="Use a specific type, a generic, or unknown with a type guard.",
     tags={"js", "typescript", "types"},
@@ -666,8 +669,11 @@ def explicit_any(ctx: FileContext) -> Iterator[Hit]:
     Type positions: after ``:``, ``<``, ``|``, ``&``, ``as``, ``extends``,
     ``keyof``, ``readonly``, ``type X =``, before ``[]``, and as a later
     generic argument (``Record<string, any>``). A variable or property named
-    ``any`` (``items.any``, ``any(xs)``) is not a hit.
+    ``any`` (``items.any``, ``any(xs)``) is not a hit, and declaration files
+    (``.d.ts``, ``.d.mts``, ``.d.cts``) are not checked.
     """
+    if ctx.path.endswith(_DECLARATION_FILES):
+        return
     for number, text in _changed_masked(ctx):
         for match in _ANY.finditer(text):
             before = text[max(0, match.start() - 320) : match.start()]
