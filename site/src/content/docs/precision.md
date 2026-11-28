@@ -2,7 +2,7 @@
 title: Precision and performance
 description: How often CodeVeto's rules fire on real code, how many of those findings are right, and how fast the rules run.
 section: Background
-order: 3
+order: 2
 ---
 
 ## How it is measured
