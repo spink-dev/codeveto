@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Literal, get_args
 
+from codeveto import languages
 from codeveto.model import AnchorSource, Changeset, FileChange, FileKind, FileStatus, Hunk
 
 __all__ = [
@@ -131,8 +132,8 @@ _LFS_POINTER = re.compile(
 _LFS_MAX_BYTES = 1024
 
 # Extensions and names reviewed as text even when they contain NUL bytes or
-# start with a binary magic number (SPEC 5.1). Kept local until the language
-# table (A3a) can supply it.
+# start with a binary magic number (SPEC 5.1): this list plus every extension
+# and name the language table knows (see ``_source_like``).
 _SOURCE_EXTENSIONS = frozenset(
     # A word list reads better than a 120-line literal.
     """
@@ -994,11 +995,21 @@ def _line_count(raw: bytes) -> int:
     return raw.count(b"\n") + (1 if raw and not raw.endswith(b"\n") else 0)
 
 
+#: Every name and extension (without the dot) the language table maps to a
+#: language, lower-cased: a file the engine would review as code is never binary.
+_LANGUAGE_NAMES = frozenset(name.lower() for name in languages._NAMES)
+_LANGUAGE_EXTENSIONS = frozenset(ext.lower().lstrip(".") for ext in languages._EXTENSIONS)
+
+
 def _source_like(path: str) -> bool:
     name = path.rsplit("/", 1)[-1].lower()
-    if name in _SOURCE_NAMES or name.startswith(".env."):
+    if name in _SOURCE_NAMES or name in _LANGUAGE_NAMES or name.startswith(".env."):
         return True
-    return "." in name.lstrip(".") and name.rsplit(".", 1)[-1] in _SOURCE_EXTENSIONS
+    extension = name.rsplit(".", 1)[-1] if "." in name.lstrip(".") else None
+    if extension in _SOURCE_EXTENSIONS or extension in _LANGUAGE_EXTENSIONS:
+        return True
+    # Name rules beyond the tables (``Dockerfile.prod``, ``.vue``/``.svelte``).
+    return languages._path_language(path, None) is not None
 
 
 def _is_binary(raw: bytes, mode: str, path: str) -> bool:
