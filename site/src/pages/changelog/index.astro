@@ -198,6 +198,34 @@ const releasesUrl = `${GITHUB_URL}/releases`;
     font-size: inherit;
   }
 
+  /* A wide table scrolls inside itself, never the page (320 px quality bar). */
+  .notes :global(table) {
+    display: block;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    max-width: 100%;
+    margin: 0 0 12px;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .notes :global(th),
+  .notes :global(td) {
+    padding: 10px 16px;
+    text-align: left;
+    vertical-align: top;
+    border: 1px solid var(--line);
+  }
+
+  /* Header cells as in the download page files table (release-panel.css). */
+  .notes :global(thead th) {
+    color: var(--ink-3);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    background: var(--bg-2);
+  }
+
   @media (max-width: 760px) {
     .release {
       grid-template-columns: minmax(0, 1fr);
