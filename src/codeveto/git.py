@@ -3,14 +3,20 @@
 Repository content is data. Git runs from a PATH entry outside the reviewed
 repository with a scrubbed environment, and every read goes through a private
 bare repository that borrows the target's object store as an alternate, so the
-target's config, attributes, hooks, filters and replace refs never apply. Only
-ref resolution and Git-path lookups touch the target itself, always with the
-fixed ``-c`` overrides below.
+target's config, attributes, hooks, filters, grafts and replace refs never
+apply. Only ref-name and Git-dir lookups touch the target itself, always with
+the fixed ``-c`` overrides below.
+
+Every commit, tree and blob that intake reads is hash-checked in Python
+against its object ID, so a forged loose object, pack entry, multi-pack index
+or commit-graph cannot change what is compared. Parents and ``~``/``^``
+suffixes are taken from verified commit objects.
 
 Limits never raise: a file over a limit is kept as ``skipped:<reason>`` with an
 issue and no text. :class:`GitError` is raised only when the comparison itself
-cannot be read (bad ref, Git failure, output cap, time budget spent before the
-file list was read); its message is short and never contains Git's stderr.
+cannot be read (bad ref, Git failure, forged commit or tree, time budget spent
+before the file list was read); its message is short and never contains Git's
+stderr.
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, get_args
@@ -61,23 +67,30 @@ SKIPPED_PREFIX = "skipped:"
 
 #: Per-invocation timeout; the total budget is ``Limits.git_seconds``.
 CALL_TIMEOUT_SECONDS = 20.0
-#: Default output cap for small queries (rev-parse, merge-base, rev-list).
+#: Default output cap for small queries (rev-parse, merge-base, write-tree).
 SMALL_OUTPUT_CAP = 64 * 1024
-#: Output cap for the raw ``-z`` file listing.
+#: Output cap for the raw ``-z`` file listing and for all trees read together.
 MAX_RAW_BYTES = 64 * 1024 * 1024
+#: Largest commit object read.
+MAX_COMMIT_BYTES = 16 * 1024 * 1024
 #: Largest index file copied for staged mode.
 MAX_INDEX_BYTES = 64 * 1024 * 1024
+#: Most ``~``/``^`` steps in one revision.
+MAX_REVISION_STEPS = 1000
 #: Rename detection: fixed threshold and candidate limit, never from config.
 RENAME_THRESHOLD = "-M50%"
 RENAME_LIMIT = "-l1000"
 
-#: ``-c`` overrides on every invocation (SPEC 5.1 and legacy).
+#: ``-c`` overrides on every invocation (SPEC 5.1 and legacy). Commands that run
+#: against the target also get ``safe.directory=<repo>``.
 CONFIG_OVERRIDES: tuple[str, ...] = (
     "core.fsmonitor=false",
     f"core.hooksPath={os.devnull}",
     "core.untrackedCache=false",
     f"core.excludesFile={os.devnull}",
     f"core.attributesFile={os.devnull}",
+    "core.commitGraph=false",
+    "core.multiPackIndex=false",
 )
 
 #: The empty tree per object format; a root commit is compared against it.
@@ -87,6 +100,7 @@ EMPTY_TREE: dict[str, str] = {
 }
 
 _ABSENT = "000000"
+_TREE = "040000"
 _REGULAR = frozenset({"100644", "100755"})
 _EXECUTABLE = "100755"
 _SYMLINK = "120000"
@@ -102,6 +116,7 @@ _STATUS = {
     b"T": FileStatus.TYPE_CHANGED,
 }
 _REF_FORBIDDEN = frozenset(":{}\\*?[")
+_REVISION = re.compile(r"(.*?)((?:[~^][0-9]{0,6})*)")
 _LFS_POINTER = re.compile(
     rb"version https://git-lfs\.github\.com/spec/v1\n"
     rb"(?:ext-[0-9]-[a-z0-9-]+ sha256:[0-9a-f]{64}\n)*"
@@ -110,46 +125,15 @@ _LFS_POINTER = re.compile(
 )
 _LFS_MAX_BYTES = 1024
 
-# Magic numbers of binary formats. Each contains a byte outside printable ASCII,
-# so a source file cannot start with one and still be valid text in its
-# language; printable signatures (GIF8, %PDF, BM, MZ, RIFF ...) are left to the
-# extension rule, since ``BM = 1`` plus a NUL would otherwise hide a .py file.
-_BINARY_MAGIC: tuple[bytes, ...] = (
-    b"\x89PNG\r\n\x1a\n",
-    b"\xff\xd8\xff",
-    b"PK\x03\x04",
-    b"PK\x05\x06",
-    b"PK\x07\x08",
-    b"\x1f\x8b",
-    b"\xfd7zXZ\x00",
-    b"\x28\xb5\x2f\xfd",
-    b"7z\xbc\xaf\x27\x1c",
-    b"Rar!\x1a\x07",
-    b"\x7fELF",
-    b"\xfe\xed\xfa\xce",
-    b"\xfe\xed\xfa\xcf",
-    b"\xce\xfa\xed\xfe",
-    b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe",
-    b"\x00asm",
-    b"SQLite format 3\x00",
-    b"\x00\x00\x01\x00",
-    b"II*\x00",
-    b"MM\x00*",
-    b"wOFF",
-    b"wOF2",
-    b"\x00\x01\x00\x00\x00",
-    b"OTTO\x00",
-)
-
-# Extensions and names reviewed as text even when they contain NUL bytes
-# (SPEC 5.1). Kept local until the language table (A3a) can supply it.
+# Extensions and names reviewed as text even when they contain NUL bytes or
+# start with a binary magic number (SPEC 5.1). Kept local until the language
+# table (A3a) can supply it.
 _SOURCE_EXTENSIONS = frozenset(
     # A word list reads better than a 120-line literal.
     """
     py pyi pyw pyx js mjs cjs jsx ts tsx mts cts go rs java kt kts scala groovy gradle
-    c h cc cpp cxx hpp hh hxx m mm cs fs vb swift dart rb php pl pm lua r jl ex exs erl
-    hrl hs ml mli clj cljs elm nim zig v sol sh bash zsh fish ksh ps1 psm1 bat cmd
+    c h cc cpp cxx hpp hh hxx m mm cs fs vb swift dart rb php phtml pl pm lua r jl ex exs
+    erl hrl hs ml mli clj cljs elm nim zig v sol sh bash zsh fish ksh ps1 psm1 bat cmd
     sql html htm xhtml css scss sass less vue svelte astro json jsonc json5 yaml yml
     toml ini cfg conf properties env xml xsd xsl plist md markdown rst txt adoc tex
     tf tfvars hcl nix proto graphql gql mk cmake dockerfile csv tsv svg lock
@@ -159,6 +143,9 @@ _SOURCE_NAMES = frozenset(
     """
     dockerfile containerfile makefile gnumakefile gemfile rakefile jenkinsfile
     procfile vagrantfile brewfile justfile codeowners license readme
+    .bashrc .zshrc .profile .bash_profile .gitignore .gitattributes .gitmodules
+    .editorconfig .npmrc .env .envrc .dockerignore .prettierrc .eslintrc .babelrc
+    .nvmrc .python-version .tool-versions .cursorrules .windsurfrules .clinerules
     """.split()  # noqa: SIM905
 )
 
@@ -231,24 +218,57 @@ class Anchor:
             raise ValueError(f"unknown Anchor.source {self.source!r}")
 
 
+# --- locating Git ------------------------------------------------------------------
+
+
+def _repository_identities(source: Path) -> set[tuple[int, int]]:
+    """(st_dev, st_ino) of the reviewed directory and every enclosing repository."""
+    identities = set()
+    for path in (source, *source.parents):
+        if path == source or (path / ".git").exists():
+            info = path.stat()
+            identities.add((info.st_dev, info.st_ino))
+    return identities
+
+
+def _inside(path: Path, identities: set[tuple[int, int]]) -> bool:
+    """Whether ``path`` resolves to a location under one of ``identities``.
+
+    Identities, not strings, are compared, so case variants on case-insensitive
+    file systems and firmlinks (``/System/Volumes/Data/...``) are caught too.
+    """
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError):
+        return True
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            info = ancestor.stat()
+        except OSError:
+            continue
+        if (info.st_dev, info.st_ino) in identities:
+            return True
+    return False
+
+
 def _git_program(source: Path) -> tuple[str, str]:
     """Return (git executable, PATH) using only PATH entries outside the repository."""
-    forbidden = {source}
-    forbidden.update(p for p in source.parents if (p / ".git").exists())
+    identities = _repository_identities(source)
     search: list[str] = []
     for entry in os.get_exec_path():
-        if os.path.isabs(entry):
-            resolved = Path(entry).resolve()
-            if not any(resolved.is_relative_to(p) for p in forbidden):
-                search.append(str(resolved))
+        if os.path.isabs(entry) and not _inside(Path(entry), identities):
+            search.append(str(Path(entry).resolve()))
     # An absolute executable name prevents Windows' lookup in the current
     # directory, which may be a checkout unrelated to the reviewed repository.
     executable = "git.exe" if os.name == "nt" else "git"
     for entry in search:
         candidate = shutil.which(str(Path(entry) / executable))
-        if candidate and not any(Path(candidate).resolve().is_relative_to(p) for p in forbidden):
+        if candidate and not _inside(Path(candidate), identities):
             return candidate, os.pathsep.join(search)
     raise GitError("Git executable unavailable outside the reviewed repository", reason="no-git")
+
+
+# --- running Git -------------------------------------------------------------------
 
 
 class Git:
@@ -256,8 +276,8 @@ class Git:
 
     ``temp`` must be a private directory owned by the caller; it holds the
     private ``HOME``/``TMPDIR`` and the isolation repository. Commands run
-    against the isolation repository unless ``source=True`` (ref resolution and
-    Git-path lookups only).
+    against the isolation repository unless ``source=True`` (ref names and the
+    Git directory only).
     """
 
     def __init__(
@@ -317,13 +337,15 @@ class Git:
         return 64 if self.object_format == "sha256" else 40
 
     def argv(self, args: list[str], *, source: bool = False) -> list[str]:
+        overrides = [arg for option in CONFIG_OVERRIDES for arg in ("-c", option)]
         if args[0] == "init":
             prefix: list[str] = []
         elif source:
-            prefix = ["-C", str(self.source)]
+            # Repository config is already hostile input, so ownership checks
+            # add nothing; CI checkouts are often owned by another user.
+            prefix = ["-c", f"safe.directory={self.source}", "-C", str(self.source)]
         else:
             prefix = [f"--git-dir={self.bare}"]
-        overrides = [arg for option in CONFIG_OVERRIDES for arg in ("-c", option)]
         return [self.program, "--no-pager", *overrides, *prefix, *args]
 
     def run_status(
@@ -402,6 +424,8 @@ class Git:
             raise GitError("Git returned an invalid object identifier", reason="bad-output")
         return oid
 
+    # --- isolation ---------------------------------------------------------------
+
     def isolate(self) -> str:
         """Create the private bare repository over the target's objects; return the format."""
         raw = self.run(
@@ -427,15 +451,134 @@ class Git:
             ]
         )
         # The scratch repository has no refs, config, index, attributes,
-        # replacements or hooks of the target; it only borrows its objects.
-        # Object reads also work on linked worktrees and packed clones.
+        # grafts, replacements or hooks of the target; it only borrows its
+        # objects. Object reads also work on linked worktrees and packed clones.
         info = self.bare / "objects" / "info"
         info.mkdir(parents=True, exist_ok=True)
         (info / "alternates").write_bytes(store + b"\n")
         return self.object_format
 
+    def git_dir(self) -> Path:
+        """The target's Git directory, as Git reports it (the index lives directly in it)."""
+        raw = self.run(["rev-parse", "--absolute-git-dir"], source=True)
+        path = Path(os.fsdecode(raw.removesuffix(b"\n")))
+        if not path.is_absolute():
+            raise GitError("Git directory unavailable", reason="bad-path")
+        return path
+
+    # --- verified objects ----------------------------------------------------------
+
+    def object_info(self, oids: Collection[str]) -> dict[str, tuple[str, int]]:
+        """Type and size of each object; missing objects are left out."""
+        if not oids:
+            return {}
+        ordered = list(oids)
+        out = self.run(
+            ["cat-file", "--batch-check"],
+            data="".join(oid + "\n" for oid in ordered).encode("ascii"),
+            cap=(self.oid_length + 32) * len(ordered),
+        )
+        records = out.splitlines()
+        if len(records) != len(ordered):
+            raise GitError("Git object list is incomplete", reason="bad-output")
+        info: dict[str, tuple[str, int]] = {}
+        for oid, record in zip(ordered, records, strict=True):
+            parts = record.split(b" ")
+            if (
+                len(parts) == 3
+                and parts[0] == oid.encode()
+                and parts[1] in (b"blob", b"tree", b"commit", b"tag")
+                and parts[2].isdigit()
+            ):
+                info[oid] = (parts[1].decode("ascii"), int(parts[2]))
+        return info
+
+    def read_objects(self, wanted: dict[str, tuple[str, int]]) -> tuple[dict[str, bytes], set[str]]:
+        """Read objects with ``cat-file --batch``; return (content, OIDs whose hash mismatches).
+
+        Each object is hashed as Git hashes it (``"<type> <size>\\0" + data``),
+        so a forged object stored under another object's ID is detected.
+        """
+        if not wanted:
+            return {}, set()
+        if self.object_format is None:
+            raise GitError("Git isolation repository not prepared", reason="not-isolated")
+        data = self.run(
+            ["cat-file", "--batch"],
+            data="".join(oid + "\n" for oid in wanted).encode("ascii"),
+            cap=sum(size for _, size in wanted.values()) + len(wanted) * (self.oid_length + 32),
+        )
+        pos = 0
+        contents: dict[str, bytes] = {}
+        mismatched: set[str] = set()
+        for oid, (kind, size) in wanted.items():
+            header = f"{oid} {kind} {size}\n".encode("ascii")
+            if not data.startswith(header, pos):
+                raise GitError("Git object metadata mismatch", reason="bad-output")
+            pos += len(header)
+            body = data[pos : pos + size]
+            pos += size
+            if len(body) != size or data[pos : pos + 1] != b"\n":
+                raise GitError("truncated Git object", reason="bad-output")
+            pos += 1
+            digest = hashlib.new(self.object_format, b"%s %d\0" % (kind.encode(), size) + body)
+            if digest.hexdigest() != oid:
+                mismatched.add(oid)
+            contents[oid] = body
+        if pos != len(data):
+            raise GitError("unexpected data after Git objects", reason="bad-output")
+        return contents, mismatched
+
+    def verified(self, oids: Collection[str], kind: str, cap: int) -> dict[str, bytes]:
+        """Read and hash-check objects that must exist; any problem raises."""
+        info = self.object_info(oids)
+        for oid in oids:
+            if oid not in info:
+                raise GitError(f"Git {kind} object unavailable", reason="missing-object")
+            if info[oid][0] != kind:
+                raise GitError(f"Git object is not a {kind}", reason="object-mismatch")
+        if sum(size for _, size in info.values()) > cap:
+            raise GitError(f"Git {kind} objects exceed the size limit", reason="output-cap")
+        contents, mismatched = self.read_objects(info)
+        if mismatched:
+            raise GitError(f"Git {kind} object does not match its ID", reason="object-mismatch")
+        return contents
+
+    def commit(self, oid: str) -> tuple[str, list[str]]:
+        """A hash-verified commit's (tree, parents)."""
+        body = self.verified([oid], "commit", MAX_COMMIT_BYTES)[oid]
+        tree: str | None = None
+        parents: list[str] = []
+        for line in body.split(b"\n"):
+            if not line:
+                break
+            if line.startswith(b"tree ") and tree is None and not parents:
+                tree = self._oid(line[5:])
+            elif line.startswith(b"parent ") and tree is not None:
+                parents.append(self._oid(line[7:]))
+        if tree is None:
+            raise GitError("Git commit has no tree", reason="bad-output")
+        return tree, parents
+
+    def verify_trees(self, oids: Iterable[str]) -> None:
+        """Hash-check every tree a comparison reads; a forged tree raises."""
+        self.verified(sorted(set(oids)), "tree", MAX_RAW_BYTES)
+
+    # --- revisions -------------------------------------------------------------------
+
     def resolve(self, ref: str) -> str:
-        """Resolve a user-supplied revision to a full commit OID in the target."""
+        """Resolve a user-supplied revision to a full commit OID.
+
+        * Lower-case hex of 4 up to a full object ID is an object, looked up in
+          the private repository (which has no refs), so a branch named like a
+          hex prefix cannot shadow it.
+        * ``HEAD``/``@`` is the target's ``HEAD``. Any other name must resolve
+          unambiguously to a full ref (``refs/...``) in the target; a name that
+          is ambiguous or not a ref (``FETCH_HEAD``, a file at the top of the
+          Git directory) is rejected; pass a commit ID instead.
+        * A ``~n``/``^n`` suffix is walked here over hash-verified commits, so
+          target grafts, shallow files and forged parents never apply.
+        """
         if (
             not isinstance(ref, str)
             or not ref
@@ -445,14 +588,84 @@ class Git:
             or any(ord(c) < 32 or ord(c) == 127 or c.isspace() or c in _REF_FORBIDDEN for c in ref)
         ):
             raise GitError("invalid revision: supply a commit or ref name", reason="invalid-ref")
+        m = _REVISION.fullmatch(ref)
+        if m is None or not m[1] or "~" in m[1] or "^" in m[1]:
+            raise GitError("invalid revision: supply a commit or ref name", reason="invalid-ref")
+        name, suffix = m[1], m[2]
+        if re.fullmatch(rf"[0-9a-f]{{4,{self.oid_length}}}", name):
+            oid = self._object_commit(name)
+        else:
+            oid = self.target_commit(name)
+        return self._walk(oid, suffix)
+
+    def _object_commit(self, prefix: str) -> str:
         code, out = self.run_status(
-            ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"],
-            source=True,
+            ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{prefix}^{{commit}}"],
             ok=(0, 1),
         )
         if code != 0:
             raise GitError("revision does not resolve to a commit", reason="unknown-ref")
         return self._oid(out.rstrip(b"\n"))
+
+    def _target_rev(self, spec: str) -> tuple[int, bytes]:
+        return self.run_status(
+            ["rev-parse", "--verify", "--quiet", "--end-of-options", spec],
+            source=True,
+            ok=(0, 1),
+        )
+
+    def target_commit(self, name: str) -> str:
+        """Resolve a ref name (not a suffix) to a commit in the target."""
+        if name in ("HEAD", "@"):
+            code, out = self._target_rev("HEAD^{commit}")
+            if code != 0:
+                raise GitError("HEAD does not resolve to a commit", reason="unknown-ref")
+            return self._oid(out.rstrip(b"\n"))
+        code, out = self.run_status(
+            ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "--end-of-options", name],
+            source=True,
+            ok=(0, 1),
+        )
+        full = out.rstrip(b"\n")
+        if code != 0 or not full.startswith(b"refs/") or b"\n" in full:
+            if self._target_rev(f"{name}^{{commit}}")[0] == 0:
+                raise GitError(
+                    "revision name is ambiguous or not a ref; use a full ref name or commit ID",
+                    reason="ambiguous-ref",
+                )
+            raise GitError("revision does not resolve to a commit", reason="unknown-ref")
+        try:
+            ref = full.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise GitError("Git returned an invalid ref name", reason="bad-output") from exc
+        if any(ord(c) < 32 or ord(c) == 127 for c in ref):
+            raise GitError("Git returned an invalid ref name", reason="bad-output")
+        code, out = self._target_rev(f"{ref}^{{commit}}")
+        if code != 0:
+            raise GitError("revision does not resolve to a commit", reason="unknown-ref")
+        return self._oid(out.rstrip(b"\n"))
+
+    def _walk(self, oid: str, suffix: str) -> str:
+        steps = 0
+        for op, digits in re.findall(r"([~^])([0-9]*)", suffix):
+            count = int(digits) if digits else 1
+            steps += max(count, 1)
+            if steps > MAX_REVISION_STEPS:
+                raise GitError("revision suffix walks too far", reason="invalid-ref")
+            if op == "~":
+                for _ in range(count):
+                    parents = self.commit(oid)[1]
+                    if not parents:
+                        raise GitError(
+                            "revision does not resolve to a commit", reason="unknown-ref"
+                        )
+                    oid = parents[0]
+            elif count:
+                parents = self.commit(oid)[1]
+                if len(parents) < count:
+                    raise GitError("revision does not resolve to a commit", reason="unknown-ref")
+                oid = parents[count - 1]
+        return oid
 
     def resolve_anchor(self, oid: str) -> str:
         """Validate an explicit anchor: a full OID naming a commit."""
@@ -464,21 +677,13 @@ class Git:
 
     def head_or_none(self) -> str | None:
         """HEAD's commit, or ``None`` on an unborn branch (no commits yet)."""
-        code, out = self.run_status(
-            ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD^{commit}"],
-            source=True,
-            ok=(0, 1),
-        )
+        code, out = self._target_rev("HEAD^{commit}")
         if code == 0:
             return self._oid(out.rstrip(b"\n"))
         code, ref = self.run_status(["symbolic-ref", "--quiet", "HEAD"], source=True, ok=(0, 1))
         ref = ref.rstrip(b"\n")
         if code == 0 and re.fullmatch(rb"refs/heads/[\x21-\x7e]{1,1000}", ref):
-            code, _ = self.run_status(
-                ["rev-parse", "--verify", "--quiet", "--end-of-options", ref.decode("ascii")],
-                source=True,
-                ok=(0, 1),
-            )
+            code, _ = self._target_rev(ref.decode("ascii"))
             if code == 1:
                 return None
         raise GitError("HEAD does not resolve to a commit", reason="unknown-ref")
@@ -487,25 +692,15 @@ class Git:
         code, out = self.run_status(["merge-base", "--all", a, b], ok=(0, 1))
         return [] if code == 1 else [self._oid(line) for line in out.splitlines()]
 
-    def parents(self, commit: str) -> list[str]:
-        out = self.run(["rev-list", "--no-walk", "--parents", commit, "--"])
-        oids = [self._oid(part) for part in out.split()]
-        if not oids or oids[0] != commit:
-            raise GitError("Git returned an unexpected parent list", reason="bad-output")
-        return oids[1:]
-
-    def git_path(self, name: str) -> Path:
-        raw = self.run(["rev-parse", "--path-format=absolute", "--git-path", name], source=True)
-        path = Path(os.fsdecode(raw.removesuffix(b"\n")))
-        if not path.is_absolute():
-            raise GitError(f"Git {name} path unavailable", reason="bad-path")
-        return path
+    # --- comparisons -----------------------------------------------------------------
 
     def diff_trees(self, old: str, new: str) -> bytes:
+        """Raw ``-z`` listing between two trees; ``-t`` also lists every changed tree."""
         return self.run(
             [
                 "diff-tree",
                 "-r",
+                "-t",
                 RENAME_THRESHOLD,
                 RENAME_LIMIT,
                 "--raw",
@@ -523,17 +718,17 @@ class Git:
         )
 
     def diff_index(self, old: str) -> bytes:
+        """Raw listing of the private index against ``old`` (used to find unmerged paths)."""
         return self.run(
             [
                 "diff-index",
                 "--cached",
                 "--ita-invisible-in-index",
                 "-r",
-                RENAME_THRESHOLD,
-                RENAME_LIMIT,
                 "--raw",
                 "-z",
                 "--no-abbrev",
+                "--no-renames",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--ignore-submodules=none",
@@ -588,7 +783,12 @@ def _patch_hunks(data: bytes) -> tuple[Hunk, ...]:
 
 
 def _safe_name(raw: bytes) -> tuple[str, bool]:
-    """Decode a Git path; invalid ones become a stable placeholder (``ok`` False)."""
+    """Decode a Git path; invalid ones become a placeholder (``ok`` False).
+
+    The placeholder starts with ``/``, which this check itself rejects, so it
+    can never equal a real path; it is derived from the raw bytes, so distinct
+    invalid paths keep distinct placeholders.
+    """
     try:
         name = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -601,7 +801,7 @@ def _safe_name(raw: bytes) -> tuple[str, bool]:
         or any(part in ("", ".", "..") for part in name.split("/"))
         or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in name)
     ):
-        return f"[unsupported path {hashlib.sha256(raw).hexdigest()[:20]}]", False
+        return f"/[unsupported path {hashlib.sha256(raw).hexdigest()[:32]}]", False
     return name, True
 
 
@@ -703,36 +903,59 @@ class _Entry:
     similarity: int | None
 
 
-def _parse_raw(raw: bytes, oid_length: int) -> tuple[list[_Entry], int]:
-    """Parse ``--raw -z`` output; return entries and the number of unmerged paths."""
-    if not raw:
-        return [], 0
-    fields = raw.split(b"\0")
-    if fields.pop() != b"":
-        raise GitError("malformed Git diff listing", reason="bad-output")
+@dataclass(slots=True)
+class _Listing:
+    entries: list[_Entry] = field(default_factory=list)
+    trees: set[str] = field(default_factory=set)
+    overflow: int = 0  # files beyond max_files, counted only
+    unmerged: int = 0
+
+
+def _parse_raw(raw: bytes, oid_length: int, max_files: int) -> _Listing:
+    """Parse ``--raw -z`` output without materialising more than ``max_files`` entries.
+
+    Tree records (``-t``) are collected for verification, not reviewed.
+    """
+    listing = _Listing()
     oid = rb"([0-9a-f]{%d})" % oid_length
     header = re.compile(
         rb":([0-7]{6}) ([0-7]{6}) " + oid + b" " + oid + rb" ([AMDRTU])([0-9]{0,3})"
     )
-    entries: list[_Entry] = []
-    unmerged = 0
-    i = 0
-    while i < len(fields):
-        m = header.fullmatch(fields[i])
-        letter = m[5] if m else b""
-        width = 3 if letter == b"R" else 2
-        if not m or i + width > len(fields):
+    pos, size = 0, len(raw)
+
+    def field_at(start: int) -> tuple[bytes, int]:
+        end = raw.find(b"\0", start)
+        if end < 0:
+            raise GitError("malformed Git diff listing", reason="bad-output")
+        return raw[start:end], end + 1
+
+    while pos < size:
+        record, pos = field_at(pos)
+        m = header.fullmatch(record)
+        if not m:
             raise GitError("unsupported Git diff record", reason="bad-output")
-        names = fields[i + 1 : i + width]
-        i += width
-        if letter == b"U":
-            unmerged += 1
+        letter, score = m[5], m[6]
+        names = []
+        for _ in range(2 if letter == b"R" else 1):
+            name, pos = field_at(pos)
+            names.append(name)
+        old_mode, new_mode, old_oid, new_oid = (v.decode("ascii") for v in m.groups()[:4])
+        if _TREE in (old_mode, new_mode):
+            if {old_mode, new_mode} - {_TREE, _ABSENT} or letter not in b"AMD":
+                raise GitError("unsupported Git diff record", reason="bad-output")
+            listing.trees.update(
+                o for mode, o in ((old_mode, old_oid), (new_mode, new_oid)) if mode == _TREE
+            )
             continue
-        score = m[6]
+        if letter == b"U":
+            listing.unmerged += 1
+            continue
         if (letter == b"R") != bool(score) or not all(names) or (score and int(score) > 100):
             raise GitError("unsupported Git diff record", reason="bad-output")
-        old_mode, new_mode, old_oid, new_oid = (v.decode("ascii") for v in m.groups()[:4])
-        entries.append(
+        if len(listing.entries) >= max_files:
+            listing.overflow += 1
+            continue
+        listing.entries.append(
             _Entry(
                 status=_STATUS[letter],
                 path=names[-1],
@@ -744,7 +967,7 @@ def _parse_raw(raw: bytes, oid_length: int) -> tuple[list[_Entry], int]:
                 similarity=int(score) if score else None,
             )
         )
-    return entries, unmerged
+    return listing
 
 
 def _line_count(raw: bytes) -> int:
@@ -753,15 +976,18 @@ def _line_count(raw: bytes) -> int:
 
 def _source_like(path: str) -> bool:
     name = path.rsplit("/", 1)[-1].lower()
-    if name.startswith(".") or name in _SOURCE_NAMES:
+    if name in _SOURCE_NAMES or name.startswith(".env."):
         return True
-    return "." in name and name.rsplit(".", 1)[-1] in _SOURCE_EXTENSIONS
+    return "." in name.lstrip(".") and name.rsplit(".", 1)[-1] in _SOURCE_EXTENSIONS
 
 
 def _is_binary(raw: bytes, mode: str, path: str) -> bool:
-    """SPEC 5.1 NUL policy, called only for content that contains a NUL byte."""
-    if raw.startswith(_BINARY_MAGIC):
-        return True
+    """SPEC 5.1 NUL policy, called only for content that contains a NUL byte.
+
+    A source-like name, a shebang or the executable bit keeps the file text even
+    when it starts with a binary magic number, so a polyglot (PNG header plus
+    PHP) is still reviewed.
+    """
     return not (_source_like(path) or raw.startswith(b"#!") or mode == _EXECUTABLE)
 
 
@@ -821,53 +1047,9 @@ class _Work:
         ]
 
 
-def _blob_sizes(git: Git, oids: list[str]) -> dict[str, int]:
-    if not oids:
-        return {}
-    out = git.run(
-        ["cat-file", "--batch-check"],
-        data="".join(oid + "\n" for oid in oids).encode("ascii"),
-        cap=(git.oid_length + 32) * len(oids),
-    )
-    records = out.splitlines()
-    if len(records) != len(oids):
-        raise GitError("Git object size list is incomplete", reason="bad-output")
-    sizes: dict[str, int] = {}
-    for oid, record in zip(oids, records, strict=True):
-        parts = record.split(b" ")
-        if len(parts) == 3 and parts[:2] == [oid.encode(), b"blob"] and parts[2].isdigit():
-            sizes[oid] = int(parts[2])
-    return sizes
-
-
-def _read_blobs(git: Git, wanted: dict[str, int]) -> dict[str, bytes]:
-    if not wanted:
-        return {}
-    data = git.run(
-        ["cat-file", "--batch"],
-        data="".join(oid + "\n" for oid in wanted).encode("ascii"),
-        cap=sum(wanted.values()) + len(wanted) * (git.oid_length + 32),
-    )
-    pos = 0
-    blobs: dict[str, bytes] = {}
-    for oid, size in wanted.items():
-        header = f"{oid} blob {size}\n".encode("ascii")
-        if not data.startswith(header, pos):
-            raise GitError("Git blob metadata mismatch", reason="bad-output")
-        pos += len(header)
-        blobs[oid] = data[pos : pos + size]
-        pos += size
-        if data[pos : pos + 1] != b"\n":
-            raise GitError("truncated Git blob", reason="bad-output")
-        pos += 1
-    if pos != len(data):
-        raise GitError("unexpected data after Git blobs", reason="bad-output")
-    return blobs
-
-
-def _plan(entries: list[_Entry], limits: Limits) -> list[_Work]:
+def _plan(entries: list[_Entry]) -> list[_Work]:
     work: list[_Work] = []
-    for index, e in enumerate(entries):
+    for e in entries:
         path, ok = _safe_name(e.path)
         old_path, old_ok = _safe_name(e.old_path) if e.old_path is not None else (None, True)
         item = _Work(e, path, old_path)
@@ -880,27 +1062,25 @@ def _plan(entries: list[_Entry], limits: Limits) -> list[_Work]:
                 "path is not valid UTF-8 or contains control, format or separator "
                 "characters; shown as a placeholder and not reviewed",
             )
-        if index >= limits.max_files:
-            item.skip("max-files", f"change has more than {limits.max_files} files")
         if e.old_mode not in _KNOWN_MODES or e.new_mode not in _KNOWN_MODES:
             item.skip("unsupported-mode", "unsupported Git entry mode")
         work.append(item)
     return work
 
 
-def _apply_byte_limits(git: Git, work: list[_Work], limits: Limits) -> dict[str, int]:
+def _apply_byte_limits(git: Git, work: list[_Work], limits: Limits) -> dict[str, tuple[str, int]]:
     oids = sorted({oid for item in work if not item.skipped for _, _, oid in item.sides()})
-    sizes = _blob_sizes(git, oids)
-    wanted: dict[str, int] = {}
+    info = git.object_info(oids)
+    wanted: dict[str, tuple[str, int]] = {}
     used = 0
     for item in work:
         if item.skipped:
             continue
         sides = item.sides()
-        if any(oid not in sizes for _, _, oid in sides):
+        if any(info.get(oid, ("", 0))[0] != "blob" for _, _, oid in sides):
             item.skip("missing-object", "Git object unavailable")
             continue
-        item.sizes = {side: sizes[oid] for side, _, oid in sides}
+        item.sizes = {side: info[oid][1] for side, _, oid in sides}
         total = sum(item.sizes.values())
         if any(size > limits.max_file_bytes for size in item.sizes.values()):
             item.skip("max-file-bytes", f"file exceeds the {limits.max_file_bytes}-byte limit")
@@ -910,12 +1090,20 @@ def _apply_byte_limits(git: Git, work: list[_Work], limits: Limits) -> dict[str,
             )
         else:
             used += total
-            wanted.update((oid, sizes[oid]) for _, _, oid in sides)
+            wanted.update((oid, info[oid]) for _, _, oid in sides)
     return wanted
 
 
-def _build(git: Git, item: _Work, blobs: dict[str, bytes], state: dict[str, int]) -> FileChange:
-    """Turn one planned entry into a FileChange; ``state`` carries running totals."""
+@dataclass(slots=True)
+class _State:
+    max_file_lines: int
+    max_total_lines: int
+    lines: int = 0
+    out_of_time: bool = False
+
+
+def _build(git: Git, item: _Work, blobs: dict[str, bytes], state: _State) -> FileChange:
+    """Turn one planned entry into a FileChange."""
     e = item.entry
     old_mode = None if e.old_mode == _ABSENT else e.old_mode
     new_mode = None if e.new_mode == _ABSENT else e.new_mode
@@ -928,14 +1116,14 @@ def _build(git: Git, item: _Work, blobs: dict[str, bytes], state: dict[str, int]
             path = item.old_path if side == "old" and item.old_path else item.path
             sides[side] = _classify(blobs[oid], mode, path)
         lines = {s: v.lines for s, v in sides.items() if v.text is not None}
-        if any(n > state["max_file_lines"] for n in lines.values()):
-            item.skip("max-file-lines", f"file exceeds the {state['max_file_lines']}-line limit")
-        elif state["lines"] + sum(lines.values()) > state["max_total_lines"]:
+        if any(n > state.max_file_lines for n in lines.values()):
+            item.skip("max-file-lines", f"file exceeds the {state.max_file_lines}-line limit")
+        elif state.lines + sum(lines.values()) > state.max_total_lines:
             item.skip(
-                "max-total-lines", f"change exceeds the {state['max_total_lines']}-line total limit"
+                "max-total-lines", f"change exceeds the {state.max_total_lines}-line total limit"
             )
         else:
-            state["lines"] += sum(lines.values())
+            state.lines += sum(lines.values())
     if item.skipped:
         sides = {}
     old = sides.get("old")
@@ -950,8 +1138,8 @@ def _build(git: Git, item: _Work, blobs: dict[str, bytes], state: dict[str, int]
     old_text = old.text if old else None
     new_text = new.text if new else None
     if not item.skipped:
-        hunks = _hunks(git, item, old_text, new_text, old, new, state)
-    if item.skipped:  # a time-budget skip inside _hunks drops the content
+        hunks = _hunks(git, item, old, new, state)
+    if item.skipped:  # a per-file Git failure inside _hunks drops the content
         old_text = new_text = None
         hunks = ()
     return FileChange(
@@ -977,31 +1165,38 @@ def _build(git: Git, item: _Work, blobs: dict[str, bytes], state: dict[str, int]
     )
 
 
+_PER_FILE_FAILURES = {
+    "output-cap": "Git diff output for this file exceeded its cap",
+    "timeout": "Git diff for this file timed out",
+}
+
+
 def _hunks(
-    git: Git,
-    item: _Work,
-    old_text: str | None,
-    new_text: str | None,
-    old: _Side | None,
-    new: _Side | None,
-    state: dict[str, int],
+    git: Git, item: _Work, old: _Side | None, new: _Side | None, state: _State
 ) -> tuple[Hunk, ...]:
     e = item.entry
-    if old_text is not None and new_text is not None:
+    old_text = old.text if old else None
+    new_text = new.text if new else None
+    if old is not None and new is not None and old_text is not None and new_text is not None:
         if e.old_oid == e.new_oid:
             return ()
-        if state["out_of_time"]:
+        if state.out_of_time:
             item.skip("git-time", "Git time budget exhausted before this file was compared")
             return ()
-        cap = 2 * (item.sizes["old"] + item.sizes["new"]) + 64 * 1024
+        # Each -U0 hunk adds a header and each line a prefix; the overhead per
+        # line bounds the output for any ordinary file.
+        cap = item.sizes["old"] + item.sizes["new"] + 64 * (old.lines + new.lines) + 64 * 1024
         try:
             return git.blob_hunks(e.old_oid, e.new_oid, cap)
         except GitError as exc:
-            if exc.reason not in ("time-budget", "timeout"):
-                raise
-            state["out_of_time"] = int(exc.reason == "time-budget")
-            item.skip("git-time", "Git time budget exhausted before this file was compared")
-            return ()
+            if exc.reason == "time-budget":
+                state.out_of_time = True
+                item.skip("git-time", "Git time budget exhausted before this file was compared")
+                return ()
+            if exc.reason in _PER_FILE_FAILURES:
+                item.skip(exc.reason, _PER_FILE_FAILURES[exc.reason])
+                return ()
+            raise
     # One side has no text (absent, binary, symlink or submodule): every line of
     # the text side is changed.
     if new_text is not None and new is not None and new.lines:
@@ -1011,24 +1206,25 @@ def _hunks(
     return ()
 
 
-def _materialize(git: Git, raw: bytes, limits: Limits) -> tuple[tuple[FileChange, ...], list[str]]:
-    entries, unmerged = _parse_raw(raw, git.oid_length)
+def _compare(
+    git: Git, old_tree: str, new_tree: str, limits: Limits
+) -> tuple[tuple[FileChange, ...], list[str]]:
+    """Compare two hash-verified trees and build every FileChange."""
+    listing = _parse_raw(git.diff_trees(old_tree, new_tree), git.oid_length, limits.max_files)
+    # Root trees plus every changed tree Git descended into: a forged tree
+    # could otherwise hide or invent changes.
+    git.verify_trees({old_tree, new_tree, *listing.trees})
     issues: list[str] = []
-    if unmerged:
-        issues.append(f"{unmerged} unmerged index path(s) cannot be reviewed")
-    work = _plan(entries, limits)
-    if len(entries) > limits.max_files:
+    if listing.overflow:
         issues.append(
-            f"{len(entries) - limits.max_files} file(s) beyond the {limits.max_files}-file "
-            "limit were not reviewed"
+            f"{listing.overflow} file(s) beyond the {limits.max_files}-file limit were not reviewed"
         )
-    blobs = _read_blobs(git, _apply_byte_limits(git, work, limits))
-    state = {
-        "lines": 0,
-        "max_file_lines": limits.max_file_lines,
-        "max_total_lines": limits.max_total_lines,
-        "out_of_time": 0,
-    }
+    work = _plan(listing.entries)
+    blobs, mismatched = git.read_objects(_apply_byte_limits(git, work, limits))
+    for item in work:
+        if not item.skipped and any(oid in mismatched for _, _, oid in item.sides()):
+            item.skip("object-mismatch", "Git object content does not match its ID")
+    state = _State(limits.max_file_lines, limits.max_total_lines)
     return tuple(_build(git, item, blobs, state) for item in work), issues
 
 
@@ -1039,6 +1235,8 @@ def _materialize(git: Git, raw: bytes, limits: Limits) -> tuple[tuple[FileChange
 def _session(repo: str | os.PathLike[str], limits: Limits) -> Iterator[Git]:
     if not isinstance(limits, Limits):
         raise TypeError("limits must be a Limits value")
+    if "\0" in os.fsdecode(os.fspath(repo)):
+        raise GitError("review repository path contains a NUL byte", reason="bad-repo")
     try:
         source = Path(repo).resolve(strict=True)
         if not source.is_dir():
@@ -1091,7 +1289,8 @@ def read_range(
                     ),
                 )
             merge_base = compared = bases[0]
-        files, issues = _materialize(git, git.diff_trees(compared, end), limits)
+        old_tree, new_tree = git.commit(compared)[0], git.commit(end)[0]
+        files, issues = _compare(git, old_tree, new_tree, limits)
         return Changeset(
             mode="range",
             base=start,
@@ -1119,15 +1318,16 @@ def read_commit(
     with _session(repo, limits) as git:
         target = git.resolve(commit)
         explicit = git.resolve_anchor(anchor) if anchor is not None else None
-        parents = git.parents(target)
-        compared = parents[0] if parents else git.empty_tree
-        files, issues = _materialize(git, git.diff_trees(compared, target), limits)
+        new_tree, parents = git.commit(target)
+        parent = parents[0] if parents else None
+        old_tree = git.commit(parent)[0] if parent else git.empty_tree
+        files, issues = _compare(git, old_tree, new_tree, limits)
         return Changeset(
             mode="commit",
-            base=parents[0] if parents else None,
+            base=parent,
             head=target,
             merge_base=None,
-            anchor=explicit or compared,
+            anchor=explicit or parent or git.empty_tree,
             anchor_source="explicit" if explicit else "parent",
             files=files,
             issues=tuple(issues),
@@ -1143,16 +1343,20 @@ def read_staged(
     """Compare ``HEAD`` (the empty tree on an unborn branch) with a private copy of the index.
 
     The index (and its shared index when split) is copied once into the
-    isolation repository, so later ``git add`` races and an ``index.lock``
-    do not matter and the target's index is never written. ``anchor`` is
-    the caller's resolved trust anchor and is reported as given.
+    isolation repository, so later ``git add`` races and an ``index.lock`` do
+    not matter and the target's index is never written. The copy is written
+    as a tree in the isolation repository (what ``git commit`` would record),
+    and that tree is compared like a commit's. ``anchor`` is the caller's
+    resolved trust anchor and is reported as given.
     """
     if not isinstance(anchor, Anchor):
         raise TypeError("anchor must be an Anchor")
     with _session(repo, limits) as git:
         head = git.head_or_none()
         anchor_oid = git.resolve_anchor(anchor.oid)
-        index = git.git_path("index")
+        # Built from the Git directory without resolving the final component,
+        # so a symlinked index is refused rather than followed.
+        index = git.git_dir() / "index"
         # No index file yet (nothing ever staged) reads as an empty index.
         if os.path.lexists(index):
             private = git.bare / "index"
@@ -1160,15 +1364,27 @@ def read_staged(
             shared = _split_index_name(private, git.oid_length // 2)
             if shared:
                 _copy_index(index.with_name(shared), git.bare / shared)
-        compared = head or git.empty_tree
-        files, issues = _materialize(git, git.diff_index(compared), limits)
-        return Changeset(
-            mode="staged",
-            base=head,
-            head=None,
-            merge_base=None,
-            anchor=anchor_oid,
-            anchor_source=anchor.source,
-            files=files,
-            issues=tuple(issues),
-        )
+        old_tree = git.commit(head)[0] if head else git.empty_tree
+        code, out = git.run_status(["write-tree"], ok=(0, 128))
+
+        def staged(files: tuple[FileChange, ...], issues: Iterable[str]) -> Changeset:
+            return Changeset(
+                mode="staged",
+                base=head,
+                head=None,
+                merge_base=None,
+                anchor=anchor_oid,
+                anchor_source=anchor.source,
+                files=files,
+                issues=tuple(issues),
+            )
+
+        if code != 0:
+            unmerged = _parse_raw(git.diff_index(old_tree), git.oid_length, 0).unmerged
+            if not unmerged:
+                raise GitError("Git index cannot be written as a tree", reason="bad-index")
+            return staged(
+                (), [f"{unmerged} unmerged index path(s); resolve conflicts before review"]
+            )
+        files, issues = _compare(git, old_tree, git._oid(out.strip()), limits)
+        return staged(files, issues)
