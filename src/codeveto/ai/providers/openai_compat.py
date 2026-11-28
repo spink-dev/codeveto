@@ -3,7 +3,9 @@
 - Endpoint: ``--ai-base-url`` / user config ``[ai] base_url``, else
   ``CODEVETO_AI_BASE_URL``, else ``https://api.openai.com/v1``; the SDK gets it
   explicitly, so ``OPENAI_BASE_URL`` is never consulted. ``http://`` is
-  refused except for loopback hosts, and a URL with user info is refused.
+  refused except for ``localhost`` and literal loopback IPs, and a URL with
+  user info, spaces or control characters is refused
+  (:func:`codeveto.ai.providers.check_base_url`).
 - Key: ``CODEVETO_AI_API_KEY``; for ``api.openai.com`` only, ``OPENAI_API_KEY``
   when that is unset. Any other host needs ``CODEVETO_AI_API_KEY`` (a loopback
   host may go without one, an empty key is sent).
@@ -19,12 +21,11 @@
 - A response fails its packet when it has ``tool_calls``, a non-null
   ``refusal`` (``refused``), ``finish_reason`` ``length`` (``truncated``),
   ``content_filter`` (``refused``) or anything else but ``stop``
-  (``unexpected_stop``). ``ai.endpoint`` records the host.
+  (``unexpected_stop``). ``ai.endpoint`` records host, port and path.
 """
 
 from __future__ import annotations
 
-import ipaddress
 import json
 from collections.abc import Mapping
 from types import ModuleType
@@ -32,7 +33,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from codeveto.ai import prompt
-from codeveto.ai.providers import Outcome, ProviderUnavailable, Request, usage_of
+from codeveto.ai.providers import (
+    Outcome,
+    ProviderUnavailable,
+    Request,
+    check_base_url,
+    loopback,
+    usage_of,
+)
 
 __all__ = ["DEFAULT_BASE_URL", "MAX_RETRIES", "REQUEST_TIMEOUT_S", "OpenAIProvider", "loopback"]
 
@@ -53,16 +61,6 @@ def _import_sdk() -> ModuleType:
             f"the openai provider needs the OpenAI SDK, which is not installed: {INSTALL_HINT}"
         ) from None
     return openai
-
-
-def loopback(host: str) -> bool:
-    """Is ``host`` a loopback name or address?"""
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def _get(obj: object, name: str) -> Any:
@@ -108,25 +106,6 @@ class OpenAIProvider:
         self._sdk: ModuleType | None = None
         self._client: Any = None
 
-    def _check_url(self) -> tuple[str, str]:
-        try:
-            parts = urlsplit(self.base_url)
-            host = parts.hostname
-            port = parts.port
-        except ValueError:
-            raise ProviderUnavailable("the AI base URL is not a valid URL") from None
-        if parts.scheme not in ("https", "http") or not host:
-            raise ProviderUnavailable("the AI base URL must be an http(s) URL with a host")
-        if parts.username is not None or parts.password is not None:
-            raise ProviderUnavailable(
-                "the AI base URL must not contain credentials; use CODEVETO_AI_API_KEY"
-            )
-        if parts.scheme == "http" and not loopback(host):
-            raise ProviderUnavailable(
-                "the AI base URL uses http:// for a host that is not loopback; use https://"
-            )
-        return host, host if port is None else f"{host}:{port}"
-
     def _key(self, host: str) -> str:
         env = self._environ
         key = env.get("CODEVETO_AI_API_KEY")
@@ -154,8 +133,9 @@ class OpenAIProvider:
                 "the openai provider needs a model: pass --ai-model or set [ai] model "
                 "in user config"
             )
-        host, self.endpoint = self._check_url()
-        key = self._key(host)
+        endpoint = check_base_url(self.base_url)
+        self.endpoint = endpoint.shown
+        key = self._key(endpoint.host)
         sdk = _import_sdk()
         try:
             self._client = sdk.OpenAI(

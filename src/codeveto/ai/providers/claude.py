@@ -1,6 +1,11 @@
 """The ``claude`` provider: the Anthropic Python SDK (``codeveto[claude]``, SPEC 9.4).
 
-Calls follow the SDK's documented surface:
+The base URL is ``[ai] base_url`` / ``--ai-base-url``, else
+``ANTHROPIC_BASE_URL``, else ``https://api.anthropic.com``, checked like the
+OpenAI-compatible one (https, or http only for ``localhost`` and literal
+loopback IPs; no user info) and passed to the client explicitly;
+``ai.endpoint`` records its host, port and path. Calls follow the SDK's
+documented surface:
 
 - capability step: ``client.beta.models.retrieve(model,
   betas=["server-side-fallback-2026-07-01"])``. ``capabilities.structured_outputs``
@@ -29,15 +34,23 @@ one answered).
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Mapping
 from types import ModuleType
 from typing import Any
-from urllib.parse import urlsplit
 
 from codeveto.ai import prompt
-from codeveto.ai.providers import Outcome, ProviderUnavailable, Request, usage_of
+from codeveto.ai.providers import (
+    Outcome,
+    ProviderUnavailable,
+    Request,
+    check_base_url,
+    usage_of,
+)
 
 __all__ = [
+    "DEFAULT_BASE_URL",
     "DEFAULT_MODEL",
     "FALLBACK_BETA",
     "MAX_RETRIES",
@@ -46,6 +59,7 @@ __all__ = [
 ]
 
 DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_BASE_URL = "https://api.anthropic.com"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 REQUEST_TIMEOUT_S = 180.0
 MAX_RETRIES = 2
@@ -69,13 +83,6 @@ def _get(obj: object, name: str) -> Any:
     if isinstance(obj, dict):
         return obj.get(name)
     return getattr(obj, name, None)
-
-
-def _host(url: object) -> str | None:
-    try:
-        return urlsplit(str(url)).hostname
-    except ValueError:
-        return None
 
 
 def _status(exc: BaseException) -> str:
@@ -105,7 +112,11 @@ class ClaudeProvider:
 
     name = "claude"
 
-    def __init__(self, settings: object) -> None:
+    def __init__(self, settings: object, *, environ: Mapping[str, str] | None = None) -> None:
+        env = os.environ if environ is None else environ
+        self.base_url: str = (
+            getattr(settings, "base_url", None) or env.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE_URL
+        )
         self.model: str | None = getattr(settings, "model", None) or DEFAULT_MODEL
         self.requested_effort: str | None = getattr(settings, "effort", None)
         self.effort: str | None = None
@@ -115,15 +126,18 @@ class ClaudeProvider:
         self._client: Any = None
 
     def prepare(self) -> None:
+        endpoint = check_base_url(self.base_url)
         sdk = _import_sdk()
         try:
-            client = sdk.Anthropic(max_retries=MAX_RETRIES, timeout=REQUEST_TIMEOUT_S)
+            client = sdk.Anthropic(
+                base_url=endpoint.url, max_retries=MAX_RETRIES, timeout=REQUEST_TIMEOUT_S
+            )
         except sdk.AnthropicError:
             raise ProviderUnavailable(
                 "no Anthropic credentials were found (set ANTHROPIC_API_KEY or sign in "
                 "with `ant auth login`)"
             ) from None
-        self.endpoint = _host(getattr(client, "base_url", None))
+        self.endpoint = endpoint.shown
         try:
             info = client.with_options(
                 timeout=REQUEST_TIMEOUT_S, max_retries=MAX_RETRIES

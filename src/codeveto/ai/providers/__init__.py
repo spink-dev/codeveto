@@ -20,19 +20,24 @@ Outcome statuses:
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
 __all__ = [
+    "Endpoint",
     "Outcome",
     "OutcomeStatus",
     "Provider",
     "ProviderUnavailable",
     "Request",
     "Usage",
+    "check_base_url",
     "create",
+    "loopback",
     "usage_of",
 ]
 
@@ -95,6 +100,53 @@ class Provider(Protocol):
         """Send one packet; never raise for API or network errors (return an outcome)."""
 
 
+def loopback(host: str) -> bool:
+    """Is ``host`` exactly ``localhost`` or a literal loopback IP address?"""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class Endpoint:
+    """A checked base URL: its host and the endpoint the report shows."""
+
+    url: str
+    host: str
+    shown: str  # host, port and path, without scheme or user info
+
+
+def check_base_url(url: str) -> Endpoint:
+    """Accept ``https://`` URLs, and ``http://`` only for loopback hosts.
+
+    Spaces, control characters, user info and a missing host are refused
+    (:class:`ProviderUnavailable`).
+    """
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        raise ProviderUnavailable("the AI base URL must not contain spaces or control characters")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        raise ProviderUnavailable("the AI base URL is not a valid URL") from None
+    if parts.scheme not in ("https", "http") or not host:
+        raise ProviderUnavailable("the AI base URL must be an http(s) URL with a host")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ProviderUnavailable("the AI base URL must not contain credentials")
+    if parts.scheme == "http" and not loopback(host):
+        raise ProviderUnavailable(
+            "the AI base URL uses http:// for a host that is not loopback; use https://"
+        )
+    shown = f"[{host}]" if ":" in host else host
+    if port is not None:
+        shown += f":{port}"
+    return Endpoint(url, host, shown + parts.path.rstrip("/"))
+
+
 def _count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
@@ -116,7 +168,7 @@ def create(
     if name == "claude":
         from codeveto.ai.providers.claude import ClaudeProvider
 
-        return ClaudeProvider(settings)
+        return ClaudeProvider(settings, environ=env)
     if name == "openai":
         from codeveto.ai.providers.openai_compat import OpenAIProvider
 

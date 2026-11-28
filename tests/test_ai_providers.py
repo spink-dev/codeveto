@@ -41,8 +41,10 @@ def openai(monkeypatch: pytest.MonkeyPatch) -> FakeOpenAI:
     return fake
 
 
-def ready_claude(fake: FakeAnthropic, **settings: Any) -> ClaudeProvider:
-    provider = ClaudeProvider(AISettings(provider="claude", **settings))
+def ready_claude(
+    fake: FakeAnthropic, env: dict[str, str] | None = None, **settings: Any
+) -> ClaudeProvider:
+    provider = ClaudeProvider(AISettings(provider="claude", **settings), environ=env or {})
     provider.prepare()
     return provider
 
@@ -83,7 +85,10 @@ def test_create_picks_the_adapter() -> None:
 
 def test_claude_capability_step(anthropic: FakeAnthropic) -> None:
     provider = ready_claude(anthropic, effort="xhigh")
-    assert anthropic.calls[0] == ("Anthropic", {"max_retries": 2, "timeout": 180.0})
+    assert anthropic.calls[0] == (
+        "Anthropic",
+        {"base_url": "https://api.anthropic.com", "max_retries": 2, "timeout": 180.0},
+    )
     retrieve = next(kw for name, kw in anthropic.calls if name == "models.retrieve")
     assert retrieve == {"model_id": "claude-opus-5-5", "betas": [FALLBACK_BETA]}
     assert (provider.model, provider.effort, provider.fallbacks) == (
@@ -258,16 +263,16 @@ def test_openai_defaults_to_api_openai_com_and_its_key(openai: FakeOpenAI) -> No
         "max_retries": 2,
         "timeout": 180.0,
     }
-    assert provider.endpoint == "api.openai.com"
+    assert provider.endpoint == "api.openai.com/v1"
 
 
 def test_openai_endpoint_from_flag_or_environment(openai: FakeOpenAI) -> None:
     env = {"CODEVETO_AI_BASE_URL": "https://llm.example.invalid/v1", "CODEVETO_AI_API_KEY": "k"}
     provider = openai_provider(openai, env)
     assert openai.client_kwargs()["base_url"] == "https://llm.example.invalid/v1"
-    assert provider.endpoint == "llm.example.invalid"
+    assert provider.endpoint == "llm.example.invalid/v1"
     flagged = openai_provider(openai, env, base_url="https://other.invalid:8443/v1")
-    assert flagged.endpoint == "other.invalid:8443"
+    assert flagged.endpoint == "other.invalid:8443/v1"
 
 
 def test_openai_key_is_only_sent_to_its_own_host(openai: FakeOpenAI) -> None:
@@ -309,8 +314,85 @@ def test_openai_needs_a_model(openai: FakeOpenAI) -> None:
 
 
 def test_loopback() -> None:
-    assert loopback("127.0.0.2") and loopback("::1") and loopback("api.localhost")
-    assert not loopback("10.0.0.1") and not loopback("localhost.example.invalid")
+    assert loopback("127.0.0.2") and loopback("::1") and loopback("localhost")
+    unspecified = "0.0.0.0"  # noqa: S104 (a host name to classify, not a bind)
+    for host in ("api.localhost", "evil.localhost", "localhost.", "10.0.0.1", unspecified, "127.1"):
+        assert not loopback(host), host
+
+
+OAI_KEY = "sk-" + "REAL-OPENAI"
+
+
+@pytest.mark.parametrize(
+    ("url", "sent"),
+    [
+        ("https://api.openai.com/v1", OAI_KEY),
+        ("https://API.OpenAI.com/v1", OAI_KEY),
+        ("HTTPS://api.openai.com/v1", OAI_KEY),
+        ("https://api.openai.com:444/v1", OAI_KEY),
+        ("https://api.openai.com./v1", None),
+        ("https://api.openai.com.evil.example/v1", None),
+        ("https://evil.example/v1#@api.openai.com", None),
+        ("https://evil.example\\@api.openai.com/v1", None),
+        ("https://api.openai.com\\@evil.example/v1", None),
+        ("https://api.openai.com%2f@evil.example/", None),
+        ("http://api.openai.com/v1", None),
+        ("http://evil.localhost/v1", None),
+        ("http://0.0.0.0/v1", None),
+        ("http://127.1/v1", None),
+        ("https://ap%69.openai.com/v1", None),
+        ("https://api\N{IDEOGRAPHIC FULL STOP}openai\N{IDEOGRAPHIC FULL STOP}com/v1", None),
+        ("https://api.openai.com\t.evil.example/v1", None),
+        ("https://api.openai.com\n/v1", None),
+        ("http://127.0.0.1:8080/v1", ""),
+        ("http://localhost/v1", ""),
+        ("http://[::1]/v1", ""),
+    ],
+)
+def test_the_openai_key_only_reaches_openai(openai: FakeOpenAI, url: str, sent: str | None) -> None:
+    """Review reproduction oai.py: OPENAI_API_KEY is never sent to another host."""
+    provider = OpenAIProvider(
+        AISettings(model="m", base_url=url),
+        response_format="json_schema",
+        environ={"OPENAI_API_KEY": OAI_KEY},
+    )
+    if sent is None:
+        with pytest.raises(ProviderUnavailable):
+            provider.prepare()
+        assert not [c for c in openai.calls if c[0] == "OpenAI"]
+    else:
+        provider.prepare()
+        assert openai.client_kwargs()["api_key"] == sent
+
+
+# --- claude: base URL ------------------------------------------------------------------------
+
+
+def test_claude_base_url_from_the_environment_and_config(anthropic: FakeAnthropic) -> None:
+    env = {"ANTHROPIC_BASE_URL": "https://gateway.example.invalid:8443/anthropic/"}
+    provider = ready_claude(anthropic, env)
+    assert anthropic.calls[0][1]["base_url"] == env["ANTHROPIC_BASE_URL"]
+    assert provider.endpoint == "gateway.example.invalid:8443/anthropic"
+    anthropic.calls.clear()
+    configured = ready_claude(anthropic, env, base_url="http://127.0.0.1:9000")
+    assert anthropic.calls[0][1]["base_url"] == "http://127.0.0.1:9000"
+    assert configured.endpoint == "127.0.0.1:9000"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://gateway.example.invalid",
+        "http://evil.localhost:8080",
+        "https://user:pw@gateway.example.invalid",
+        "ftp://gateway.example.invalid",
+        "https://gateway.example.invalid\n",
+    ],
+)
+def test_claude_rejects_unsafe_base_urls(anthropic: FakeAnthropic, url: str) -> None:
+    with pytest.raises(ProviderUnavailable, match="base URL"):
+        ready_claude(anthropic, {"ANTHROPIC_BASE_URL": url})
+    assert anthropic.calls == []
 
 
 # --- openai: requests and finish reasons ---------------------------------------------------
