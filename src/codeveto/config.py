@@ -160,6 +160,9 @@ PROTECTED_PROBES: tuple[str, ...] = tuple(
 """Paths no repository ignore of a non-waivable rule may match (SPEC 6.3)."""
 
 _PROTECTED_FILES = (".codeveto.toml", "CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS")
+#: Whole directories: ``.github/`` holds workflows, local actions, CODEOWNERS and
+#: agent instructions, so no fixture there may hide a non-waivable rule.
+_PROTECTED_DIRECTORIES = (".github/**",)
 _PROTECTED_CLASSES = ("workflow", "agent-config")
 
 
@@ -167,9 +170,10 @@ _PROTECTED_CLASSES = ("workflow", "agent-config")
 def _protected_globs() -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(root-anchored, any-depth) protected patterns for non-waivable ignores (SPEC 6.3).
 
-    Root-anchored: the protected files and every workflow and agent-config
-    class glob as it applies at the top level (``**/CLAUDE.md`` as
-    ``CLAUDE.md``). Any depth: the class globs that start with ``**/``.
+    Root-anchored: the protected files, everything under ``.github/`` and every
+    workflow and agent-config class glob as it applies at the top level
+    (``**/CLAUDE.md`` as ``CLAUDE.md``). Any depth: the class globs that start
+    with ``**/``.
     """
     classes = [
         glob.pattern
@@ -177,7 +181,11 @@ def _protected_globs() -> tuple[tuple[str, ...], tuple[str, ...]]:
         if name in _PROTECTED_CLASSES
         for glob in globs
     ]
-    root = (*_PROTECTED_FILES, *(pattern.removeprefix("**/") for pattern in classes))
+    root = (
+        *_PROTECTED_FILES,
+        *_PROTECTED_DIRECTORIES,
+        *(pattern.removeprefix("**/") for pattern in classes),
+    )
     return root, tuple(pattern for pattern in classes if pattern.startswith("**/"))
 
 

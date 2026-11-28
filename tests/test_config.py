@@ -1440,6 +1440,25 @@ def test_protected_paths_beyond_the_probes_are_refused(pattern: str, witness: st
 
 
 @pytest.mark.parametrize(
+    ("pattern", "witness"),
+    [
+        (".github/actions/**", ".github/actions/x"),
+        (".github/*", ".github/CODEOWNERS"),
+        (".github/workflows/", ".github/workflows/x.yml"),
+        (".github/ISSUE_TEMPLATE/bug.md", ".github/ISSUE_TEMPLATE/bug.md"),
+        (".github/actions/setup/", ".github/actions/setup"),
+    ],
+)
+def test_nothing_under_github_may_be_ignored_for_non_waivable_rules(
+    pattern: str, witness: str
+) -> None:
+    err = error_of(ignore_toml(pattern, rules=("agent/hidden-unicode",)))
+    assert (err.key, err.restriction) == ("ignore[0].paths[0]", "non-waivable-path")
+    assert f"it matches the protected path {witness!r}" in err.problem, err.problem
+    layer(ignore_toml(pattern, rules=("hygiene/*",)))  # waivable rules may
+
+
+@pytest.mark.parametrize(
     "pattern",
     [
         "tests/fixtures/**",
