@@ -12,7 +12,7 @@ from collections.abc import Iterator
 import pytest
 
 from codeveto.engine import DefaultPolicy, EngineResult, Verdict, review
-from codeveto.model import Changeset, FileChange, FileKind, FileStatus
+from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Side
 from codeveto.rules import load_rules
 from codeveto.rules.base import (
     LINE_WINDOW_OVERLAP,
@@ -289,3 +289,50 @@ def test_a_hit_with_one_bad_redact_span_still_hides_its_good_spans() -> None:
     assert result.verdict is Verdict.INCOMPLETE
     assert [f.rule for f in result.findings] == ["demo/echo"]
     assert secret not in _visible(result)
+
+
+def _removed_line_registry(*, fail_on_old_side: bool) -> Registry:
+    reg = Registry()
+
+    @reg.rule(id="secrets/demo", severity="error", **_TEXT)  # type: ignore[arg-type]
+    def secret(ctx: FileContext) -> Iterator[Hit]:
+        if fail_on_old_side and "key = " in (ctx.new_text or ""):
+            raise RuntimeError("detector failed")
+        for number, text in ctx.changed_lines():
+            if text.startswith("key = "):
+                yield Hit(number, redact=((number, 7, None),))
+
+    @reg.rule(id="demo/removed", severity="warning", **_TEXT)  # type: ignore[arg-type]
+    def removed(ctx: FileContext) -> Iterator[Hit]:
+        for number, _ in ctx.changed_lines(Side.OLD):
+            yield Hit(number, side=Side.OLD, message="line removed")
+
+    return reg
+
+
+def test_secrets_on_removed_lines_are_hidden_in_old_side_snippets() -> None:
+    # Secrets rules look at added lines; a removed line with a secret reached the
+    # old-side snippet of another rule's finding in clear text.
+    token = ex.GHP
+    old = (
+        f'def test_login(client):\n    client.auth("{token}")\n'
+        f'    assert client.get("/").status_code == 200\n    assert client.token == "{token}"\n'
+    )
+    new = old.rsplit("    assert client.token", 1)[0]
+    result = _review(FileChange.from_texts("tests/test_login.py", old, new))
+    [finding] = [f for f in result.findings if f.side is Side.OLD]
+    assert finding.snippet is not None and "[redacted]" in finding.snippet
+    assert token not in _visible(result)
+
+    secret = ex.material("removed", 24)
+    change = FileChange.from_texts("app.cfg", f"x = 1\nkey = {secret}\n", "x = 1\n")
+    changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+    scanned = review(
+        changeset, registry=_removed_line_registry(fail_on_old_side=False), policy=DefaultPolicy()
+    )
+    assert [(f.rule, f.snippet) for f in scanned.findings] == [("demo/removed", "key = [redacted]")]
+    unscanned = review(
+        changeset, registry=_removed_line_registry(fail_on_old_side=True), policy=DefaultPolicy()
+    )
+    assert [(f.rule, f.snippet) for f in unscanned.findings] == [("demo/removed", None)]
+    assert secret not in _visible(unscanned)

@@ -90,8 +90,10 @@ Order of work:
    the higher severity is kept, so the line is reported once.
 8. Redaction: every secret any hit marked (``Hit.redact``) is replaced by
    ``[redacted]`` in every snippet, message, evidence, proposed-ignore text
-   and coverage reason the result carries. Paths are not redacted: a secret
-   in a file name stays visible.
+   and coverage reason the result carries. Secrets rules see added lines
+   only, so for a file with old-side findings they also run on its removed
+   lines; when that run does not finish, those findings carry no snippet.
+   Paths are not redacted: a secret in a file name stays visible.
 """
 
 from __future__ import annotations
@@ -724,6 +726,7 @@ class _FileState:
         self._old_ctx: FileContext | None = None
         self._old_ctx_built = False
         self._ignores: dict[int, list[tuple[_Ignore, bool]]] | None = None
+        self.old_unscanned = False  # removed lines not fully scanned for secrets
 
     def mark(self, status: CoverageStatus, reason: str) -> None:
         if _STATUS_RANK[status] > _STATUS_RANK[self.status]:
@@ -1149,6 +1152,46 @@ class _Review:
             raws = self.introduced(rule, fs, raws)
         self.raws.extend(raws)
 
+    def scan_removed_secrets(self, rules: Sequence[Rule]) -> None:
+        """Collect secrets on the removed lines that old-side findings show.
+
+        Secrets rules report added lines only, so a removed line holding a
+        secret (it was in the anchor) would reach an old-side snippet as is.
+        They run once more on the old side of each file that has such a
+        finding; if a run does not finish, those snippets are left out.
+        """
+        detectors = [
+            r
+            for r in rules
+            if r.meta.scope is not Scope.CHANGE
+            and FileKind.TEXT in r.meta.kinds
+            and (r.meta.pack == "secrets" or "secrets" in r.meta.tags)
+        ]
+        files = {
+            raw.file.index: raw.file
+            for raw in self.raws
+            if raw.side is Side.OLD and raw.line is not None
+        }
+        for fs in files.values():
+            ctx = self.old_context(fs)
+            if ctx is None:
+                continue
+            for rule in detectors:
+                if not _applies(rule.meta, ctx.language, ctx.file_class):
+                    continue
+                if not self.schedulable(rule, None):
+                    fs.old_unscanned = True
+                    continue
+                result = self.call(rule, ctx)
+                for hit in result.hits:
+                    if isinstance(hit, Hit) and hit.side is Side.NEW:
+                        try:
+                            self.collect_secrets(hit, ctx.lines)
+                        except _InvalidHit:
+                            fs.old_unscanned = True
+                if result.error or result.gap or result.overflow or result.timed_out:
+                    fs.old_unscanned = True
+
     def run_change(self, rules: Sequence[Rule]) -> None:
         change_rules = [r for r in rules if r.meta.scope is Scope.CHANGE]
         if not change_rules:
@@ -1440,7 +1483,9 @@ class _Finisher:
         line_text = raw.text()
         snippet: str | None = None
         text = ""
-        if line_text is not None:
+        if line_text is not None and raw.side is Side.OLD and raw.file.old_unscanned:
+            text = normalize(redact.redact_line(line_text, raw.line or 0, raw.spans, secrets))
+        elif line_text is not None:
             redacted = redact.redact_line(line_text, raw.line or 0, raw.spans, secrets)
             text = normalize(redacted)
             snippet = redacted
@@ -1619,6 +1664,7 @@ def _run(
     run.build_files()
     run.run_files(rules)
     run.run_change(rules)
+    run.scan_removed_secrets(rules)
     secrets = sorted(run.secrets, key=lambda s: (-len(s), s))
     finisher = _Finisher(run, fail_on)
     findings, suppressed = finisher.finish(secrets)
