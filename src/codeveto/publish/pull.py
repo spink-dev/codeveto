@@ -1,0 +1,141 @@
+"""Pull-request steps both forges share: the report, the identity, the sticky comment, the re-check.
+
+- :func:`read_checked_report`: load the report and run every untrusted-report
+  check against the event, returning the report or a reason it is missing or
+  rejected (never raising for those).
+- :func:`identity`: the login of the token's user, so deduplication and the
+  sticky comment only ever consider comments this identity wrote.
+- :func:`upsert_sticky`: create or update the one summary comment marked
+  :data:`SUMMARY_MARKER` that this identity wrote.
+- :func:`moved`: re-read the pull request; true when it is closed or its head
+  or base is no longer the event's (a newer run will publish).
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from codeveto.publish.event import Event
+from codeveto.publish.http import Client, HttpError
+from codeveto.publish.untrusted import ReportRejected, check_report, load_report
+from codeveto.render import safe
+
+__all__ = [
+    "SUMMARY_MARKER",
+    "Checked",
+    "author",
+    "failure_body",
+    "identity",
+    "moved",
+    "read_checked_report",
+    "upsert_sticky",
+]
+
+SUMMARY_MARKER = "<!-- codeveto:summary -->"
+
+
+@dataclass(frozen=True, slots=True)
+class Checked:
+    """The outcome of reading the report: ``report`` set, or ``problem`` saying why not."""
+
+    report: dict[str, Any] | None
+    problem: str | None
+    missing: bool = False
+
+
+def read_checked_report(path: str, event: Event) -> Checked:
+    """The report at ``path`` if it passes every check (SPEC 10.4), else why not."""
+    if not os.path.isfile(path):
+        return Checked(None, "the review wrote no report", missing=True)
+    try:
+        report = load_report(path)
+        check_report(report, head=event.head, base=event.base)
+    except ReportRejected as exc:
+        return Checked(None, f"report rejected: {exc}")
+    return Checked(report, None)
+
+
+def failure_body(checked: Checked) -> str:
+    """The summary when there is no usable report (trusted text only)."""
+    title = "CodeVeto did not complete" if checked.missing else "CodeVeto: report rejected"
+    reason = checked.problem or "unknown reason"
+    return (
+        f"### {title}\n\n{safe.md_code(reason)}\n\n"
+        "The check fails as incomplete (exit 2). See the job log.\n"
+    )
+
+
+def author(item: object) -> str | None:
+    """The login that wrote a comment or review item."""
+    if not isinstance(item, Mapping):
+        return None
+    user = item.get("user")
+    login = user.get("login") if isinstance(user, Mapping) else None
+    return login if isinstance(login, str) and login else None
+
+
+def identity(client: Client, fallback: str) -> str:
+    """``GET /user``'s login; ``fallback`` when the token cannot read its own user.
+
+    An installation token (GitHub's ``GITHUB_TOKEN``) gets 403 here and acts as
+    ``github-actions[bot]``.
+    """
+    try:
+        data = client.json("GET", "/user")
+    except HttpError as exc:
+        if exc.status in (401, 403, 404):
+            return fallback
+        raise
+    login = data.get("login") if isinstance(data, Mapping) else None
+    return login if isinstance(login, str) and login else fallback
+
+
+def own_sticky(comments: Iterable[Any], login: str) -> Mapping[str, Any] | None:
+    """The first summary comment ``login`` wrote, if any."""
+    for comment in comments:
+        if not isinstance(comment, Mapping) or author(comment) != login:
+            continue
+        body = comment.get("body")
+        number = comment.get("id")
+        if (
+            isinstance(body, str)
+            and body.startswith(SUMMARY_MARKER)
+            and isinstance(number, int)
+            and not isinstance(number, bool)
+        ):
+            return comment
+    return None
+
+
+def upsert_sticky(
+    client: Client,
+    *,
+    repo: str,
+    number: int,
+    login: str,
+    comments: Iterable[Any],
+    body: str,
+) -> str:
+    """Update this identity's summary comment, or create one: ``"updated"`` or ``"created"``."""
+    existing = own_sticky(comments, login)
+    if existing is not None:
+        client.json("PATCH", f"/repos/{repo}/issues/comments/{existing['id']}", body={"body": body})
+        return "updated"
+    client.json("POST", f"/repos/{repo}/issues/{number}/comments", body={"body": body})
+    return "created"
+
+
+def moved(client: Client, event: Event) -> bool:
+    """Re-read the pull request: has its head or base moved since the event?"""
+    data = client.json("GET", f"/repos/{event.repo}/pulls/{event.number}")
+    if not isinstance(data, Mapping):
+        raise HttpError("the pull request could not be read")
+    head = data.get("head")
+    base = data.get("base")
+    head_sha = head.get("sha") if isinstance(head, Mapping) else None
+    base_sha = base.get("sha") if isinstance(base, Mapping) else None
+    state = data.get("state")
+    return state != "open" or head_sha != event.head or base_sha != event.base
