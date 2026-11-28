@@ -689,8 +689,16 @@ def _cfg_test(masked: str, pos: int) -> tuple[bool, int] | None:
     return None
 
 
+# What "go test" runs: a top-level TestX(t *testing.T), BenchmarkX(b *testing.B) or
+# FuzzX(f *testing.F), or a parameterless ExampleX(). A method or a function
+# with other parameters is ordinary code whatever its name.
 _GO_TEST_FUNC = re.compile(
-    r"^func[ \t]*(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)(?![a-z])", re.MULTILINE
+    r"^func[ \t]+(?:"
+    r"(?:Test|Benchmark|Fuzz)(?![a-z])[A-Za-z0-9_]*[ \t]*"
+    r"\([ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]+\*[ \t]*testing[ \t]*\.[ \t]*[TBF][ \t]*\)"
+    r"|Example(?![a-z])[A-Za-z0-9_]*[ \t]*\([ \t]*\)"
+    r")",
+    re.MULTILINE,
 )
 
 
@@ -732,9 +740,11 @@ def test_regions(
     Rust: each ``#[cfg(test)]`` attribute (also ``cfg(all(test, …))`` and
     ``cfg(any(test, …))``) through the end of the item after it; an inner
     ``#![cfg(test)]`` makes the whole file a test region. Go: each top-level
-    ``func Test…``/``Benchmark…``/``Fuzz…``/``Example…`` (methods included)
-    through its closing brace. Strings and comments are skipped via the
-    lexer; pass ``masked`` to reuse an existing masked text.
+    ``func TestX(t *testing.T)`` (``BenchmarkX(b *testing.B)``,
+    ``FuzzX(f *testing.F)``, parameterless ``ExampleX()``) through its closing
+    brace; methods and functions with other parameters are not tests.
+    Strings and comments are skipped via the lexer; pass ``masked`` to reuse
+    an existing masked text.
     """
     if not text or language not in ("rust", "go"):
         return ()

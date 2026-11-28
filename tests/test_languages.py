@@ -581,7 +581,23 @@ def test_go_test_function_regions() -> None:
         "// func TestComment() {}\n"  # 16
         "func helper() {}\n"  # 17
     )
-    assert find_test_regions("go", text) == ((2, 6), (8, 8), (9, 10), (11, 12), (13, 14), (15, 15))
+    assert find_test_regions("go", text) == ((2, 6), (8, 8), (9, 10), (11, 12), (15, 15))
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "func TestConnection(host string) {",  # not a test signature
+        "func (s *Server) TestConnection(t *testing.T) {",  # a method
+        "func ExampleRun(cmd string) {",  # an example takes no parameters
+        "func Testing(t *testing.T) {",  # "Testing" is not Test + upper case
+        "func TestX(t *testing.T, cmd string) {",
+    ],
+)
+def test_go_functions_named_like_tests_are_not_test_regions(header: str) -> None:
+    # go test never runs these, so findings inside them keep their severity.
+    text = f'package main\n{header}\n\texec.Command("sh", "-c", "ping "+host).Run()\n}}\n'
+    assert find_test_regions("go", text) == ()
 
 
 def test_test_regions_other_languages_and_empty() -> None:
