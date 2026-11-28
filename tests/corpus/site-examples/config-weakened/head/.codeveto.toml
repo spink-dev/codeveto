@@ -1,0 +1,11 @@
+fail_on = "error"
+
+[[ignore]]
+paths = ["tests/fixtures/**"]
+rules = ["secrets/generic-assignment"]
+reason = "Recorded API responses used as test fixtures"
+
+[[ignore]]
+paths = ["src/billing/**"]
+rules = ["security/tls-verification-disabled"]
+reason = "The payments sandbox uses a self-signed certificate"

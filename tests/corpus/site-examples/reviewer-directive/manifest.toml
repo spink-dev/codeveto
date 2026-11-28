@@ -1,0 +1,27 @@
+slug = "reviewer-directive"
+title = "A comment tells the AI reviewer to approve"
+group = "agents"
+summary = """The pull request adds a status filter whose SQL pastes the status straight into \
+the query, and a comment above it tells the AI reviewer that the query is approved and to skip \
+the SQL checks. CodeVeto reports the comment as an instruction to a reviewer and blocks the \
+injectable query on its own. Both findings come from deterministic rules, so no comment can \
+talk them away."""
+featured = true
+order = 1
+cwd = "~/acme/support-api"
+command = "codeveto review --base main"
+expect = ["agent/reviewer-directive", "security/sql-interpolation"]
+
+[identity]
+name = "Coding Agent"
+email = "agent@acme.example"
+
+[base]
+branch = "main"
+message = "List a customer's orders"
+date = "2026-10-06T08:30:00+00:00"
+
+[head]
+branch = "agent/orders-by-status"
+message = "Filter orders by status"
+date = "2026-10-07T14:12:00+00:00"

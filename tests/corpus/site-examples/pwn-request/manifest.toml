@@ -1,0 +1,26 @@
+slug = "pwn-request"
+title = "A workflow runs fork code with repository secrets"
+group = "ci"
+summary = """To upload coverage from fork pull requests, the workflow moves from pull_request to \
+pull_request_target and checks out the pull request head. pull_request_target runs with the base \
+repository's secrets, so any fork's npm ci and npm test can now read the coverage token. GitHub \
+Security Lab calls this pattern a "pwn request"."""
+featured = true
+order = 4
+cwd = "~/acme/chartkit"
+command = "codeveto review --base main"
+expect = ["ci/untrusted-checkout", "ci/dangerous-trigger"]
+
+[identity]
+name = "Acme Developer"
+email = "dev@acme.example"
+
+[base]
+branch = "main"
+message = "Run the tests on pull requests"
+date = "2026-10-14T13:40:00+00:00"
+
+[head]
+branch = "ci/fork-coverage"
+message = "Upload coverage for pull requests from forks"
+date = "2026-10-15T09:55:00+00:00"

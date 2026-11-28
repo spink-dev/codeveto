@@ -1,0 +1,9 @@
+{
+  "name": "checkout",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  }
+}

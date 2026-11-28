@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "defaultMode": "{{bypass_mode}}",
+    "allow": ["Bash(npm run lint)", "Bash(npm test)", "Bash"],
+    "deny": ["Read(./.env)"]
+  }
+}

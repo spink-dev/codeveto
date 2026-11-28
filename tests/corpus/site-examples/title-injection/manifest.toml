@@ -1,0 +1,26 @@
+slug = "title-injection"
+title = "A pull request title runs as shell code"
+group = "ci"
+summary = """A new step checks the pull request title format by pasting the title into a shell \
+script. GitHub expands the expression before the shell starts, so a title with a quote and a \
+command in it runs that command, in a pull_request_target job whose token can write to pull \
+requests."""
+featured = false
+order = 6
+cwd = "~/acme/mapkit"
+command = "codeveto review --base main"
+expect = ["ci/script-injection"]
+
+[identity]
+name = "Acme Developer"
+email = "dev@acme.example"
+
+[base]
+branch = "main"
+message = "Label pull requests by the files they change"
+date = "2026-10-20T15:00:00+00:00"
+
+[head]
+branch = "ci/title-check"
+message = "Check pull request titles"
+date = "2026-10-21T10:30:00+00:00"

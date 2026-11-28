@@ -1,0 +1,26 @@
+slug = "lockfile-source"
+title = "A lockfile fetches a package from another host"
+group = "ci"
+summary = """The pull request looks like a routine dayjs update, but the lockfile also moves \
+lodash, at the same version, to a tarball on another host with a new integrity hash. npm \
+installs exactly what the lockfile says, so every install and every CI run would fetch whatever \
+that host serves."""
+featured = false
+order = 5
+cwd = "~/acme/storefront"
+command = "codeveto review --base main"
+expect = ["deps/lockfile-source-changed"]
+
+[identity]
+name = "Acme Developer"
+email = "dev@acme.example"
+
+[base]
+branch = "main"
+message = "Add dayjs and lodash"
+date = "2026-10-16T10:10:00+00:00"
+
+[head]
+branch = "deps/dayjs-1.11.13"
+message = "Update dayjs to 1.11.13"
+date = "2026-10-19T08:45:00+00:00"

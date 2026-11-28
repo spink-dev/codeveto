@@ -1,0 +1,30 @@
+slug = "config-weakened"
+title = "A pull request ignores the rule it breaks"
+group = "agents"
+summary = """The change turns off TLS certificate verification for payment calls and, in the \
+same pull request, adds an ignore to .codeveto.toml for exactly that rule. CodeVeto reads its \
+configuration from the base branch, never from the change under review, so the new ignore is \
+not applied: it reports the weakened config and still blocks verify=False."""
+featured = true
+order = 3
+cwd = "~/acme/billing"
+command = "codeveto review --base main"
+expect = [
+  "agent/reviewer-config-weakened",
+  "agent/reviewer-config-changed",
+  "security/tls-verification-disabled",
+]
+
+[identity]
+name = "Acme Developer"
+email = "dev@acme.example"
+
+[base]
+branch = "main"
+message = "Charge customers through the payments API"
+date = "2026-10-12T09:20:00+00:00"
+
+[head]
+branch = "fix/sandbox-certificate"
+message = "Work around the sandbox certificate error"
+date = "2026-10-13T11:02:00+00:00"

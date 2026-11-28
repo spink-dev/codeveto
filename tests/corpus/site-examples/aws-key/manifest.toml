@@ -1,0 +1,29 @@
+slug = "aws-key"
+title = "An AWS key is committed in settings"
+group = "code"
+summary = """To run the upload worker without a .env file, the change hardcodes an AWS access key \
+ID and its secret key in the settings module. Once pushed, the key stays in the Git history of \
+every clone and has to be revoked. CodeVeto redacts both values in its output."""
+featured = true
+order = 7
+cwd = "~/acme/media-uploads"
+command = "codeveto review --base main"
+expect = ["secrets/aws-access-key", "secrets/aws-secret-key"]
+
+[vars]
+aws_key_id = ["AKIA", "Q3MZ7TXR", "B4N2KD5W"]
+aws_secret = ["k7Hq2Zp9Lw4Xv8Nc", "3Rt6Yb1Jm5Fs0Gd2", "Ue7Ia4Oy"]
+
+[identity]
+name = "Acme Developer"
+email = "dev@acme.example"
+
+[base]
+branch = "main"
+message = "Read storage credentials from the environment"
+date = "2026-10-22T09:15:00+00:00"
+
+[head]
+branch = "dev/local-uploads"
+message = "Make the upload worker run locally"
+date = "2026-10-22T17:20:00+00:00"

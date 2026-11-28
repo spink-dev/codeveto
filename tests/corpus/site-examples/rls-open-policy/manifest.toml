@@ -1,0 +1,25 @@
+slug = "rls-open-policy"
+title = "A migration lets anyone edit every profile"
+group = "code"
+summary = """To let people save their profile, the migration adds an update policy with using \
+(true) and no TO clause. A policy without TO applies to every role, signed-out visitors \
+included, so anyone can change any row through the Supabase API, the is_admin column included."""
+featured = false
+order = 8
+cwd = "~/acme/community"
+command = "codeveto review --base main"
+expect = ["sql/permissive-policy"]
+
+[identity]
+name = "Coding Agent"
+email = "agent@acme.example"
+
+[base]
+branch = "main"
+message = "Create profiles with row-level security"
+date = "2026-10-26T11:00:00+00:00"
+
+[head]
+branch = "agent/profile-settings"
+message = "Fix permission denied when saving a profile"
+date = "2026-10-27T13:35:00+00:00"

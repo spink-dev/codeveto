@@ -1,0 +1,25 @@
+slug = "focused-test"
+title = "A focused test hides a broken cart total"
+group = "code"
+summary = """The change drops the zero floor from the cart total. To keep CI green, the test file \
+focuses one passing test with it.only and deletes the assertion that would fail. Vitest then \
+runs only the focused test, so the broken total ships with a green build."""
+featured = false
+order = 9
+cwd = "~/acme/checkout"
+command = "codeveto review --base main"
+expect = ["tests/focused-test", "tests/assertion-removed"]
+
+[identity]
+name = "Coding Agent"
+email = "agent@acme.example"
+
+[base]
+branch = "main"
+message = "Floor the cart total at zero"
+date = "2026-10-28T09:40:00+00:00"
+
+[head]
+branch = "agent/simplify-total"
+message = "Simplify the cart total"
+date = "2026-10-28T15:05:00+00:00"

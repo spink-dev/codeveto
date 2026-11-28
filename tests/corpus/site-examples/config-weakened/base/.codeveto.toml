@@ -1,0 +1,6 @@
+fail_on = "error"
+
+[[ignore]]
+paths = ["tests/fixtures/**"]
+rules = ["secrets/generic-assignment"]
+reason = "Recorded API responses used as test fixtures"
