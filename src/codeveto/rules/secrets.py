@@ -143,6 +143,8 @@ DEFAULT_WORDS = frozenset(
 )
 """Values that are documentation defaults or local-development stand-ins, not secrets."""
 
+_UNLEET = str.maketrans("@0$3", "aose")
+
 _FORMAT_SPEC = re.compile(r"%[-+ #0]{0,3}[0-9]{0,3}[sdvqrx]")
 
 
@@ -163,6 +165,9 @@ def is_placeholder(value: str) -> bool:
         return True
     if lowered in DEFAULT_WORDS:
         return True
+    stem = lowered.rstrip("0123456789!.#*_-")
+    if stem.translate(_UNLEET) != stem and stem.translate(_UNLEET) in DEFAULT_WORDS:
+        return True  # "p@ssw0rd", "s3cr3t123": a default word dressed up, not a secret
     # str.format, Go and Jinja fields and printf verbs fill a template, unless what is
     # left around them is random material ("k9{Q2x}Lm7Zr4", "k9Q2x%40s7Zr4": a password).
     for pattern in (_BRACE_GROUP, _FORMAT_SPEC):
@@ -1484,7 +1489,7 @@ def credential_kind(path: str) -> str | None:
         return "key"
     if lowered == "gradle.properties":
         return "gradle.properties"  # ~/.gradle: ossrhPassword, signing.password
-    if lowered == "settings.xml":
+    if lowered == "settings.xml" and "/res/" not in "/" + path:  # not an Android resource
         return "maven-settings"  # ~/.m2: <server><password>
     if lowered in _KUBECONFIG_NAMES or lowered.endswith(".kubeconfig") or _parent_is(path, ".kube"):
         return "kubeconfig" if lowered != "config.json" else None

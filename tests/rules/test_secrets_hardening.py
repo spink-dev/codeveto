@@ -355,6 +355,10 @@ def test_unencoded_at_redacts_the_whole_password() -> None:
         ("user_%s_pass", True),
         ("<password>", True),
         ("xxxxxxxx", True),
+        ("p@ssword", True),
+        ("P@ssw0rd123", True),
+        ("s3cr3t", True),
+        ("Postgres2024!", False),
     ],
 )
 def test_is_placeholder(value: str, placeholder: bool) -> None:
@@ -402,6 +406,7 @@ def test_credential_kinds_for_new_files() -> None:
     assert pack.credential_kind("gradle.properties") == "gradle.properties"
     assert pack.credential_kind("android/gradle.properties") == "gradle.properties"
     assert pack.credential_kind(".m2/settings.xml") == "maven-settings"
+    assert pack.credential_kind("app/src/main/res/xml/settings.xml") is None
     assert pack.credential_kind("deploy/kubeconfig") == "kubeconfig"
     assert pack.credential_kind("ci/prod.kubeconfig") == "kubeconfig"
     assert pack.credential_kind("home/.kube/config") == "kubeconfig"
