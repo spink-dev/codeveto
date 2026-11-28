@@ -172,7 +172,7 @@ Output spans: `StringSpan(kind: plain|raw|template|fstring|tstring|heredoc, star
 | `vetoed` | 1 | At least one blocking finding (takes precedence over `incomplete`) |
 | `incomplete` | 2 | Coverage missing (limits, skipped/partial files, invalid config, required AI pass failed, usage error, internal error) and nothing blocked |
 
-`partial` or `skipped` coverage of any changed file forces `incomplete` unless the reason is listed as benign in the report schema (deleted file, pure rename, image binary: identified by magic bytes, never with an executable mode or a mode change). `fail_on`: `error` (default) | `warning` | `note` | `never`; `--strict` = `--fail-on warning`.
+`partial` or `skipped` coverage of any changed file forces `incomplete` unless the reason is listed as benign in the report schema (deleted file, pure rename, image binary: identified by magic bytes, never with an executable mode or a mode change; yaml template: SPEC 14.6). `fail_on`: `error` (default) | `warning` | `note` | `never`; `--strict` = `--fail-on warning`.
 
 ## 6. Rules
 
