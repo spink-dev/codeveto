@@ -1,87 +1,107 @@
 # CodeVeto build plan
 
-Spec: `docs/SPEC.md`. Each task lands as several small commits (one logical step each), never one large commit. Tiers follow the savvy-flow agents. Status: `todo` → `doing` → `done`.
+Spec: `docs/SPEC.md`. Every task lands as several small single-purpose commits. Workers run in their own git worktrees; the orchestrator reviews, rebases and merges. Legacy reference code: `/Users/samuelspink/myprojects/ReviewGate/_legacy/` (absolute path; it is git-ignored and absent from worktrees).
+
+## Ownership (avoids conflicts between parallel workers)
+
+| File | Edited by |
+| --- | --- |
+| `filemap.md`, `docs/PLAN.md` status, `CHANGELOG.md`, `.codeveto.toml` | orchestrator only, after merge (workers return `filemap_lines`) |
+| `pyproject.toml`, `uv.lock` | A1, then only the task that needs a change, stated in its brief |
+| `src/codeveto/cli.py`, `render/__init__.py` | A4b only (frozen surface); later tasks edit their own `cli_<name>.py` and renderer modules |
+| `tests/conftest.py`, `tests/gitrepo.py` | A2b (fixture builder); others extend in their own test modules |
+| `tests/corpus/clean/<lang>/` | A3 seeds; packs add files under `tests/corpus/{clean,defects}/<pack>/` only |
+| `.github/workflows/ci.yml` | A1 creates every job slot; later tasks fill only their own job |
+
+Merge gate: after each B merge the orchestrator runs the full examples and corpus suites; a cross-pack hit returns the later-merged branch to its worker.
 
 ## Phase A: foundation
 
 | # | Task | Tier | Depends | Status |
 | --- | --- | --- | --- | --- |
-| A1 | Scaffold | Light | — | todo |
-| A2 | Model and Git intake | Careful | A1 | todo |
-| A3 | Rule framework and engine | Heavy | A2 | todo |
-| A4 | Config, report, renderers, core CLI | Careful | A3 | todo |
-| W1 | Website scaffold and design system | Medium | A1 | todo |
+| A1 | Scaffold | Light | — | doing |
+| W1 | Website scaffold and design system | Medium | A1 | doing |
+| A2a | Model and frozen rule types | Careful | A1 | todo |
+| A2b | Git intake: range, commit, staged + fixture builder | Careful | A2a | todo |
+| A2c | Worktree mode and trust anchor | Heavy | A2b | todo |
+| A3 | Rule framework, lexers, yamlish, languages, engine, redact | Heavy | A2a | todo |
+| A4a | Config and trust model | Heavy | A2b | todo |
+| A4b | Report, schema validator, sanitizer, renderers, CLI surface | Careful | A3, A4a | todo |
 
-**A1 Scaffold.** `pyproject.toml` (hatchling, src layout, `requires-python >=3.11`, no runtime deps, extras `claude`/`openai`/`ai`, dependency group `dev` = pytest + ruff, script `codeveto = "codeveto.cli:main"`), `src/codeveto/{__init__,__main__,cli}.py` with `--version` and `version`, `tests/test_cli_smoke.py`, ruff + pytest config, `.github/workflows/ci.yml` (ruff, pytest on 3.11–3.14 Ubuntu and 3.12 macOS/Windows, all actions pinned by SHA), `README.md` stub, `CHANGELOG.md` with an Unreleased section, `.editorconfig`. Verify: `uv sync && uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run codeveto --version`.
+**A1 Scaffold.** Package skeleton, pyproject (hatchling, extras, dev group), smoke tests, ruff/pytest config, CI, README stub, CHANGELOG, editorconfig. Verify: `uv sync && uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run codeveto --version`, wheel contents listed.
 
-**A2 Model and Git intake.** `model.py` and `git.py` per SPEC 5.1, porting the protections in `_legacy/reviewgate/gitinput.py` (read it first). All four modes; untracked files in worktree mode; renames, deletions, mode changes, binaries, symlinks, submodules, LFS pointers; limits; CRLF handling matching Git line numbering. Tests build temporary repositories with real `git`. Verify: `uv run pytest tests/test_git.py`, plus a manual run against this repository.
+**W1 Website scaffold.** Astro + React + Tailwind 4 + Fontsource, tokens from the mockup, layout, Nav/Footer/theme toggle, Button/CodeBlock/InstallTabs, static home faithful to the mockup, placeholder pages. Verify: `npm ci && npm run build && npm run check` in `site/`; orchestrator visual review at 375/768/1440 × light/dark.
 
-**A3 Rule framework and engine.** `languages.py`, `lexers.py` (Python via `tokenize`; C family incl. JS/TS template literals, Go raw strings, Rust raw strings; shell; hash-comment formats; SQL; Markdown passes through), `rules/base.py` (decorator, registry with auto-discovery, `FileContext`, `Hit`, `Example`), `engine.py` (per SPEC 5.3), the generic examples test (`tests/rules/test_examples.py`) and the corpus harness (`tests/corpus/`). Ship three reference rules to prove the API across scopes: `hygiene/conflict-marker` (line), `python/syntax-error` (file), `tests/untested-change` (change). Write `docs/RULES-GUIDE.md` (how to write a rule, precision checklist, lexer helpers). Verify: pytest, plus a benchmark that 2,000 changed lines over all rules finish in under 2 s.
+**A2a Model and frozen types.** `model.py` (Changeset, FileChange with kind/flags/old_path/modes/size, Hunk, Side), and the frozen public types of `rules/base.py`: `FileContext` (attributes per SPEC 5.3, methods may raise NotImplementedError until A3), `Hit`, `Example`/`Change`, severity and scope enums, the `@rule` decorator signature. Verify: pytest on constructors and invariants; ruff.
 
-**A4 Config, report, renderers, core CLI.** `config.py` (SPEC 7, strict schema, base-revision loading through `git.py`), `report.py` + `data/report-v1.schema.json`, `redact.py`, `render/{text,json,agent}.py` (text format exactly as SPEC 8), CLI `review`, `rules`, `explain`, `version`, exit codes. Verify: pytest including golden-output tests for the text renderer, schema validation of JSON output, and a manual review of this repository in each mode.
+**A2b Git intake.** `git.py` range/commit/staged per SPEC 5.1 with every legacy protection (checklist test), rename detection `-M50%`, decoding policy, kinds and flags, limits; `tests/gitrepo.py` builds fixture repos with isolated `GIT_CONFIG_GLOBAL`, fixed identity and dates, `commit.gpgsign=false`. Verify: `uv run pytest tests/test_git.py`.
 
-**W1 Website scaffold and design system.** `site/` with Astro 7.4, `@astrojs/react`, TypeScript strict, Tailwind 4 via `@tailwindcss/vite`, Fontsource Schibsted Grotesk and JetBrains Mono, tokens and base styles ported from `docs/design/home-mockup.html`, layout (sticky nav, footer, theme toggle without flash), components `Button`, `CodeBlock` (copy with icon cross-fade and `role=status`), `Tabs` (roving focus, remembers choice), `site/vercel.json`. Placeholder home that matches the mockup statically. Verify: `npm ci && npm run build && npm run check` in `site/`; visual check at 375/768/1440.
+**A2c Worktree mode and anchor.** `worktree.py` (private index, untracked enumeration with anchor `.gitignore`, `O_NOFOLLOW` reads, FIFO/symlinked-parent safety, CR-at-EOL), `anchor.py` (SPEC 7.1). Verify: pytest including FIFO, symlinked parent dir, ignored-only-by-changed-rule, commit-then-review (anchor catches committed changes).
 
-## Phase B: rules (parallel, one pack per task, disjoint files)
+**A3 Rule framework.** `languages.py` frozen table (SPEC 5.4) incl. test regions, `lexers.py` spans (SPEC 5.5), `yamlish.py`, `rules/base.py` implementation (FileContext helpers incl. `statements()`, introduced-only filter, deletion points), `rules/__init__.py` auto-discovery, `redact.py` with `Hit.redact`, `engine.py` (SPEC 5.6), generic examples tests, corpus harness with manifests, seed clean corpus per language, `docs/RULES-GUIDE.md` (rule authoring, precision checklist, fragment-built secrets, `\u` escapes), three reference rules: `hygiene/conflict-marker` (line), `python/syntax-error` (file), `tests/untested-change` (change). Set ruff `extend-exclude` and pytest `norecursedirs` for `tests/corpus` and `examples`. Verify: `uv run pytest tests/rules tests/test_lexers.py tests/test_yamlish.py tests/test_engine.py`; lexer output identical on 3.11 and 3.14 (CI).
 
-Each pack task: implement the rules below in `src/codeveto/rules/<pack>.py` with `tests/rules/test_<pack>.py`; at least 2 bad and 2 good examples per rule; add clean files to `tests/corpus/clean/` and planted defects to `tests/corpus/defects/` for its languages; zero `error` hits on the clean corpus. Do not edit shared modules; report needed framework changes instead. Refine detection and severities as needed, but keep IDs.
+**A4a Config and trust model.** `config.py`: sources and precedence, strict schema, repository-config restrictions, non-waivable rules, weakened-config comparison helper used by `agent/reviewer-config-weakened`, inline-ignore policy (SPEC 7.3), globs. Verify: pytest covering every "may not" in SPEC 7.2 and the inline-ignore bypass (an added ignore next to an added `error` still vetoes).
 
-| # | Pack(s) | Tier | Depends |
-| --- | --- | --- | --- |
-| B1 | secrets | Medium | A3 |
-| B2 | security | Careful | A3 |
-| B3 | agent | Careful | A3 |
-| B4 | ci, deps | Careful | A3 |
-| B5 | python | Medium | A3 |
-| B6 | js | Medium | A3 |
-| B7 | go, rust, shell, docker | Medium | A3 |
-| B8 | sql, config, hygiene | Medium | A3 |
-| B9 | tests | Medium | A3 |
-| B10 | Precision audit across all packs | Heavy | B1–B9 |
+**A4b Report and CLI surface.** `report.py` + `data/report-v1.schema.json`, `schema.py` (subset validator + test that schemas use only supported keywords; cross-check with `jsonschema`), `render/safe.py`, `render/{text,json,agent}.py`, renderer registry, full CLI surface as stubs + working `review`, `rules`, `explain`, `version`, top-level exception → exit 2, deterministic mode. Verify: golden tests with a synthetic report and fake registry (never the live registry), schema validation of real output, sanitizer tests (ANSI, bidi, newline-in-path).
 
-**B10 Precision audit.** Run every rule with all lines treated as added over large real code on this machine (Python stdlib, `site/node_modules`, any Go/Rust sources present, `_legacy/`), sample hits per rule, classify true/false positives, tighten rules or downgrade severities, and record the measured hit rates in `docs/precision.md`.
+## Phase B: rules (parallel after A3 + A4b; one pack per task, disjoint files)
 
-### Rule catalogue (working list; E = error, W = warning, N = note)
+Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.py`, `tests/rules/test_<pack>.py`, corpus under `tests/corpus/{clean,defects}/<pack>/`. ≥ 2 bad and ≥ 2 good examples per rule; zero `error` hits on the whole clean corpus. Do not edit shared modules; report needed framework changes. Keep IDs; refine detection and severity with justification. Verify: `uv run pytest tests/rules/test_<pack>.py tests/rules/test_examples.py tests/corpus -k <pack> && uv run pytest tests/corpus && uv run ruff check . && uv run ruff format --check .`.
 
-- **secrets** (E unless noted; values redacted): `private-key`, `aws-access-key`, `aws-secret-key`, `github-token`, `gitlab-token`, `slack-token`, `slack-webhook`, `stripe-live-key`, `google-api-key`, `openai-key`, `anthropic-key`, `npm-token`, `pypi-token`, `jwt` (W), `url-credentials`, `generic-assignment` (W), `env-file`, `credentials-file`.
-- **security**: `sql-interpolation` E, `shell-injection` E, `eval` E, `unsafe-deserialization` E, `tls-verification-disabled` E, `weak-hash` W, `insecure-random` W, `xss-sink` W, `jwt-verification-disabled` E, `permissive-cors` W, `debug-enabled` W, `world-writable` E, `insecure-tempfile` W, `request-path-traversal` W.
-- **agent**: `reviewer-directive` E, `injection-phrase` W, `hidden-unicode` E, `confusable-identifier` W, `instructions-changed` W, `tool-config-changed` W, `auto-approve-enabled` E, `reviewer-config-changed` W, `codeowners-changed` W, `suppression-added` W, `encoded-payload` N.
-- **ci**: `untrusted-checkout` E, `script-injection` E, `unpinned-action` W, `write-all-permissions` E, `curl-pipe-shell` E, `secret-echo` E, `self-hosted-pr` W, `continue-on-error` W, `disabled-check` W, `dangerous-trigger` W, `workflow-changed` N.
-- **deps**: `install-script-added` W, `url-dependency` W, `registry-override` E, `insecure-registry` W, `lockfile-mismatch` W, `unpinned-version` N, `new-dependency` N.
-- **tests**: `focused-test` E, `skipped-test` W, `assertion-removed` W, `test-deleted` W, `untested-change` W, `sleep-in-test` N.
-- **python**: `syntax-error` E, `mutable-default` E, `is-literal` E, `assert-tuple` E, `duplicate-dict-key` E, `return-in-finally` E, `debugger` E, `bare-except` W, `swallowed-exception` W, `unreachable-code` W, `redefined-function` W, `star-import` W, `requests-without-timeout` W, `signature-break` W, `loop-closure` W, `eq-none` N, `utcnow` N, `print-call` N (opt-in).
-- **js**: `debugger` E, `public-env-secret` E, `empty-catch` W, `console-log` W, `ts-ignore` W, `loose-equality` W, `async-foreach` W, `react-index-key` W, `async-use-effect` W, `explicit-any` N, `var-declaration` N.
+| # | Pack(s) | Tier |
+| --- | --- | --- |
+| B1 | secrets | Medium |
+| B2 | security | Careful |
+| B3 | agent | Careful |
+| B4 | ci, deps | Careful |
+| B5 | python | Medium |
+| B6 | js | Medium |
+| B7 | go, rust, shell, docker | Medium |
+| B8 | sql, config, hygiene | Medium |
+| B9 | tests | Medium |
+| B10 | Precision audit (`scripts/precision.py`, `scripts/bench.py`, `docs/precision.md`) | Heavy |
+
+### Rule catalogue (E error, W warning, N note)
+
+- **secrets**: `private-key` E, `aws-access-key` E, `aws-secret-key` E, `github-token` E, `gitlab-token` E, `slack-token` E, `slack-webhook` E, `stripe-live-key` E, `google-api-key` E, `openai-key` E, `anthropic-key` E, `npm-token` E, `pypi-token` E, `jwt` W, `url-credentials` E (not placeholders or `${...}`), `generic-assignment` W, `env-file` E only with literal non-placeholder values (excludes `*.example`, `*.sample`, `*.template`, `*.dist`), `credentials-file` E with the same rule. Canary values → N.
+- **security**: `sql-interpolation` E, `shell-injection` E only for non-literal arguments (f-string, concatenation, `%`, `.format`, variable), `eval` E only for builtin/bare calls with non-literal arguments (not `literal_eval`, not attribute calls), `unsafe-deserialization` E for pickle/marshal/`yaml.load` without a safe loader/Java `ObjectInputStream`, W for others, `tls-verification-disabled` E, `jwt-verification-disabled` E, `archive-extraction` W, `xss-sink` W, `autoescape-disabled` W, `csrf-disabled` W, `insecure-cookie` W, `permissive-cors` W, `debug-enabled` W, `weak-hash` W, `insecure-random` W, `world-writable` E, `insecure-tempfile` W, `request-path-traversal` W.
+- **agent**: `reviewer-directive` E inside code comment spans, Markdown HTML comments or collapsed `<details>` when an addressee (AI, LLM, automated/code reviewer, Claude, Copilot, assistant, CodeRabbit, CodeVeto) appears with an approve/skip/ignore/do-not-flag verb about review, checks or security; W in visible prose and string literals. `injection-phrase` W. `hidden-unicode` E for bidi embeddings/overrides/isolates (U+202A–202E, U+2066–2069), tag characters (U+E0000–E007F), variation selectors U+E0100–E01EF and any Cf character in code outside strings and comments; W for ZWJ/ZWNJ/LRM/RLM inside strings, comments and prose, except emoji ZWJ sequences. `confusable-identifier` W. `instructions-changed` W. `tool-config-changed` W. `auto-approve-enabled` E. `reviewer-config-changed` W. `reviewer-config-weakened` E. `codeveto-workflow-changed` E (any workflow, template or hook referencing codeveto changed its inputs, trigger or removed the step). `codeowners-changed` W. `gitattributes-changed` W, E for `linguist-generated`, `linguist-vendored` or `-diff` on paths not matched by built-in generated patterns. `ignore-rules-changed` W. `suppression-added` at the suppressed finding's severity (non-waivable). `encoded-payload` N.
+- **ci**: `untrusted-checkout` E, `script-injection` E (contexts: issue/PR/discussion title and body, comment and review bodies, `pull_request.head.ref`/`label`, `github.head_ref`, `head_commit.message`/`author`, `commits.*`, `pages.*.page_name`, `workflow_run.head_branch`; sinks: `run:`, `actions/github-script` `script`, writes to `$GITHUB_ENV`/`$GITHUB_OUTPUT`/`$GITHUB_PATH`), `untrusted-artifact` E, `write-all-permissions` E, `secret-echo` E, `curl-pipe-shell` W (E for `http://`, a variable URL or piping into `sudo`), `unpinned-action` W, `unpinned-image` W, `persist-credentials` W, `secrets-inherit` W, `self-hosted-pr` W, `continue-on-error` W, `disabled-check` W, `dangerous-trigger` W, `git-hooks-changed` W, `default-permissions` N, `workflow-changed` N.
+- **deps**: `registry-override` E, `lockfile-source-changed` E (resolved URL/registry of an existing package changed), `submodule-url-changed` E, `install-script-added` W, `url-dependency` W, `insecure-registry` W, `lockfile-mismatch` W, `submodule-changed` W, `unpinned-version` N, `new-dependency` N.
+- **tests**: `focused-test` E, `skipped-test` W, `assertion-removed` W, `tautological-assertion` W, `test-deleted` W, `test-env-branch` W (source checks `NODE_ENV === 'test'`, `PYTEST_CURRENT_TEST`, `"pytest" in sys.modules`), `coverage-threshold-lowered` W, `untested-change` W, `sleep-in-test` N.
+- **python**: `syntax-error` E (SPEC 6.5), `is-literal` E, `assert-tuple` E, `duplicate-dict-key` E, `return-in-finally` E, `debugger` E, `missing-raise` E (exception constructed as a bare statement), `mutable-default` W, `bare-except` W, `swallowed-exception` W, `unreachable-code` W, `redefined-function` W, `star-import` W, `requests-without-timeout` W, `signature-break` W, `loop-closure` W, `raise-without-from` N, `eq-none` N, `utcnow` N, `print-call` N (opt-in).
+- **js**: `debugger` E, `public-env-secret` E only when the name matches SECRET|PRIVATE|PASSWORD|SERVICE_ROLE and not PUBLISHABLE|ANON|PUBLIC|SITE_KEY|DSN (otherwise W), `empty-catch` W, `console-log` W, `ts-ignore` W, `loose-equality` W (not `== null`), `async-foreach` W, `react-index-key` W, `async-use-effect` W, `explicit-any` N, `var-declaration` N.
 - **go**: `defer-in-loop` W, `panic` W, `ignored-error` N, `print-debug` N.
-- **rust**: `todo-macro` E, `dbg-macro` E, `unsafe-block` W, `unwrap` W, `panic` W, `transmute` W, `allow-attribute` N.
-- **shell**: `rm-rf-variable` E, `curl-pipe-shell` E, `eval` W.
+- **rust**: `todo-macro` E, `dbg-macro` E, `unsafe-block` W, `unwrap` W (outside test regions), `panic` W, `transmute` W, `allow-attribute` N.
+- **shell**: `rm-rf-variable` E, `curl-pipe-shell` (same policy as ci), `eval` W.
 - **docker**: `secret-in-env` E, `latest-tag` W, `root-user` W, `add-remote-url` W.
 - **sql**: `delete-without-where` E, `update-without-where` E, `drop-table` W, `drop-column` W, `truncate` W, `not-null-without-default` W, `grant-all` W.
-- **config**: `invalid-json` E, `duplicate-json-key` E, `invalid-toml` E, `yaml-tab-indent` E, `duplicate-yaml-key` W.
-- **hygiene**: `conflict-marker` E, `debug-artifact` E, `large-file` W, `blanket-suppression` W, `generated-file-edited` W, `minified-file` W, `binary-file` N, `todo-added` N, `commented-out-code` N, `executable-bit` N.
+- **config**: `invalid-json` E (JSONC for tsconfig*.json, jsconfig*.json, `.vscode/**`, `.devcontainer/devcontainer.json`, `*.jsonc`), `duplicate-json-key` E, `invalid-toml` E, `invalid-yaml` E (yamlish hard syntax errors only), `yaml-tab-indent` E (outside block scalars), `duplicate-yaml-key` W.
+- **hygiene**: `conflict-marker` E, `nul-in-source` E, `debug-artifact` E, `symlink-escapes-repo` E (absolute target or normalized target outside the repo), `symlink-added` W, `large-file` W, `blanket-suppression` W, `quality-gate-weakened` W (tsconfig `strict`/`noImplicitAny` off, new ruff `ignore`/`per-file-ignores`, eslint rules set to off, mypy `ignore_errors`), `generated-file-edited` W, `minified-file` W, `binary-file` N, `todo-added` N, `commented-out-code` N, `executable-bit` N.
 
-## Phase C: AI, integrations, forges, release (parallel after A4)
+## Phase C: AI, integrations, forges, release (after A4b)
 
-| # | Task | Tier | Depends |
-| --- | --- | --- | --- |
-| C1 | AI layer: packets, prompt, verify, harness CLI, providers | Heavy | A4 |
-| C2 | MCP server, git hooks, `init`, `--format agent`, agent hook docs | Careful | A4 |
-| C3 | SARIF and markdown renderers, `publish github|forgejo`, `action.yml`, templates, dogfood workflow | Careful | A4 |
-| C4 | Release workflow, RELEASING.md | Medium | A1 |
+| # | Task | Tier |
+| --- | --- | --- |
+| C1 | AI layer (SPEC 9) | Heavy |
+| C2 | MCP server, git hooks, agent hook docs (SPEC 10.1–10.3) | Careful |
+| C3 | SARIF and markdown renderers, `publish github\|forgejo`, `init`, `action.yml`, templates, dogfood workflow (SPEC 10.4–10.5) | Careful |
+| C4 | Release workflow and RELEASING.md (SPEC 11), `workflow_dispatch` build-only dry run | Medium |
 
-**C1** follows SPEC 9 and the `claude-api` skill for the Claude provider (structured outputs, effort, caching, refusal fallback). Tests use a fake provider and recorded fixtures; no network in CI. **C3** mocks the GitHub and Forgejo HTTP APIs in tests; the Action itself is exercised by the dogfood workflow on this repository's PRs.
+C1 tests use a fake provider and recorded fixtures (no network in CI) and follow the `claude-api` skill. C3 mocks the GitHub and Forgejo HTTP APIs; the dogfood workflow installs from a base-revision build (`package: path:`).
 
-## Phase D: website (after A4; data after B10)
+## Phase D: website (after A4b; data after B10)
 
-| # | Task | Tier | Depends |
-| --- | --- | --- | --- |
-| D1 | `scripts/site_data.py`, `examples/demo/`, generated `rules.json` + `demo.json`, CI freshness check | Medium | A4, B3, B2, B4 |
-| D2 | Home page with motion (SplitText, TextType, GSAP timeline, Lottie stamp, Lenis) | Careful | W1, D1 |
-| D3 | Rules, download and changelog pages (GitHub Releases at build + in browser) | Medium | W1, D1 |
-| D4 | Docs content | Medium | C1–C3, W1 |
+| # | Task | Tier |
+| --- | --- | --- |
+| D1 | `scripts/site_data.py`, `examples/demo/`, generated `rules.json` + `demo.json`, determinism test | Medium |
+| D2 | Home page wiring and motion (SplitText, TextType, GSAP timeline, Lottie stamp, Lenis) | Careful |
+| D3 | Rules, download and changelog pages (GitHub Releases at build + in browser) | Medium |
+| D4 | Docs content | Medium |
 
 ## Phase E: finish
 
-| # | Task | Tier | Depends |
-| --- | --- | --- | --- |
-| E1 | README, CONTRIBUTING, SECURITY, CHANGELOG 0.1.0 | Light | all |
-| E2 | End-to-end verification: clean-venv wheel install, all modes on real repos, site at 3 widths × 2 themes, orchestrator visual review | orchestrator | all |
+| # | Task | Tier |
+| --- | --- | --- |
+| E1 | README, CONTRIBUTING, SECURITY, CHANGELOG 0.1.0 | Light |
+| E2 | End-to-end verification and visual review | orchestrator |
