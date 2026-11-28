@@ -74,9 +74,12 @@ uv run pytest tests/rules/test_corpus.py
 
 The rules page and the home page terminal read `site/src/data/rules.json` (totals and
 packs), one `site/src/data/rules-<pack>.json` per pack (its rules and examples) and
-`site/src/data/demo.json`. All are generated from the real CLI and the demo repository in
-`examples/demo/`; never edit them by hand. After changing a rule's metadata or examples,
-or the text output, regenerate and commit them:
+`site/src/data/demo.json`; the examples page reads `site/src/data/examples.json`. All are
+generated from the real CLI, the demo repository in `examples/demo/` and the example pull
+requests in `tests/corpus/site-examples/` (see its README); never edit them by hand.
+Generation fails when an example is not vetoed or misses a rule its manifest expects.
+After changing a rule's metadata or examples, an example case, or the text output,
+regenerate and commit them:
 
 ```sh
 uv run python scripts/site_data.py
