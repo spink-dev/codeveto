@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a GitHub or Forgejo job log, text, agent and Markdown output is wrapped in `stop-commands` and JSON/SARIF never contain `##[`, so repository text cannot issue workflow commands; SARIF messages cannot form links.
 - The release workflow anchors the published artifacts and release notes to digests from the build job; the site's Markdown allows only http(s), mailto and relative links.
 - Commit parents are read as Git reads them, so a crafted `parent` header after the committer cannot change what a root commit is compared with.
-- A YAML document of a workflow or config file that the reader drops makes the file `partial` (templated config such as Helm charts excepted).
+- A YAML document of a workflow or config file that the reader drops makes the file `partial`. Config files with Jinja or Ansible template markup are exempt, since they are rendered before they are read; Helm chart templates keep their benign `yaml template` reason.
 
 ## [0.2.0] - 2026-11-28
 

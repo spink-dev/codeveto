@@ -516,4 +516,4 @@ A Helm chart's `templates/` files are Go templates that render to YAML; they are
 - every rule that reads text (secrets, security, agent, hygiene, and the rest) still runs on it;
 - its coverage entry is `partial` with the reason `yaml template` (a Go template is not read as YAML), and `yaml template` joins the benign reasons, so the file alone does not make the review `incomplete`.
 
-A file that does not meet every condition is read as YAML as before; in particular, template actions in a workflow or agent-config file never make it a template, so they cannot be used to skip the `ci` and `agent` rules.
+A file that does not meet every condition is read as YAML as before; in particular, template actions in a workflow or agent-config file never make it a template, so they cannot be used to skip the `ci` and `agent` rules. Outside YAML templates, a document the reader drops for a syntax error makes a workflow or config file `partial`, since no rule read it; a config file with other template markup (`{{` or `{%`: Jinja, Ansible) is exempt, as it is rendered before it is read.
