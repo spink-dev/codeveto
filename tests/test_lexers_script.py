@@ -1024,7 +1024,9 @@ def test_one_mib_of_adversarial_input_is_linear(language: str) -> None:
         text = (piece * (_MIB // len(piece) + 1))[:_MIB]
         started = time.perf_counter()
         result = lex(text, language)
-        assert time.perf_counter() - started < 2.0, (language, piece)
+        # Linear lexers take about 0.8 s here and up to 3x that on CI runners; a quadratic
+        # path takes minutes. Same bound as tests/test_lexers.py.
+        assert time.perf_counter() - started < 5.0, (language, piece)
         assert not any("internal" in issue for issue in result.issues)
         assert len(result.issues) <= 21
 

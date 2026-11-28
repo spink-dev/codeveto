@@ -955,7 +955,9 @@ def test_adversarial_mebibyte_is_linear(language: str) -> None:
         started = time.perf_counter()
         result = lex(text, language)
         elapsed = time.perf_counter() - started
-        assert elapsed < 2.0, (language, unit, elapsed)
+        # Linear lexers take about 0.8 s here and up to 3x that on CI runners; a quadratic
+        # path takes minutes. Same bound as tests/test_lexers.py.
+        assert elapsed < 5.0, (language, unit, elapsed)
         assert not any("internal" in issue for issue in result.issues)
         assert len(result.issues) <= 21
 
