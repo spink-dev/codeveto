@@ -383,6 +383,13 @@ EXAMPLES = {
             "        zf.extractall(dest)\n",
             note="zipfile strips .. and absolute names itself.",
         ),
+        bad(
+            "app/unpack.py",
+            "import tarfile\n\n\ndef unpack(path, dest):\n"
+            "    with tarfile.open(path) as tar:\n"
+            '        tar.extractall(dest, filter="fully_trusted")  # expect\n',
+            note="fully_trusted does not filter anything.",
+        ),
     ],
     "security/xss-sink": [
         bad(

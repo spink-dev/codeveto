@@ -3500,13 +3500,96 @@ def archive_extraction(ctx: FileContext) -> Iterator[Hit]:
     archive header's ``Name``. Java/Kotlin: ``new File``/``Paths.get``/
     ``resolve`` with an entry's ``getName()``.
 
-    Ignores: ``zipfile`` (it strips ``..`` and absolute paths), receivers
-    named like zip files in tar-using modules, and files that check the
-    result (``HasPrefix``/``IsLocal``/``filepath.Rel`` in Go, ``normalize``
-    or ``getCanonicalPath`` plus ``startsWith`` in Java, ``resolve`` plus
-    ``startsWith`` in JS).
+    Python reads the receiver's origin (``tarfile.open``, ``TarFile`` or a
+    ``zipfile`` object, assigned or bound by ``with``) and counts only the
+    ``data`` and ``tar`` filters (and custom callables) as filters;
+    ``filter=None`` and ``fully_trusted`` do not filter.
+
+    Ignores: ``zipfile`` (it strips ``..`` and absolute paths), receivers of
+    unknown origin named like zip files in modules that import ``zipfile``,
+    and files that check the result (``HasPrefix``/``IsLocal``/
+    ``filepath.Rel`` in Go, ``normalize`` or ``getCanonicalPath`` plus
+    ``startsWith`` in Java, ``resolve`` plus ``startsWith`` in JS).
     """
-    yield from _scan(_File(ctx), _ARCHIVE_PATS)
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _archive_python(f, tree)
+            return
+    yield from _scan(f, _ARCHIVE_PATS)
+
+
+def _tar_filter_safe(node: ast.AST) -> bool:
+    text = _py_str(node)
+    if text is not None:
+        return text in ("data", "tar")
+    if isinstance(node, ast.Constant):
+        return False
+    name = (_py_dotted(node) or "").rsplit(".", 1)[-1]
+    return name != "fully_trusted_filter"
+
+
+def _archive_kind(qual: str) -> str | None:
+    if qual.startswith("tarfile.") or qual.endswith(("TarFile", "TarFile.open")):
+        return "tar"
+    if "zipfile" in qual or qual.endswith("ZipFile"):
+        return "zip"
+    return None
+
+
+def _archive_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    quals = set(imports.values())
+    has_tar = any(q.split(".", 1)[0] == "tarfile" for q in quals)
+    has_zip = any(q.split(".", 1)[0] == "zipfile" for q in quals)
+    origins: dict[str, set[str | None]] = {}
+    for node in ast.walk(tree):
+        pairs: list[tuple[ast.AST, ast.AST]] = []
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            pairs.append((node.targets[0], node.value))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            pairs.extend((i.optional_vars, i.context_expr) for i in node.items if i.optional_vars)
+        for target, value in pairs:
+            if isinstance(target, ast.Name):
+                kind = None
+                if isinstance(value, ast.Call):
+                    kind = _archive_kind(_py_qual(value.func, imports) or "")
+                origins.setdefault(target.id, set()).add(kind)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+            continue
+        qual = _py_qual(node.func, imports) or ""
+        if qual == "shutil.unpack_archive":
+            flt = _py_kw(node, "filter")
+            if flt is not None and _tar_filter_safe(flt):
+                continue
+            message = "unpack_archive without a filter can write outside the target directory"
+            hit = _py_hit(f, node, message, "shutil.unpack_archive")
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in ("extract", "extractall"):
+            flt = _py_kw(node, "filter")
+            if flt is not None and _tar_filter_safe(flt):
+                continue
+            receiver = node.func.value
+            kinds: set[str | None]
+            if isinstance(receiver, ast.Call):
+                kinds = {_archive_kind(_py_qual(receiver.func, imports) or "")}
+            elif isinstance(receiver, ast.Name):
+                kinds = origins.get(receiver.id, {None})
+            else:
+                kinds = {None}
+            if "tar" not in kinds:
+                if not has_tar or kinds == {"zip"}:
+                    continue
+                name = (_py_dotted(receiver) or "").lower()
+                if has_zip and "zip" in name.rsplit(".", 1)[-1]:
+                    continue
+            message = "tar extraction without a filter can write outside the target directory"
+            hit = _py_hit(f, node, message, f".{node.func.attr}(")
+        else:
+            continue
+        if hit is not None:
+            yield hit
 
 
 # --- security/xss-sink ---------------------------------------------------------------------------
