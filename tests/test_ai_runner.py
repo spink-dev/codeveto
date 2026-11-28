@@ -6,11 +6,12 @@ import json
 import threading
 import time
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from aidata import FakeProvider, answer, changeset, echo_empty, finding, registry
 
-from codeveto.ai import runner
+from codeveto.ai import prompt, runner
 from codeveto.ai.packets import PacketSet, build
 from codeveto.ai.providers import Outcome, Request, Usage
 from codeveto.config import AISettings
@@ -143,16 +144,34 @@ def test_requests_in_flight_at_the_deadline_are_abandoned(release: threading.Eve
     assert result.status == "partial"
 
 
-def test_input_token_budget() -> None:
-    provider = FakeProvider(echo_empty(Usage(100, 10, 0, 0)))
+def bound(packet: Any) -> int:
+    system = prompt.system_prompt(embed_schema=True).encode("utf-8")
+    return len(system) + len(packet.message.encode("utf-8")) + runner.FRAMING_TOKENS
+
+
+def test_input_token_budget_reserves_an_upper_bound() -> None:
+    packets = packet_set(3)
+    by_id = {p.packet_id: p for p in packets.packets}
+
+    def respond(request: Request) -> Outcome:  # input usage at its upper bound
+        return echo_empty(Usage(bound(by_id[request.packet_id]), 10, 0, 0))(request)
+
+    budget = bound(packets.packets[0]) + bound(packets.packets[1]) + 10
     result = runner.run(
-        provider, packet_set(3), settings(concurrency=1, max_total_input_tokens=150)
+        FakeProvider(respond), packets, settings(concurrency=1, max_total_input_tokens=budget)
     )
     assert [(p.status, p.reason) for p in result.packets] == [
         ("verified", None),
         ("verified", None),
         ("skipped", "input token budget"),
     ]
+    assert result.usage.total_input <= budget
+    tight = runner.run(
+        FakeProvider(respond),
+        packets,
+        settings(concurrency=1, max_total_input_tokens=bound(packets.packets[0]) - 1),
+    )
+    assert [p.reason for p in tight.packets] == ["input token budget"] * 3
 
 
 def test_output_token_budget_lowers_max_tokens_then_stops() -> None:
@@ -294,3 +313,36 @@ def test_every_answer_is_verified_against_its_own_packet() -> None:
     result = runner.run(FakeProvider(respond), packets, settings(concurrency=1))
     assert [p.status for p in result.packets] == ["error", "verified"]
     assert result.rejections[0].reason == "unknown_packet"
+
+
+def test_budgets_hold_even_when_every_request_uses_its_whole_allowance() -> None:
+    """Review reproduction prov.py: concurrent requests that each spend all they may."""
+    packets = packet_set(10)
+    total_in = sum(bound(p) for p in packets.packets[:5])
+
+    def respond(request: Request) -> Outcome:
+        time.sleep(0.02)
+        packet = next(p for p in packets.packets if p.packet_id == request.packet_id)
+        used = Usage(bound(packet), request.max_tokens, 0, 0)  # the worst case
+        return Outcome(
+            "ok", json.dumps({"packet_id": request.packet_id, "findings": []}), "m", used
+        )
+
+    provider = FakeProvider(respond)
+    result = runner.run(
+        provider,
+        packets,
+        settings(
+            concurrency=4,
+            max_output_tokens=32000,
+            max_total_output_tokens=40000,
+            max_total_input_tokens=total_in,
+        ),
+    )
+    assert result.usage.output_tokens <= 40000
+    assert result.usage.total_input <= total_in
+    assert [r.max_tokens for r in provider.requests][:2] == [32000, 8000]
+    assert {p.reason for p in result.packets if p.status == "skipped"} <= {
+        "output token budget",
+        "input token budget",
+    }

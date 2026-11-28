@@ -9,14 +9,21 @@ order and verifies every answer as it arrives:
   capability step) succeeds; otherwise it is ``failed`` and not ``started``.
 - Packet 1 is sent alone, so the cacheable system prompt is written once
   before the rest go out, at most ``concurrency`` at a time.
-- Before each packet is sent: once the deadline has passed, an input or
-  output token budget is used up (by the answers received so far), or the
-  pass was aborted, the packet is ``skipped`` with that reason. A packet's
-  ``max_tokens`` is ``max_output_tokens``, lowered to what is left of
-  ``max_total_output_tokens``; a request's timeout is 180 s or the time left
-  before the deadline. Requests already in flight when the deadline passes
-  are abandoned (``error``, ``deadline``): worker threads are daemons, so a
-  hung request never keeps the process alive.
+- Budgets are reserved before a packet is sent, so the totals never exceed
+  them: every request in flight holds its ``max_tokens`` against
+  ``max_total_output_tokens`` and an upper bound of its input (the UTF-8
+  bytes of the system prompt with the wire schema, of the packet, and a
+  fixed allowance for message framing; a token is never shorter than a
+  byte) against ``max_total_input_tokens``, until its usage replaces the
+  reservation. A packet's ``max_tokens`` is ``max_output_tokens``, lowered to
+  the output budget left after usage and reservations; a packet is
+  ``skipped`` (``input token budget``, ``output token budget``) when its
+  reservation does not fit, when less than :data:`MIN_OUTPUT_TOKENS` of
+  output would be left, once the deadline has passed, or after an abort. A
+  request's timeout is 180 s or the time left before the deadline. Requests
+  still in flight at the deadline are abandoned (``error``, ``deadline``) and
+  keep their reservations: worker threads are daemons, so a hung request
+  never keeps the process alive.
 - Outcomes map to packet statuses: an answer that verifies (even with every
   finding rejected) is ``verified``; an unusable answer, an error, an
   unexpected stop or an abort is ``error``; ``truncated`` and ``refused`` keep
@@ -37,11 +44,13 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from codeveto.ai import prompt
 from codeveto.ai.packets import Packet, PacketSet
 from codeveto.ai.providers import Outcome, Provider, ProviderUnavailable, Request, Usage
 from codeveto.ai.verify import Rejection, Verified, Verifier
 
 __all__ = [
+    "FRAMING_TOKENS",
     "MIN_OUTPUT_TOKENS",
     "NO_REDACTION",
     "REQUEST_TIMEOUT_S",
@@ -53,6 +62,8 @@ __all__ = [
 ]
 
 REQUEST_TIMEOUT_S = 180.0
+FRAMING_TOKENS = 512
+"""Input allowance per request for roles, message framing and structured-output setup."""
 MIN_OUTPUT_TOKENS = 1024
 """A packet is not sent with less output room than this (``output token budget``)."""
 NO_REDACTION = (
@@ -174,7 +185,7 @@ def run(
     deadline = clock() + budget.deadline_s
     done: dict[int, PacketResult] = {}
     pending: deque[tuple[int, Packet]] = deque(enumerate(packets.packets))
-    inflight: dict[int, Packet] = {}
+    inflight: dict[int, tuple[Packet, tuple[int, int]]] = {}
     answers: queue.Queue[tuple[int, Outcome]] = queue.Queue()
     aborted: list[str] = []
     first = True
@@ -186,33 +197,44 @@ def run(
             outcome = Outcome("error", reason=f"the provider failed ({type(exc).__name__})")
         answers.put((index, outcome))
 
-    def skip_reason() -> str | None:
+    reserved = {"input": 0, "output": 0}
+    prompt_bytes = len(prompt.system_prompt(embed_schema=True).encode("utf-8"))
+
+    def input_bound(packet: Packet) -> int:
+        return prompt_bytes + len(packet.message.encode("utf-8")) + FRAMING_TOKENS
+
+    def skip_reason(packet: Packet) -> str | None:
         if aborted:
             return "the AI pass was aborted"
         if clock() >= deadline:
             return "deadline"
-        if (
-            budget.max_total_input is not None
-            and result.usage.total_input >= budget.max_total_input
+        if budget.max_total_input is not None and (
+            result.usage.total_input + reserved["input"] + input_bound(packet)
+            > budget.max_total_input
         ):
             return "input token budget"
         if budget.max_total_output is not None and (
-            budget.max_total_output - result.usage.output_tokens < MIN_OUTPUT_TOKENS
+            budget.max_total_output - result.usage.output_tokens - reserved["output"]
+            < MIN_OUTPUT_TOKENS
         ):
             return "output token budget"
         return None
 
     def send(index: int, packet: Packet) -> None:
-        reason = skip_reason()
+        reason = skip_reason(packet)
         if reason is not None:
             done[index] = PacketResult(packet.packet_id, packet.path, "skipped", reason)
             return
         max_tokens = budget.max_output_tokens
         if budget.max_total_output is not None:
-            max_tokens = min(max_tokens, budget.max_total_output - result.usage.output_tokens)
+            room = budget.max_total_output - result.usage.output_tokens - reserved["output"]
+            max_tokens = min(max_tokens, room)
         timeout = max(1.0, min(REQUEST_TIMEOUT_S, deadline - clock()))
         request = Request(packet.packet_id, packet.message, max_tokens, timeout)
-        inflight[index] = packet
+        holds = (input_bound(packet), max_tokens)
+        reserved["input"] += holds[0]
+        reserved["output"] += holds[1]
+        inflight[index] = (packet, holds)
         threading.Thread(target=worker, args=(index, request), daemon=True).start()
 
     while pending or inflight:
@@ -226,12 +248,14 @@ def run(
         except queue.Empty:
             if clock() < deadline:
                 continue
-            for index, packet in sorted(inflight.items()):
+            for index, (packet, _) in sorted(inflight.items()):
                 done[index] = PacketResult(packet.packet_id, packet.path, "error", "deadline")
             inflight.clear()
             continue
         first = False
-        packet = inflight.pop(index)
+        packet, (held_input, held_output) = inflight.pop(index)
+        reserved["input"] -= held_input
+        reserved["output"] -= held_output
         result.usage = result.usage + outcome.usage
         done[index] = _handle(packet, outcome, verifier, result, aborted)
     result.packets = [done[i] for i in sorted(done)]
