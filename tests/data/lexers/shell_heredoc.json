@@ -1,0 +1,105 @@
+{
+ "input": "echo \"a $(b 'c') $d\" # e\ncat <<EOF <<'Q'\n$x\nEOF\n$y\nQ\n",
+ "issues": [],
+ "language": "shell",
+ "masked": "echo \"    b ' '   d\" #  \ncat <<EOF <<'Q'\n x\nEOF\n  \nQ\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    5,
+    20
+   ],
+   "content": [
+    6,
+    19
+   ],
+   "interpolations": [
+    {
+     "at": [
+      10,
+      15
+     ],
+     "spans": [
+      {
+       "at": [
+        12,
+        15
+       ],
+       "content": [
+        13,
+        14
+       ],
+       "kind": "raw",
+       "text": "'c'",
+       "type": "string"
+      }
+     ],
+     "text": "b 'c'"
+    },
+    {
+     "at": [
+      18,
+      19
+     ],
+     "spans": [],
+     "text": "d"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"a $(b 'c') $d\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    21,
+    24
+   ],
+   "content": [
+    22,
+    24
+   ],
+   "kind": "line",
+   "text": "# e",
+   "type": "comment"
+  },
+  {
+   "at": [
+    41,
+    47
+   ],
+   "content": [
+    41,
+    44
+   ],
+   "interpolations": [
+    {
+     "at": [
+      42,
+      43
+     ],
+     "spans": [],
+     "text": "x"
+    }
+   ],
+   "kind": "heredoc",
+   "text": "$x\nEOF",
+   "type": "string"
+  },
+  {
+   "at": [
+    48,
+    52
+   ],
+   "content": [
+    48,
+    51
+   ],
+   "kind": "heredoc",
+   "text": "$y\nQ",
+   "type": "string"
+  }
+ ]
+}

@@ -1,0 +1,76 @@
+{
+ "input": "s := `a\nb` + \"c\" + string('d') /* e */ // f\n",
+ "issues": [],
+ "language": "go",
+ "masked": "s := ` \n ` + \" \" + string(' ') /*   */ //  \n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    5,
+    10
+   ],
+   "content": [
+    6,
+    9
+   ],
+   "kind": "raw",
+   "text": "`a\nb`",
+   "type": "string"
+  },
+  {
+   "at": [
+    13,
+    16
+   ],
+   "content": [
+    14,
+    15
+   ],
+   "kind": "plain",
+   "text": "\"c\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    26,
+    29
+   ],
+   "content": [
+    27,
+    28
+   ],
+   "kind": "char",
+   "text": "'d'",
+   "type": "string"
+  },
+  {
+   "at": [
+    31,
+    38
+   ],
+   "content": [
+    33,
+    36
+   ],
+   "kind": "block",
+   "text": "/* e */",
+   "type": "comment"
+  },
+  {
+   "at": [
+    39,
+    43
+   ],
+   "content": [
+    41,
+    43
+   ],
+   "kind": "line",
+   "text": "// f",
+   "type": "comment"
+  }
+ ]
+}

@@ -1,0 +1,63 @@
+{
+ "input": "{\"a\": 1, // b\n \"c\": \"/* d */\"}\n",
+ "issues": [],
+ "language": "jsonc",
+ "masked": "{\" \": 1, //  \n \" \": \"       \"}\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    1,
+    4
+   ],
+   "content": [
+    2,
+    3
+   ],
+   "kind": "plain",
+   "text": "\"a\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    9,
+    13
+   ],
+   "content": [
+    11,
+    13
+   ],
+   "kind": "line",
+   "text": "// b",
+   "type": "comment"
+  },
+  {
+   "at": [
+    15,
+    18
+   ],
+   "content": [
+    16,
+    17
+   ],
+   "kind": "plain",
+   "text": "\"c\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    20,
+    29
+   ],
+   "content": [
+    21,
+    28
+   ],
+   "kind": "plain",
+   "text": "\"/* d */\"",
+   "type": "string"
+  }
+ ]
+}

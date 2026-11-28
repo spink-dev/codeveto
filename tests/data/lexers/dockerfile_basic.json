@@ -1,0 +1,73 @@
+{
+ "input": "# syntax=docker/dockerfile:1\nFROM x\nRUN a \\\n# c\n  b \"$C\"\nRUN <<EOF\necho\nEOF\n",
+ "issues": [],
+ "language": "dockerfile",
+ "masked": "#                           \nFROM x\nRUN a \\\n#  \n  b \" C\"\nRUN <<EOF\n    \nEOF\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    0,
+    28
+   ],
+   "content": [
+    1,
+    28
+   ],
+   "kind": "line",
+   "text": "# syntax=docker/dockerfile:1",
+   "type": "comment"
+  },
+  {
+   "at": [
+    44,
+    47
+   ],
+   "content": [
+    45,
+    47
+   ],
+   "kind": "line",
+   "text": "# c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    52,
+    56
+   ],
+   "content": [
+    53,
+    55
+   ],
+   "interpolations": [
+    {
+     "at": [
+      54,
+      55
+     ],
+     "spans": [],
+     "text": "C"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"$C\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    67,
+    75
+   ],
+   "content": [
+    67,
+    72
+   ],
+   "kind": "heredoc",
+   "text": "echo\nEOF",
+   "type": "string"
+  }
+ ]
+}

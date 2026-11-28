@@ -1,0 +1,76 @@
+{
+ "input": "fn f<'a>(s: &'a str) -> char { let r = r##\"x\"#y\"##; let b = b'q'; 'c' }\n/* a /* b */ c */ /// doc\n",
+ "issues": [],
+ "language": "rust",
+ "masked": "fn f<'a>(s: &'a str) -> char { let r = r##\"    \"##; let b = b' '; ' ' }\n/*             */ ///    \n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    39,
+    50
+   ],
+   "content": [
+    43,
+    47
+   ],
+   "kind": "raw",
+   "text": "r##\"x\"#y\"##",
+   "type": "string"
+  },
+  {
+   "at": [
+    60,
+    64
+   ],
+   "content": [
+    62,
+    63
+   ],
+   "kind": "char",
+   "text": "b'q'",
+   "type": "string"
+  },
+  {
+   "at": [
+    66,
+    69
+   ],
+   "content": [
+    67,
+    68
+   ],
+   "kind": "char",
+   "text": "'c'",
+   "type": "string"
+  },
+  {
+   "at": [
+    72,
+    89
+   ],
+   "content": [
+    74,
+    87
+   ],
+   "kind": "block",
+   "text": "/* a /* b */ c */",
+   "type": "comment"
+  },
+  {
+   "at": [
+    90,
+    97
+   ],
+   "content": [
+    93,
+    97
+   ],
+   "kind": "doc",
+   "text": "/// doc",
+   "type": "comment"
+  }
+ ]
+}

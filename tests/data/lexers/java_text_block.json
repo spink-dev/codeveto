@@ -1,0 +1,37 @@
+{
+ "input": "String s = \"\"\"\n  \"q\"\n  \"\"\"; char c = 'x';\n",
+ "issues": [],
+ "language": "java",
+ "masked": "String s = \"\"\"\n     \n  \"\"\"; char c = ' ';\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    11,
+    26
+   ],
+   "content": [
+    14,
+    23
+   ],
+   "kind": "plain",
+   "text": "\"\"\"\n  \"q\"\n  \"\"\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    37,
+    40
+   ],
+   "content": [
+    38,
+    39
+   ],
+   "kind": "char",
+   "text": "'x'",
+   "type": "string"
+  }
+ ]
+}

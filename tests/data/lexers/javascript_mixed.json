@@ -1,0 +1,97 @@
+{
+ "input": "const re = /[/'\"]+/g, half = n / 2; // it's\nconst t = `a${`b${c}`}d`;\nexport const C = () => <p title='t'>Don't {/* c */ x}</p>;\n",
+ "issues": [],
+ "language": "javascript",
+ "masked": "const re = /[/'\"]+/g, half = n / 2; //     \nconst t = `   `   c `  `;\nexport const C = () => <p title=' '>Don't {/*   */ x}</p>;\n",
+ "partial": false,
+ "path": "app.jsx",
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    36,
+    43
+   ],
+   "content": [
+    38,
+    43
+   ],
+   "kind": "line",
+   "text": "// it's",
+   "type": "comment"
+  },
+  {
+   "at": [
+    54,
+    68
+   ],
+   "content": [
+    55,
+    67
+   ],
+   "interpolations": [
+    {
+     "at": [
+      58,
+      65
+     ],
+     "spans": [
+      {
+       "at": [
+        58,
+        65
+       ],
+       "content": [
+        59,
+        64
+       ],
+       "interpolations": [
+        {
+         "at": [
+          62,
+          63
+         ],
+         "spans": [],
+         "text": "c"
+        }
+       ],
+       "kind": "template",
+       "text": "`b${c}`",
+       "type": "string"
+      }
+     ],
+     "text": "`b${c}`"
+    }
+   ],
+   "kind": "template",
+   "text": "`a${`b${c}`}d`",
+   "type": "string"
+  },
+  {
+   "at": [
+    102,
+    105
+   ],
+   "content": [
+    103,
+    104
+   ],
+   "kind": "plain",
+   "text": "'t'",
+   "type": "string"
+  },
+  {
+   "at": [
+    113,
+    120
+   ],
+   "content": [
+    115,
+    118
+   ],
+   "kind": "block",
+   "text": "/* c */",
+   "type": "comment"
+  }
+ ]
+}

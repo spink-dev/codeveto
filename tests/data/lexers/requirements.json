@@ -1,0 +1,24 @@
+{
+ "input": "a==1 # pin\nb @ https://x#egg=b\n",
+ "issues": [],
+ "language": "text",
+ "masked": "a==1 #    \nb @ https://x#egg=b\n",
+ "partial": false,
+ "path": "requirements.txt",
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    5,
+    10
+   ],
+   "content": [
+    6,
+    10
+   ],
+   "kind": "line",
+   "text": "# pin",
+   "type": "comment"
+  }
+ ]
+}

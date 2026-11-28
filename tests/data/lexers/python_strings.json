@@ -1,0 +1,199 @@
+{
+ "input": "a = rb'\\'' + Br\"x\" + u'y' # it's\nb = f\"{x!r:>{w}} {d['k']} {f'{y}'}\" + t'{z=}'\nc = '''multi\n# line'''\nd = 'open\n",
+ "issues": [
+  "line 5: unterminated string"
+ ],
+ "language": "python",
+ "masked": "a = rb'  ' + Br\" \" + u' ' #     \nb = f\" x     w    d[' ']   f' y ' \" + t' z= '\nc = '''     \n      '''\nd = '    \n",
+ "partial": true,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    4,
+    10
+   ],
+   "content": [
+    7,
+    9
+   ],
+   "kind": "raw",
+   "text": "rb'\\''",
+   "type": "string"
+  },
+  {
+   "at": [
+    13,
+    18
+   ],
+   "content": [
+    16,
+    17
+   ],
+   "kind": "raw",
+   "text": "Br\"x\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    21,
+    25
+   ],
+   "content": [
+    23,
+    24
+   ],
+   "kind": "plain",
+   "text": "u'y'",
+   "type": "string"
+  },
+  {
+   "at": [
+    26,
+    32
+   ],
+   "content": [
+    27,
+    32
+   ],
+   "kind": "line",
+   "text": "# it's",
+   "type": "comment"
+  },
+  {
+   "at": [
+    37,
+    68
+   ],
+   "content": [
+    39,
+    67
+   ],
+   "interpolations": [
+    {
+     "at": [
+      40,
+      41
+     ],
+     "spans": [],
+     "text": "x"
+    },
+    {
+     "at": [
+      46,
+      47
+     ],
+     "spans": [],
+     "text": "w"
+    },
+    {
+     "at": [
+      51,
+      57
+     ],
+     "spans": [
+      {
+       "at": [
+        53,
+        56
+       ],
+       "content": [
+        54,
+        55
+       ],
+       "kind": "plain",
+       "text": "'k'",
+       "type": "string"
+      }
+     ],
+     "text": "d['k']"
+    },
+    {
+     "at": [
+      60,
+      66
+     ],
+     "spans": [
+      {
+       "at": [
+        60,
+        66
+       ],
+       "content": [
+        62,
+        65
+       ],
+       "interpolations": [
+        {
+         "at": [
+          63,
+          64
+         ],
+         "spans": [],
+         "text": "y"
+        }
+       ],
+       "kind": "fstring",
+       "text": "f'{y}'",
+       "type": "string"
+      }
+     ],
+     "text": "f'{y}'"
+    }
+   ],
+   "kind": "fstring",
+   "text": "f\"{x!r:>{w}} {d['k']} {f'{y}'}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    71,
+    78
+   ],
+   "content": [
+    73,
+    77
+   ],
+   "interpolations": [
+    {
+     "at": [
+      74,
+      76
+     ],
+     "spans": [],
+     "text": "z="
+    }
+   ],
+   "kind": "tstring",
+   "text": "t'{z=}'",
+   "type": "string"
+  },
+  {
+   "at": [
+    83,
+    101
+   ],
+   "content": [
+    86,
+    98
+   ],
+   "kind": "plain",
+   "text": "'''multi\n# line'''",
+   "type": "string"
+  },
+  {
+   "at": [
+    106,
+    111
+   ],
+   "content": [
+    107,
+    111
+   ],
+   "kind": "plain",
+   "text": "'open",
+   "type": "string"
+  }
+ ]
+}

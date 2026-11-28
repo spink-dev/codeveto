@@ -1,0 +1,50 @@
+{
+ "input": "on: [push] # c\njobs:\n  a:\n    steps:\n      - run: |\n          echo 'x' # no\n      - name: \"q\"\n",
+ "issues": [],
+ "language": "yaml",
+ "masked": "on: [push] #  \njobs:\n  a:\n    steps:\n      - run: |\n                       \n      - name: \" \"\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    11,
+    14
+   ],
+   "content": [
+    12,
+    14
+   ],
+   "kind": "line",
+   "text": "# c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    52,
+    75
+   ],
+   "content": [
+    52,
+    75
+   ],
+   "kind": "raw",
+   "text": "          echo 'x' # no",
+   "type": "string"
+  },
+  {
+   "at": [
+    90,
+    93
+   ],
+   "content": [
+    91,
+    92
+   ],
+   "kind": "plain",
+   "text": "\"q\"",
+   "type": "string"
+  }
+ ]
+}

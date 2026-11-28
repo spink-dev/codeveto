@@ -1,0 +1,2234 @@
+"""String and comment span lexers per language family (SPEC 5.5).
+
+:func:`lex` returns a :class:`LexResult`: the top-level :class:`StringSpan` and
+:class:`CommentSpan` values of a text in source order. Offsets are absolute
+``str`` indices into the text (``end`` exclusive); :class:`LineIndex` maps them
+to 1-based ``(line, column)`` in Git line numbering. A string's
+``interpolations`` are code ranges (f-string fields, template ``${}``, shell
+``$(...)``) that may hold nested spans of their own.
+
+Every lexer is a hand-written, single-pass scanner with an explicit frame
+stack: it never recurses on input nesting, never raises, and runs in time
+linear in the input. Nesting deeper than :data:`MAX_DEPTH` stops the lexer.
+Any unterminated construct or desync sets ``partial`` with an issue naming the
+line, so a caller never masks text silently. Output depends only on the input
+text (identifier characters are ASCII word characters plus every non-ASCII
+code point, never the interpreter's Unicode tables), so it is identical on
+every supported Python version.
+
+Families: Python; C-family (JavaScript/TypeScript with regex literals and JSX,
+Go, Rust, Java, Kotlin); shell and Dockerfile; YAML, TOML and
+requirements-style hash comments; SQL; JSON and JSONC; Vue/Svelte ``<script>``
+blocks. Markdown and plain text have no spans.
+"""
+
+from __future__ import annotations
+
+import bisect
+import re
+from collections import deque
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Literal, cast
+
+__all__ = [
+    "MAX_DEPTH",
+    "CommentKind",
+    "CommentSpan",
+    "Interp",
+    "LexResult",
+    "LineIndex",
+    "Span",
+    "StringKind",
+    "StringSpan",
+    "code_only",
+    "docker_escape",
+    "family",
+    "flatten",
+    "lex",
+    "mask",
+    "position",
+    "script_blocks",
+]
+
+MAX_DEPTH = 64
+"""Deepest nesting of strings inside interpolations (and of JSX elements)."""
+
+_MAX_ISSUES = 20
+
+StringKind = Literal["plain", "raw", "template", "fstring", "tstring", "heredoc", "char"]
+CommentKind = Literal["line", "block", "doc"]
+
+
+# --- Span types ----------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Interp:
+    """A code range inside a string (``start``/``end`` exclude the delimiters)."""
+
+    start: int
+    end: int
+    spans: tuple[StringSpan | CommentSpan, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StringSpan:
+    """A string literal: ``start..end`` with prefix and delimiters, content inside."""
+
+    kind: StringKind
+    start: int
+    end: int
+    content_start: int
+    content_end: int
+    interpolations: tuple[Interp, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CommentSpan:
+    """A comment: ``start..end`` with its markers (never the line break)."""
+
+    kind: CommentKind
+    start: int
+    end: int
+    content_start: int
+    content_end: int
+
+
+Span = StringSpan | CommentSpan
+
+
+@dataclass(frozen=True, slots=True)
+class LexResult:
+    """Top-level spans in source order.
+
+    ``regions`` lists the code ranges of a file that is mostly markup (Vue and
+    Svelte ``<script>`` contents); ``None`` means the whole text is code.
+    """
+
+    spans: tuple[Span, ...] = ()
+    partial: bool = False
+    issues: tuple[str, ...] = ()
+    regions: tuple[tuple[int, int], ...] | None = None
+
+
+_EMPTY = LexResult()
+
+
+class LineIndex:
+    """Maps ``str`` offsets to 1-based ``(line, column)`` in Git line numbering.
+
+    Lines split on LF; a CR before LF belongs to its line, and a final LF does
+    not start a new line. Offsets past the end map to the last line.
+    """
+
+    __slots__ = ("_length", "_starts")
+
+    def __init__(self, text: str) -> None:
+        starts = [0]
+        find = text.find
+        i = find("\n")
+        while i >= 0:
+            starts.append(i + 1)
+            i = find("\n", i + 1)
+        if len(starts) > 1 and starts[-1] == len(text):
+            starts.pop()
+        self._starts = starts
+        self._length = len(text)
+
+    @property
+    def line_count(self) -> int:
+        return len(self._starts) if self._length else 0
+
+    def line_of(self, offset: int) -> int:
+        """1-based line holding ``offset``."""
+        return bisect.bisect_right(self._starts, offset)
+
+    def position(self, offset: int) -> tuple[int, int]:
+        """1-based ``(line, column)`` of ``offset``."""
+        line = bisect.bisect_right(self._starts, offset)
+        return line, offset - self._starts[line - 1] + 1
+
+    def line_start(self, line: int) -> int:
+        """Offset of the first character of 1-based ``line``."""
+        return self._starts[line - 1]
+
+    def offset(self, line: int, column: int) -> int:
+        """Offset of 1-based ``(line, column)``."""
+        return self._starts[line - 1] + column - 1
+
+
+def position(text: str, offset: int) -> tuple[int, int]:
+    """1-based ``(line, column)`` of ``offset`` in ``text`` (Git numbering)."""
+    return LineIndex(text).position(offset)
+
+
+# --- Shared scanning helpers -------------------------------------------------------
+
+
+def _is_word(c: str) -> bool:
+    # Deliberately independent of the Unicode database (stable across Pythons).
+    return ("a" <= c <= "z") or ("A" <= c <= "Z") or ("0" <= c <= "9") or c == "_" or c >= "\x80"
+
+
+_WORD_RUN = re.compile(r"[A-Za-z0-9_\x80-\U0010ffff]+")
+_JS_WORD_RUN = re.compile(r"[A-Za-z0-9_$\x80-\U0010ffff]+")
+_HSPACE = re.compile(r"[ \t]*")
+_SPACE = re.compile(r"[ \t\r\n\f\v]*")
+_NON_BREAK = re.compile(r"[^\r\n]")
+
+
+class _Abort(Exception):
+    """Nesting limit reached; the lexer stops at ``pos``."""
+
+    def __init__(self, pos: int) -> None:
+        super().__init__(pos)
+        self.pos = pos
+
+
+class _Base:
+    def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
+        self.text = text
+        self.start = start
+        self.end = end
+        self.out: list[Span] = []
+        self.issues: list[str] = []
+        self.partial = False
+        self._index = index
+
+    @property
+    def index(self) -> LineIndex:
+        if self._index is None:
+            self._index = LineIndex(self.text)
+        return self._index
+
+    def issue(self, offset: int, message: str) -> None:
+        self.partial = True
+        if len(self.issues) < _MAX_ISSUES:
+            self.issues.append(f"line {self.index.line_of(offset)}: {message}")
+        elif len(self.issues) == _MAX_ISSUES:
+            self.issues.append("further lexer issues omitted")
+
+    def eol(self, pos: int) -> int:
+        e = self.text.find("\n", pos, self.end)
+        return self.end if e < 0 else e
+
+    def trim_cr(self, lo: int, e: int) -> int:
+        return e - 1 if e > lo and self.text[e - 1] == "\r" else e
+
+    def esc_skip(self, j: int) -> int:
+        # A backslash escapes one character; before CRLF it escapes both.
+        return j + 3 if self.text.startswith("\r\n", j + 1) else j + 2
+
+    def line_comment(self, pos: int, marker: int, kind: CommentKind = "line") -> CommentSpan:
+        e = self.trim_cr(pos, self.eol(pos))
+        return CommentSpan(kind, pos, e, min(pos + marker, e), e)
+
+    def result(self) -> LexResult:
+        return LexResult(tuple(self.out), self.partial, tuple(self.issues))
+
+
+_RX_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _rx(chars: str) -> re.Pattern[str]:
+    pattern = _RX_CACHE.get(chars)
+    if pattern is None:
+        pattern = re.compile("[" + "".join(re.escape(c) for c in chars) + "]")
+        _RX_CACHE[chars] = pattern
+    return pattern
+
+
+def _scan_quoted(
+    lx: _Base,
+    pos: int,
+    quote: str,
+    *,
+    escapes: bool,
+    multiline: bool,
+    limit: int | None = None,
+) -> tuple[int, int, bool]:
+    """Scan a simple quoted body starting after the opening quote.
+
+    Returns ``(content_end, end, terminated)``; nothing past ``limit``.
+    """
+    text = lx.text
+    end = lx.end if limit is None else limit
+    rx = _rx(quote + ("\\" if escapes else "") + ("" if multiline else "\n"))
+    i = pos
+    while True:
+        m = rx.search(text, i, end)
+        if m is None:
+            return end, end, False
+        j = m.start()
+        c = text[j]
+        if c == "\\":
+            i = lx.esc_skip(j)
+            continue
+        if c == "\n":
+            e = lx.trim_cr(pos, j)
+            return e, e, False
+        return j, j + len(quote), True
+
+
+# --- Python ----------------------------------------------------------------------
+
+_PY_PREFIX_KIND: dict[str, StringKind] = {
+    "r": "raw",
+    "u": "plain",
+    "b": "plain",
+    "br": "raw",
+    "rb": "raw",
+    "f": "fstring",
+    "fr": "fstring",
+    "rf": "fstring",
+    "t": "tstring",
+    "tr": "tstring",
+    "rt": "tstring",
+}
+_PY_TOP = _rx("#'\"\\")
+_PY_INTERP = _rx("#'\"\\(){}[]!:")
+
+
+class _PyCode:
+    __slots__ = ("depth", "interp_start", "spans")
+
+    def __init__(self, interp_start: int | None, spans: list[Span]) -> None:
+        self.interp_start = interp_start
+        self.spans = spans
+        self.depth = 0
+
+
+class _PyStr:
+    __slots__ = ("cstart", "fields", "fmt", "interps", "kind", "quote", "raw", "start", "triple")
+
+    def __init__(
+        self, kind: StringKind, start: int, cstart: int, quote: str, triple: bool, raw: bool
+    ) -> None:
+        self.kind = kind
+        self.start = start
+        self.cstart = cstart
+        self.quote = quote
+        self.triple = triple
+        self.raw = raw
+        self.fmt = kind in ("fstring", "tstring")
+        self.interps: list[Interp] = []
+        # Open replacement fields, innermost last: "expr" (code frame above),
+        # "tail" (after a !conversion) or "spec" (in the format spec).
+        self.fields: list[str] = []
+
+
+class _PythonLexer(_Base):
+    def run(self) -> LexResult:
+        stack: list[_PyCode | _PyStr] = [_PyCode(None, self.out)]
+        pos = self.start
+        try:
+            pos = self._loop(stack, pos)
+            self._finish(stack, self.end, report=True)
+        except _Abort as stop:
+            self.issue(stop.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
+            self._finish(stack, stop.pos, report=False)
+        return self.result()
+
+    def _prefix(self, pos: int, floor: int) -> tuple[int, StringKind, bool]:
+        text = self.text
+        for size in (2, 1):
+            s = pos - size
+            if s < floor:
+                continue
+            word = text[s:pos]
+            if not word.isascii():
+                continue
+            kind = _PY_PREFIX_KIND.get(word.lower())
+            if kind is not None and (s == floor or not _is_word(text[s - 1])):
+                return s, kind, "r" in word.lower()
+        return pos, "plain", False
+
+    def _loop(self, stack: list[_PyCode | _PyStr], pos: int) -> int:
+        text, end = self.text, self.end
+        while pos < end:
+            fr = stack[-1]
+            if isinstance(fr, _PyCode):
+                interp = fr.interp_start is not None
+                m = (_PY_INTERP if interp else _PY_TOP).search(text, pos, end)
+                if m is None:
+                    return end
+                pos = m.start()
+                c = text[pos]
+                if c == "#":
+                    span = self.line_comment(pos, 1)
+                    fr.spans.append(span)
+                    pos = span.end
+                elif c == "\\":
+                    pos = self.esc_skip(pos)
+                elif c in "'\"":
+                    start, kind, raw = self._prefix(pos, self.start)
+                    triple = text.startswith(c * 3, pos)
+                    width = 3 if triple else 1
+                    stack.append(_PyStr(kind, start, pos + width, c, triple, raw))
+                    if len(stack) > 2 * MAX_DEPTH + 1:
+                        raise _Abort(pos)
+                    pos += width
+                elif c in "([{":
+                    fr.depth += 1
+                    pos += 1
+                elif c in ")]":
+                    fr.depth = max(fr.depth - 1, 0)
+                    pos += 1
+                elif c == "}":
+                    if fr.depth:
+                        fr.depth -= 1
+                    else:
+                        owner = self._close_interp(stack, pos)
+                        owner.fields.pop()
+                    pos += 1
+                elif c == "!":
+                    if fr.depth == 0 and not text.startswith("=", pos + 1):
+                        self._close_interp(stack, pos).fields[-1] = "tail"
+                        pos += 1
+                    else:
+                        pos += 2 if text.startswith("=", pos + 1) else 1
+                else:  # ":"
+                    if fr.depth == 0:
+                        self._close_interp(stack, pos).fields[-1] = "spec"
+                    pos += 1
+                continue
+            pos = self._string(stack, fr, pos)
+        return pos
+
+    def _string(self, stack: list[_PyCode | _PyStr], s: _PyStr, pos: int) -> int:
+        text, end = self.text, self.end
+        mode = s.fields[-1] if s.fields else "content"
+        chars = s.quote + "\\\n"
+        if s.fmt:
+            chars += "{}"
+            if mode == "tail":
+                chars += ":"
+        m = _rx(chars).search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "\\":
+            if not s.raw and text.startswith("N{", pos + 1):
+                close = text.find("}", pos + 3, min(end, pos + 200))
+                if close >= 0 and "\n" not in text[pos:close]:
+                    return close + 1
+            return self.esc_skip(pos)
+        if c == "\n":
+            if s.triple:
+                return pos + 1
+            self.issue(s.start, "unterminated string")
+            e = self.trim_cr(s.cstart, pos)
+            self._close_string(stack, e, e)
+            return pos
+        if c == s.quote:
+            if not s.triple:
+                self._close_string(stack, pos, pos + 1)
+                return pos + 1
+            if text.startswith(c * 3, pos):
+                if s.fields:
+                    self.issue(s.start, "unterminated replacement field")
+                self._close_string(stack, pos, pos + 3)
+                return pos + 3
+            return pos + 1
+        if c == "{":
+            if mode == "content" and text.startswith("{{", pos):
+                return pos + 2
+            s.fields.append("expr")
+            stack.append(_PyCode(pos + 1, []))
+            if len(stack) > 2 * MAX_DEPTH + 1:
+                raise _Abort(pos)
+            return pos + 1
+        if c == "}":
+            if mode == "content":
+                return pos + 2 if text.startswith("}}", pos) else pos + 1
+            s.fields.pop()
+            return pos + 1
+        # ":" after a conversion starts the format spec.
+        s.fields[-1] = "spec"
+        return pos + 1
+
+    def _close_interp(self, stack: list[_PyCode | _PyStr], pos: int) -> _PyStr:
+        fr = cast("_PyCode", stack.pop())
+        owner = cast("_PyStr", stack[-1])
+        owner.interps.append(Interp(fr.interp_start or 0, pos, tuple(fr.spans)))
+        return owner
+
+    def _close_string(self, stack: list[_PyCode | _PyStr], cend: int, end: int) -> None:
+        s = cast("_PyStr", stack.pop())
+        parent = cast("_PyCode", stack[-1])
+        parent.spans.append(StringSpan(s.kind, s.start, end, s.cstart, cend, tuple(s.interps)))
+
+    def _finish(self, stack: list[_PyCode | _PyStr], at: int, *, report: bool) -> None:
+        while len(stack) > 1:
+            fr = stack[-1]
+            if isinstance(fr, _PyStr):
+                if report:
+                    self.issue(fr.start, "unterminated string")
+                self._close_string(stack, max(at, fr.cstart), max(at, fr.cstart))
+            else:
+                if report:
+                    self.issue(fr.interp_start or at, "unterminated replacement field")
+                self._close_interp(stack, at)
+
+
+# --- C family: JavaScript/TypeScript, Go, Rust, Java, Kotlin -------------------------
+
+_REGEX_KEYWORDS = frozenset(
+    {
+        "return",
+        "typeof",
+        "instanceof",
+        "in",
+        "of",
+        "new",
+        "delete",
+        "void",
+        "throw",
+        "case",
+        "do",
+        "else",
+        "yield",
+        "await",
+    }
+)
+_JSX_NAME = re.compile(r"[A-Za-z0-9_$.:\-\x80-\U0010ffff]+")
+_NESTED_COMMENT = re.compile(r"/\*|\*/")
+_REGEX_BODY = re.compile(r"[\\/\[\]\n]")
+_KOTLIN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class _CCode:
+    __slots__ = ("depth", "fence", "fence_prev", "interp_start", "kind", "spans")
+
+    def __init__(self, kind: str, spans: list[Span], start: int) -> None:
+        self.kind = kind  # "top" | "interp" | "jsx"
+        self.spans = spans
+        self.depth = 0
+        self.fence = start
+        self.fence_prev = "start"
+        self.interp_start = start if kind == "interp" else None
+
+
+class _CStr:
+    __slots__ = ("cstart", "interps", "kind", "start", "style")
+
+    def __init__(self, kind: StringKind, start: int, cstart: int, style: str) -> None:
+        self.kind = kind
+        self.start = start
+        self.cstart = cstart
+        self.style = style  # "js" | "kt" | "kt-raw"
+        self.interps: list[Interp] = []
+
+
+class _JsxTag:
+    __slots__ = ("spans", "start")
+
+    def __init__(self, start: int, spans: list[Span]) -> None:
+        self.start = start
+        self.spans = spans
+
+
+class _JsxKids(_JsxTag):
+    __slots__ = ()
+
+
+_CFrame = _CCode | _CStr | _JsxTag
+
+
+class _CLexer(_Base):
+    def __init__(
+        self,
+        text: str,
+        start: int,
+        end: int,
+        index: LineIndex | None,
+        lang: str,
+        *,
+        jsx: bool = False,
+    ) -> None:
+        super().__init__(text, start, end, index)
+        self.lang = lang
+        self.js = lang in ("javascript", "typescript")
+        self.ts = lang == "typescript"
+        self.jsx = jsx and self.js
+        self.nested = lang in ("rust", "kotlin")
+        self.no_regex_before = 0
+        code = "/'\"{}"
+        if lang in ("javascript", "typescript", "go"):
+            code += "`"
+        if self.jsx:
+            code += "<"
+        self.code_rx = _rx(code)
+
+    def run(self) -> LexResult:
+        stack: list[_CFrame] = [_CCode("top", self.out, self.start)]
+        try:
+            self._loop(stack, self.start)
+            self._finish(stack, self.end, report=True)
+        except _Abort as stop:
+            self.issue(stop.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
+            self._finish(stack, stop.pos, report=False)
+        return self.result()
+
+    def _push(self, stack: list[_CFrame], frame: _CFrame, pos: int) -> None:
+        stack.append(frame)
+        if len(stack) > 2 * MAX_DEPTH + 1:
+            raise _Abort(pos)
+
+    # The token before ``pos`` decides whether "/" starts a regex and "<" JSX.
+    def _prev(self, fr: _CCode, pos: int) -> str:
+        text = self.text
+        k = pos - 1
+        fence = fr.fence
+        while k >= fence and text[k] in " \t\r\n\f\v":
+            k -= 1
+        if k < fence:
+            return fr.fence_prev
+        c = text[k]
+        if _is_word(c) or c == "$":
+            s = k
+            while s > fence and (_is_word(text[s - 1]) or text[s - 1] == "$"):
+                s -= 1
+            return "op" if text[s : k + 1] in _REGEX_KEYWORDS else "value"
+        if c in ")]":
+            return "value"
+        if c in "+-" and k - 1 >= fence and text[k - 1] == c:
+            return "value"
+        return "op"
+
+    def _emit(self, fr: _CCode, span: Span, *, value: bool = True) -> int:
+        if value:
+            fr.fence = span.end
+            fr.fence_prev = "value"
+        fr.spans.append(span)
+        return span.end
+
+    def _loop(self, stack: list[_CFrame], pos: int) -> None:
+        end = self.end
+        while pos < end:
+            fr = stack[-1]
+            if isinstance(fr, _CCode):
+                pos = self._code(stack, fr, pos)
+            elif isinstance(fr, _CStr):
+                pos = self._template(stack, fr, pos)
+            elif isinstance(fr, _JsxKids):
+                pos = self._jsx_kids(stack, fr, pos)
+            else:
+                pos = self._jsx_tag(stack, fr, pos)
+
+    def _code(self, stack: list[_CFrame], fr: _CCode, pos: int) -> int:
+        text, end = self.text, self.end
+        m = self.code_rx.search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "/":
+            return self._slash(fr, pos)
+        if c == '"':
+            return self._dquote(stack, fr, pos)
+        if c == "'":
+            return self._squote(fr, pos)
+        if c == "`":
+            if self.lang == "go":
+                close = text.find("`", pos + 1, end)
+                if close < 0:
+                    self.issue(pos, "unterminated raw string")
+                    return self._emit(fr, StringSpan("raw", pos, end, pos + 1, end))
+                return self._emit(fr, StringSpan("raw", pos, close + 1, pos + 1, close))
+            self._push(stack, _CStr("template", pos, pos + 1, "js"), pos)
+            return pos + 1
+        if c == "{":
+            if fr.kind != "top":
+                fr.depth += 1
+            return pos + 1
+        if c == "}":
+            if fr.kind == "top":
+                return pos + 1
+            if fr.depth:
+                fr.depth -= 1
+                return pos + 1
+            stack.pop()
+            if fr.kind == "interp":
+                owner = cast("_CStr", stack[-1])
+                owner.interps.append(Interp(fr.interp_start or 0, pos, tuple(fr.spans)))
+            return pos + 1
+        # "<": JSX at expression start.
+        return self._jsx_open(stack, fr, pos)
+
+    def _slash(self, fr: _CCode, pos: int) -> int:
+        text, end = self.text, self.end
+        nxt = text[pos + 1 : pos + 2]
+        if nxt == "/":
+            kind: CommentKind = "line"
+            marker = 2
+            if self.lang == "rust" and (
+                (text.startswith("///", pos) and not text.startswith("////", pos))
+                or text.startswith("//!", pos)
+            ):
+                kind, marker = "doc", 3
+            span = self.line_comment(pos, marker, kind)
+            return self._comment(fr, span)
+        if nxt == "*":
+            kind = "block"
+            marker = 2
+            if (
+                self.lang != "go"
+                and text.startswith("/**", pos)
+                and not text.startswith("/**/", pos)
+            ):
+                if not (self.lang == "rust" and text.startswith("/***", pos)):
+                    kind, marker = "doc", 3
+            elif self.lang == "rust" and text.startswith("/*!", pos):
+                kind, marker = "doc", 3
+            close = self._block_end(pos)
+            if close is None:
+                self.issue(pos, "unterminated block comment")
+                span = CommentSpan(kind, pos, end, min(pos + marker, end), end)
+            else:
+                span = CommentSpan(kind, pos, close + 2, pos + marker, close)
+            return self._comment(fr, span)
+        if self.js and pos >= self.no_regex_before and self._prev(fr, pos) != "value":
+            close = self._regex_end(pos)
+            if close is None:
+                # No regex closes on this line: later slashes on it are not
+                # tried again, which keeps a line of "/[" linear.
+                self.no_regex_before = self.eol(pos)
+            else:
+                e = close + 1
+                m = _JS_WORD_RUN.match(text, e, end)
+                if m is not None:
+                    e = m.end()
+                fr.fence = e
+                fr.fence_prev = "value"
+                return e
+        return pos + 1
+
+    def _comment(self, fr: _CCode, span: CommentSpan) -> int:
+        # Comments are transparent to the regex/JSX decision: the token before
+        # the comment still decides what follows it.
+        if self.js:
+            fr.fence_prev = self._prev(fr, span.start)
+        fr.fence = span.end
+        fr.spans.append(span)
+        return span.end
+
+    def _block_end(self, pos: int) -> int | None:
+        text, end = self.text, self.end
+        if not self.nested:
+            close = text.find("*/", pos + 2, end)
+            return None if close < 0 else close
+        depth = 1
+        i = pos + 2
+        while True:
+            m = _NESTED_COMMENT.search(text, i, end)
+            if m is None:
+                return None
+            if m.group() == "/*":
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    return m.start()
+            i = m.end()
+
+    def _regex_end(self, pos: int) -> int | None:
+        text, end = self.text, self.end
+        i = pos + 1
+        in_class = False
+        while True:
+            m = _REGEX_BODY.search(text, i, end)
+            if m is None:
+                return None
+            j = m.start()
+            c = text[j]
+            if c == "\\":
+                if text[j + 1 : j + 2] in ("\n", "\r", ""):
+                    return None
+                i = j + 2
+            elif c == "\n":
+                return None
+            elif c == "[":
+                in_class = True
+                i = j + 1
+            elif c == "]":
+                in_class = False
+                i = j + 1
+            elif in_class:
+                i = j + 1
+            else:
+                return j
+
+    def _rust_prefix(self, pos: int) -> tuple[str, int]:
+        # Letters right before ``pos`` that form a Rust string prefix.
+        text = self.text
+        for size in (2, 1):
+            s = pos - size
+            if s < self.start:
+                continue
+            word = text[s:pos]
+            if word in ("br", "cr", "r", "b", "c") and (
+                s == self.start or not _is_word(text[s - 1])
+            ):
+                return word, s
+        return "", pos
+
+    def _dquote(self, stack: list[_CFrame], fr: _CCode, pos: int) -> int:
+        text, end = self.text, self.end
+        lang = self.lang
+        if lang == "rust":
+            k = pos
+            while k > self.start and text[k - 1] == "#":
+                k -= 1
+            hashes = pos - k
+            prefix, pstart = self._rust_prefix(k)
+            if prefix in ("r", "br", "cr"):
+                delim = '"' + "#" * hashes
+                close = text.find(delim, pos + 1, end)
+                if close < 0:
+                    self.issue(pstart, "unterminated raw string")
+                    return self._emit(fr, StringSpan("raw", pstart, end, pos + 1, end))
+                return self._emit(fr, StringSpan("raw", pstart, close + len(delim), pos + 1, close))
+            start = pstart if hashes == 0 and prefix in ("b", "c") else pos
+            cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=True)
+            if not ok:
+                self.issue(start, "unterminated string")
+            return self._emit(fr, StringSpan("plain", start, e, pos + 1, cend))
+        if lang == "kotlin":
+            if text.startswith('"""', pos):
+                self._push(stack, _CStr("raw", pos, pos + 3, "kt-raw"), pos)
+                return pos + 3
+            self._push(stack, _CStr("plain", pos, pos + 1, "kt"), pos)
+            return pos + 1
+        if lang == "java" and text.startswith('"""', pos):
+            close = self._text_block_end(pos + 3)
+            if close is None:
+                self.issue(pos, "unterminated text block")
+                return self._emit(fr, StringSpan("plain", pos, end, pos + 3, end))
+            return self._emit(fr, StringSpan("plain", pos, close + 3, pos + 3, close))
+        cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=False)
+        if not ok:
+            self.issue(pos, "unterminated string")
+        return self._emit(fr, StringSpan("plain", pos, e, pos + 1, cend))
+
+    def _text_block_end(self, i: int) -> int | None:
+        text, end = self.text, self.end
+        rx = _rx('"\\')
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                return None
+            j = m.start()
+            if text[j] == "\\":
+                i = self.esc_skip(j)
+            elif text.startswith('"""', j):
+                return j
+            else:
+                i = j + 1
+
+    def _squote(self, fr: _CCode, pos: int) -> int:
+        text, end = self.text, self.end
+        if self.js:
+            cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False)
+            if not ok:
+                self.issue(pos, "unterminated string")
+            return self._emit(fr, StringSpan("plain", pos, e, pos + 1, cend))
+        start = pos
+        if self.lang == "rust":
+            prefix, pstart = self._rust_prefix(pos)
+            if prefix == "b":
+                start = pstart
+            nxt = text[pos + 1 : pos + 2]
+            if nxt != "\\" and not (
+                pos + 2 < end and text[pos + 2] == "'" and nxt not in ("\n", "\r", "")
+            ):
+                return pos + 1  # a lifetime or loop label
+        cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False)
+        if not ok:
+            self.issue(pos, "unterminated character literal")
+        return self._emit(fr, StringSpan("char", start, e, pos + 1, cend))
+
+    def _template(self, stack: list[_CFrame], s: _CStr, pos: int) -> int:
+        text, end = self.text, self.end
+        style = s.style
+        if style == "js":
+            chars = "`\\$"
+        elif style == "kt":
+            chars = '"\\$\n'
+        else:
+            chars = '"$'
+        m = _rx(chars).search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "\\":
+            return self.esc_skip(pos)
+        if c == "$":
+            if text.startswith("{", pos + 1):
+                self._push(stack, _CCode("interp", [], pos + 2), pos)
+                return pos + 2
+            if style != "js":
+                m2 = _KOTLIN_IDENT.match(text, pos + 1, end)
+                if m2 is not None:
+                    s.interps.append(Interp(pos + 1, m2.end()))
+                    return m2.end()
+            return pos + 1
+        if c == "\n":
+            self.issue(s.start, "unterminated string")
+            e = self.trim_cr(s.cstart, pos)
+            self._close_str(stack, e, e)
+            return pos
+        if style == "kt-raw":
+            if not text.startswith('"""', pos):
+                return pos + 1
+            run = pos + 3
+            while run < end and text[run] == '"':
+                run += 1
+            self._close_str(stack, run - 3, run)
+            return run
+        self._close_str(stack, pos, pos + 1)
+        return pos + 1
+
+    def _close_str(self, stack: list[_CFrame], cend: int, end: int) -> None:
+        s = cast("_CStr", stack.pop())
+        parent = cast("_CCode", stack[-1])
+        self._emit(parent, StringSpan(s.kind, s.start, end, s.cstart, cend, tuple(s.interps)))
+
+    def _jsx_open(self, stack: list[_CFrame], fr: _CCode, pos: int) -> int:
+        text, end = self.text, self.end
+        if self._prev(fr, pos) == "value":
+            return pos + 1
+        nxt = text[pos + 1 : pos + 2]
+        if nxt == ">":
+            self._push(stack, _JsxKids(pos, fr.spans), pos)
+            return pos + 2
+        if not nxt or not (_is_word(nxt) or nxt == "$") or "0" <= nxt <= "9":
+            return pos + 1
+        m = _JSX_NAME.match(text, pos + 1, end)
+        if m is None:
+            return pos + 1
+        f = _SPACE.match(text, m.end(), end).end()  # type: ignore[union-attr]
+        c2 = text[f : f + 1]
+        if not c2 or not (c2 in ">/{" or _is_word(c2) or c2 == "$"):
+            return pos + 1
+        if self.ts and text.startswith("extends", f) and not _is_word(text[f + 7 : f + 8] or " "):
+            return pos + 1
+        self._push(stack, _JsxTag(pos, fr.spans), pos)
+        return m.end()
+
+    def _jsx_done(self, stack: list[_CFrame], e: int) -> None:
+        top = stack[-1]
+        if isinstance(top, _CCode):
+            top.fence = e
+            top.fence_prev = "value"
+
+    def _jsx_tag(self, stack: list[_CFrame], fr: _JsxTag, pos: int) -> int:
+        text, end = self.text, self.end
+        m = _rx("{\"'/>").search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "{":
+            self._push(stack, _CCode("jsx", fr.spans, pos + 1), pos)
+            return pos + 1
+        if c in "\"'":
+            close = text.find(c, pos + 1, end)
+            if close < 0:
+                self.issue(pos, "unterminated JSX attribute string")
+                fr.spans.append(StringSpan("plain", pos, end, pos + 1, end))
+                return end
+            fr.spans.append(StringSpan("plain", pos, close + 1, pos + 1, close))
+            return close + 1
+        if c == "/":
+            if text.startswith("/>", pos):
+                stack.pop()
+                self._jsx_done(stack, pos + 2)
+                return pos + 2
+            return pos + 1
+        stack.pop()
+        stack.append(_JsxKids(fr.start, fr.spans))
+        return pos + 1
+
+    def _jsx_kids(self, stack: list[_CFrame], fr: _JsxKids, pos: int) -> int:
+        text, end = self.text, self.end
+        m = _rx("{<").search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        if text[pos] == "{":
+            self._push(stack, _CCode("jsx", fr.spans, pos + 1), pos)
+            return pos + 1
+        nxt = text[pos + 1 : pos + 2]
+        if nxt == "/":
+            close = text.find(">", pos + 2, end)
+            if close < 0:
+                return end
+            stack.pop()
+            self._jsx_done(stack, close + 1)
+            return close + 1
+        if nxt == ">":
+            self._push(stack, _JsxKids(pos, fr.spans), pos)
+            return pos + 2
+        if nxt and (_is_word(nxt) or nxt == "$"):
+            m2 = _JSX_NAME.match(text, pos + 1, end)
+            self._push(stack, _JsxTag(pos, fr.spans), pos)
+            return pos + 1 if m2 is None else m2.end()
+        return pos + 1
+
+    def _finish(self, stack: list[_CFrame], at: int, *, report: bool) -> None:
+        while len(stack) > 1:
+            fr = stack[-1]
+            if isinstance(fr, _CStr):
+                if report:
+                    self.issue(fr.start, "unterminated string")
+                e = max(at, fr.cstart)
+                self._close_str(stack, e, e)
+            elif isinstance(fr, _CCode):
+                stack.pop()
+                if fr.kind == "interp":
+                    if report:
+                        self.issue(fr.interp_start or at, "unterminated interpolation")
+                    owner = cast("_CStr", stack[-1])
+                    owner.interps.append(Interp(fr.interp_start or 0, at, tuple(fr.spans)))
+                elif report:
+                    self.issue(fr.fence, "unterminated JSX expression")
+            else:
+                stack.pop()
+                if report:
+                    self.issue(fr.start, "unterminated JSX element")
+
+
+# --- Shell and Dockerfile ---------------------------------------------------------
+
+_HEREDOC_STOP = frozenset(" \t\r\n;&|<>()")
+_SHELL_WORD_START = frozenset(" \t\n;&|()<>`")
+_SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]|[@*#?$!\-]")
+
+
+class _SCode:
+    __slots__ = ("depth", "docker", "interp_start", "kind", "limit", "shell", "spans")
+
+    def __init__(
+        self,
+        kind: str,
+        spans: list[Span],
+        limit: int,
+        *,
+        interp_start: int | None = None,
+        docker: bool = False,
+        shell: bool = True,
+    ) -> None:
+        self.kind = kind  # "top" | "cmd" | "arith" | "param" | "tick"
+        self.spans = spans
+        self.limit = limit
+        self.interp_start = interp_start
+        self.docker = docker
+        self.shell = shell
+        self.depth = 0
+
+
+class _SStr:
+    __slots__ = ("close_at", "cstart", "docker", "interps", "kind", "limit", "shell", "start")
+
+    def __init__(
+        self,
+        kind: str,
+        start: int,
+        cstart: int,
+        limit: int,
+        *,
+        close_at: int | None = None,
+        docker: bool = False,
+        shell: bool = True,
+    ) -> None:
+        self.kind = kind  # "dq" | "heredoc"
+        self.start = start
+        self.cstart = cstart
+        self.limit = limit  # for a heredoc body: the start of its delimiter line
+        self.close_at = close_at  # for a heredoc body: the end of its delimiter line
+        self.docker = docker
+        self.shell = shell
+        self.interps: list[Interp] = []
+
+
+_SFrame = _SCode | _SStr
+
+
+def _sink(fr: _SFrame) -> list[Span]:
+    # Spans found in a shell frame go to the nearest code frame's list.
+    if not isinstance(fr, _SCode):
+        raise TypeError("a string frame holds interpolations, not spans")
+    return fr.spans
+
+
+class _ShellLexer(_Base):
+    """POSIX shell. :meth:`instruction` lexes one Dockerfile instruction body.
+
+    In Dockerfile mode (frames with ``docker`` set) an escape character before
+    a line break continues the instruction, blank and comment lines inside a
+    continuation are skipped, any other line break ends the instruction, and
+    without ``shell`` (exec form, non-RUN instructions, non-POSIX shells) only
+    quotes, ``$`` expansions in double quotes and heredocs are recognised.
+    """
+
+    def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
+        super().__init__(text, start, end, index)
+        self.pending: deque[tuple[str, bool, bool, int]] = deque()
+        self.esc = "\\"
+
+    def run(self) -> LexResult:
+        stack: list[_SFrame] = [_SCode("top", self.out, self.end)]
+        try:
+            pos = self._loop(stack, self.start)
+            self._close_above(stack, pos, report=True)
+            self._report_pending()
+        except _Abort as stop:
+            self.issue(stop.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
+            self._close_above(stack, stop.pos, report=False)
+        return self.result()
+
+    def instruction(self, pos: int, *, shell: bool) -> int:
+        """Lex one Dockerfile instruction body from ``pos``; return where the next starts."""
+        stack: list[_SFrame] = [_SCode("top", self.out, self.end, docker=True, shell=shell)]
+        try:
+            pos = self._loop(stack, pos)
+            self._close_above(stack, pos, report=True)
+        except _Abort as stop:
+            self.issue(stop.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
+            self._close_above(stack, stop.pos, report=False)
+            return self.end
+        return pos
+
+    def _report_pending(self) -> None:
+        for _delim, _strip, _quoted, op in self.pending:
+            self.issue(op, "heredoc without a body")
+        self.pending.clear()
+
+    def _push(self, stack: list[_SFrame], frame: _SFrame, pos: int) -> None:
+        stack.append(frame)
+        if len(stack) > 2 * MAX_DEPTH + 1:
+            raise _Abort(pos)
+
+    def _chars(self, fr: _SFrame) -> str:
+        esc = self.esc if fr.docker else "\\"
+        if isinstance(fr, _SStr):
+            if fr.kind == "heredoc":
+                return "\\$`"
+            chars = '"$' + esc + ("`" if fr.shell else "")
+        elif fr.kind == "param":
+            chars = "'\"${}" + esc + ("`" if fr.shell else "")
+        elif fr.kind == "arith":
+            chars = "'\"$`()" + esc
+        elif not fr.shell:
+            chars = "'\"<" + esc
+        else:
+            chars = "#'\"$`()<\n" + esc
+        if fr.docker:
+            chars += "\n"
+        return chars
+
+    def _loop(self, stack: list[_SFrame], pos: int) -> int:
+        text = self.text
+        while True:
+            fr = stack[-1]
+            limit = fr.limit
+            if pos >= limit:
+                if len(stack) == 1:
+                    return pos
+                pos = limit
+                if isinstance(fr, _SStr) and fr.kind == "heredoc":
+                    pos = self._close_heredoc(stack, fr)
+                    continue
+                if limit < self.end:
+                    # An expansion left open at the end of a heredoc body.
+                    self.issue(pos, "unterminated expansion in heredoc")
+                    self._close_one(stack, pos, pos)
+                    continue
+                return pos
+            m = _rx(self._chars(fr)).search(text, pos, limit)
+            if m is None:
+                pos = limit
+                continue
+            pos = m.start()
+            c = text[pos]
+            if fr.docker:
+                if c == "\n":
+                    pos, done = self._docker_newline(stack, pos)
+                    if done:
+                        return pos
+                    continue
+                if c == self.esc:
+                    sink = fr.spans if isinstance(fr, _SCode) else None
+                    cont = self._continuation(pos, sink)
+                    pos = self.esc_skip(pos) if cont is None else cont
+                    continue
+            if isinstance(fr, _SStr):
+                pos = self._dq(stack, fr, pos, c)
+            else:
+                pos = self._code(stack, fr, pos, c)
+
+    def _docker_newline(self, stack: list[_SFrame], pos: int) -> tuple[int, bool]:
+        # A line break that is not continued ends the instruction; heredoc
+        # bodies introduced on it follow.
+        self._close_above(stack, self.trim_cr(self.start, pos), report=True)
+        if self.pending:
+            return self._heredoc(stack, pos), False
+        return pos + 1, True
+
+    def _continuation(self, pos: int, sink: list[Span] | None) -> int | None:
+        # ``sink`` receives the comment lines skipped; inside a quoted string
+        # (``None``) they are part of the string's range.
+        text, end = self.text, self.end
+        m = _HSPACE.match(text, pos + 1, end)
+        j = m.end() if m is not None else pos + 1
+        if text.startswith("\r\n", j):
+            j += 1
+        if j >= end:
+            return end
+        if text[j] != "\n":
+            return None
+        return self._skip_continued(j + 1, sink)
+
+    def _skip_continued(self, p: int, sink: list[Span] | None) -> int:
+        # Blank and comment lines inside a continuation are dropped by Docker.
+        text, end = self.text, self.end
+        while p < end:
+            m = _HSPACE.match(text, p, end)
+            j = m.end() if m is not None else p
+            if text.startswith("\r\n", j):
+                p = j + 2
+            elif j < end and text[j] == "\n":
+                p = j + 1
+            elif j < end and text[j] == "#":
+                if sink is not None:
+                    sink.append(self.line_comment(j, 1))
+                p = min(self.eol(j) + 1, end)
+            else:
+                return p
+        return p
+
+    def _child(self, fr: _SFrame, kind: str, interp_start: int | None) -> _SCode:
+        spans: list[Span] = [] if interp_start is not None else _sink(fr)
+        return _SCode(
+            kind,
+            spans,
+            fr.limit,
+            interp_start=interp_start,
+            docker=fr.docker,
+            shell=fr.shell,
+        )
+
+    def _code(self, stack: list[_SFrame], fr: _SCode, pos: int, c: str) -> int:
+        text = self.text
+        if c == "\\":
+            return self.esc_skip(pos)
+        if c == "'":
+            return self._single(fr, pos)
+        if c == '"':
+            frame = _SStr("dq", pos, pos + 1, fr.limit, docker=fr.docker, shell=fr.shell)
+            self._push(stack, frame, pos)
+            return pos + 1
+        if c == "#":
+            if pos == self.start or text[pos - 1] in _SHELL_WORD_START:
+                span = self.line_comment(pos, 1)
+                fr.spans.append(span)
+                return span.end
+            return pos + 1
+        if c == "$":
+            return self._dollar(stack, fr, pos)
+        if c == "`":
+            if fr.kind == "tick":
+                self._close_one(stack, pos, pos + 1)
+            else:
+                self._push(stack, self._child(fr, "tick", None), pos)
+            return pos + 1
+        if c == "(":
+            if fr.kind == "arith":
+                fr.depth += 1
+                return pos + 1
+            if text.startswith("((", pos):
+                self._push(stack, self._child(fr, "arith", None), pos)
+                return pos + 2
+            if fr.kind == "cmd":
+                fr.depth += 1
+            return pos + 1
+        if c == ")":
+            if fr.kind not in ("cmd", "arith"):
+                return pos + 1
+            if fr.depth:
+                fr.depth -= 1
+                return pos + 1
+            if fr.kind == "cmd":
+                self._close_one(stack, pos, pos + 1)
+                return pos + 1
+            if text.startswith("))", pos):
+                self._close_one(stack, pos, pos + 2)
+                return pos + 2
+            return pos + 1
+        if c == "{":
+            fr.depth += 1
+            return pos + 1
+        if c == "}":
+            if fr.depth:
+                fr.depth -= 1
+            else:
+                self._close_one(stack, pos, pos + 1)
+            return pos + 1
+        if c == "<":
+            if not text.startswith("<<", pos):
+                return pos + 1
+            if text.startswith("<<<", pos):
+                return pos + 3
+            return self._heredoc_op(pos)
+        # A line break: heredoc bodies start after the line that introduced them.
+        if self.pending:
+            return self._heredoc(stack, pos)
+        return pos + 1
+
+    def _dollar(self, stack: list[_SFrame], fr: _SFrame, pos: int) -> int:
+        text = self.text
+        interp = isinstance(fr, _SStr)
+        nxt = text[pos + 1 : pos + 2]
+        if nxt == "(" and fr.shell:
+            if text.startswith("((", pos + 1):
+                self._push(stack, self._child(fr, "arith", pos + 3 if interp else None), pos)
+                return pos + 3
+            self._push(stack, self._child(fr, "cmd", pos + 2 if interp else None), pos)
+            return pos + 2
+        if nxt == "{":
+            self._push(stack, self._child(fr, "param", pos + 2 if interp else None), pos)
+            return pos + 2
+        if isinstance(fr, _SStr):
+            m = _SHELL_NAME.match(text, pos + 1, fr.limit)
+            if m is None:
+                return pos + 1
+            fr.interps.append(Interp(pos + 1, m.end()))
+            return m.end()
+        if nxt == "'" and fr.shell:
+            cend, e, ok = _scan_quoted(
+                self, pos + 2, "'", escapes=True, multiline=not fr.docker, limit=fr.limit
+            )
+            if not ok:
+                self.issue(pos, "unterminated $'...' string")
+            fr.spans.append(StringSpan("plain", pos, e, pos + 2, cend))
+            return e
+        if nxt == '"' and fr.shell:
+            frame = _SStr("dq", pos, pos + 2, fr.limit, docker=fr.docker, shell=fr.shell)
+            self._push(stack, frame, pos)
+            return pos + 2
+        return pos + 1
+
+    def _single(self, fr: _SCode, pos: int) -> int:
+        text = self.text
+        limit = fr.limit
+        if not fr.docker:
+            close = text.find("'", pos + 1, limit)
+            if close < 0:
+                self.issue(pos, "unterminated string")
+                fr.spans.append(StringSpan("raw", pos, limit, pos + 1, limit))
+                return limit
+            fr.spans.append(StringSpan("raw", pos, close + 1, pos + 1, close))
+            return close + 1
+        # In a Dockerfile a quote cannot run past the end of its instruction.
+        rx = _rx("'\n" + self.esc)
+        i = pos + 1
+        while True:
+            m = rx.search(text, i, limit)
+            if m is None:
+                self.issue(pos, "unterminated string")
+                fr.spans.append(StringSpan("raw", pos, limit, pos + 1, limit))
+                return limit
+            j = m.start()
+            ch = text[j]
+            if ch == "'":
+                fr.spans.append(StringSpan("raw", pos, j + 1, pos + 1, j))
+                return j + 1
+            if ch == self.esc:
+                cont = self._continuation(j, None)
+                i = j + 1 if cont is None else cont
+                continue
+            self.issue(pos, "unterminated string")
+            e = self.trim_cr(pos, j)
+            fr.spans.append(StringSpan("raw", pos, e, pos + 1, e))
+            return j
+
+    def _dq(self, stack: list[_SFrame], fr: _SStr, pos: int, c: str) -> int:
+        if c == "\\":
+            return self.esc_skip(pos)
+        if c == '"':
+            self._close_one(stack, pos, pos + 1)
+            return pos + 1
+        if c == "$":
+            return self._dollar(stack, fr, pos)
+        # "`" (command substitution).
+        self._push(stack, self._child(fr, "tick", pos + 1), pos)
+        return pos + 1
+
+    def _heredoc_op(self, pos: int) -> int:
+        text, end = self.text, self.end
+        i = pos + 2
+        strip = text.startswith("-", i)
+        if strip:
+            i += 1
+        m = _HSPACE.match(text, i, end)
+        if m is not None:
+            i = m.end()
+        parts: list[str] = []
+        quoted = False
+        line_end = self.eol(i)
+        while i < end:
+            c = text[i]
+            if c in _HEREDOC_STOP:
+                break
+            if c in "'\"":
+                close = text.find(c, i + 1, line_end)
+                if close < 0:
+                    break
+                parts.append(text[i + 1 : close])
+                quoted = True
+                i = close + 1
+            elif c == "\\":
+                if i + 1 < end and text[i + 1] not in "\r\n":
+                    parts.append(text[i + 1])
+                quoted = True
+                i += 2
+            else:
+                parts.append(c)
+                i += 1
+        word = "".join(parts)
+        if word:
+            self.pending.append((word, strip, quoted, pos))
+        return i
+
+    def _heredoc(self, stack: list[_SFrame], pos: int) -> int:
+        """At the line break ``pos``: lay out the next pending heredoc body."""
+        text = self.text
+        delim, strip, quoted, op = self.pending.popleft()
+        fr = stack[-1]
+        limit = fr.limit
+        body = pos + 1
+        p = body
+        found: tuple[int, int] | None = None
+        while p <= limit:
+            e = text.find("\n", p, limit)
+            if e < 0:
+                e = limit
+            line_end = self.trim_cr(p, e)
+            line = text[p:line_end]
+            if strip:
+                line = line.lstrip("\t")
+            if line == delim:
+                found = (p, line_end)
+                break
+            if e >= limit:
+                break
+            p = e + 1
+        if found is None:
+            self.issue(op, "unterminated heredoc")
+            content_end = close = limit
+        else:
+            content_end, close = found
+        body = min(body, close)
+        if quoted:
+            _sink(fr).append(StringSpan("heredoc", body, close, body, content_end))
+            return close
+        frame = _SStr("heredoc", body, body, content_end, close_at=close)
+        self._push(stack, frame, pos)
+        return body
+
+    def _close_heredoc(self, stack: list[_SFrame], fr: _SStr) -> int:
+        stack.pop()
+        close = fr.limit if fr.close_at is None else fr.close_at
+        span = StringSpan("heredoc", fr.start, close, fr.cstart, fr.limit, tuple(fr.interps))
+        _sink(stack[-1]).append(span)
+        return close
+
+    def _close_one(self, stack: list[_SFrame], at: int, after: int) -> None:
+        fr = stack.pop()
+        parent = stack[-1]
+        if isinstance(fr, _SStr):
+            if fr.kind == "heredoc":
+                close = at if fr.close_at is None else fr.close_at
+                span = StringSpan(
+                    "heredoc", fr.start, close, fr.cstart, min(at, close), tuple(fr.interps)
+                )
+            else:
+                span = StringSpan("plain", fr.start, after, fr.cstart, at, tuple(fr.interps))
+            _sink(parent).append(span)
+        elif fr.interp_start is not None:
+            end = max(at, fr.interp_start)
+            cast("_SStr", parent).interps.append(Interp(fr.interp_start, end, tuple(fr.spans)))
+
+    def _close_above(self, stack: list[_SFrame], at: int, *, report: bool) -> None:
+        while len(stack) > 1:
+            fr = stack[-1]
+            if isinstance(fr, _SStr):
+                if report:
+                    what = "heredoc" if fr.kind == "heredoc" else "string"
+                    self.issue(fr.start, f"unterminated {what}")
+                at = max(at, fr.cstart)
+            else:
+                if report:
+                    self.issue(fr.interp_start or at, "unterminated expansion")
+                at = max(at, fr.interp_start or 0)
+            self._close_one(stack, at, at)
+
+
+_DIRECTIVE = re.compile(r"#[ \t]*([A-Za-z]+)[ \t]*=[ \t]*([^ \t\r\n]*)")
+_DOCKER_WORD = re.compile(r"[A-Za-z]+")
+_DOCKER_SHELL_ARG = re.compile(r'[ \t]*\[[ \t]*"([^"\r\n]*)"')
+_POSIX_SHELLS = frozenset({"sh", "bash", "ash", "dash", "zsh", "ksh", "mksh", "busybox"})
+_SHELL_FORM = frozenset({"RUN", "CMD", "ENTRYPOINT", "HEALTHCHECK"})
+
+
+def docker_escape(text: str) -> str:
+    """The Dockerfile escape character set by an ``# escape=`` directive (default ``\\``)."""
+    esc = "\\"
+    pos = 0
+    while pos < len(text):
+        m = _HSPACE.match(text, pos)
+        j = m.end() if m is not None else pos
+        if j >= len(text) or text[j] != "#":
+            break
+        d = _DIRECTIVE.match(text, j)
+        if d is None:
+            break
+        if d.group(1).lower() == "escape" and d.group(2) in ("\\", "`"):
+            esc = d.group(2)
+        e = text.find("\n", j)
+        if e < 0:
+            break
+        pos = e + 1
+    return esc
+
+
+class _DockerLexer(_Base):
+    def run(self) -> LexResult:
+        text, end = self.text, self.end
+        sh = _ShellLexer(text, self.start, end, self.index)
+        sh.out = self.out
+        directives = True
+        posix = True
+        pos = self.start
+        while pos < end:
+            m = _HSPACE.match(text, pos, end)
+            j = m.end() if m is not None else pos
+            if j >= end:
+                break
+            c = text[j]
+            if c == "\n" or text.startswith("\r\n", j):
+                directives = False
+                nl = text.find("\n", j, end)
+                pos = end if nl < 0 else nl + 1
+                continue
+            if c == "#":
+                span = self.line_comment(j, 1)
+                if directives:
+                    d = _DIRECTIVE.match(text, j, span.end)
+                    if d is None:
+                        directives = False
+                    elif d.group(1).lower() == "escape" and d.group(2) in ("\\", "`"):
+                        sh.esc = d.group(2)
+                self.out.append(span)
+                pos = span.end
+                continue
+            directives = False
+            w = _DOCKER_WORD.match(text, j, end)
+            word = w.group().upper() if w is not None else ""
+            k = w.end() if w is not None else j
+            if word == "ONBUILD":
+                m2 = _HSPACE.match(text, k, end)
+                k2 = m2.end() if m2 is not None else k
+                w2 = _DOCKER_WORD.match(text, k2, end)
+                if w2 is not None:
+                    word, k = w2.group().upper(), w2.end()
+            m3 = _HSPACE.match(text, k, end)
+            first = m3.end() if m3 is not None else k
+            exec_form = text.startswith("[", first)
+            if word == "SHELL":
+                q = _DOCKER_SHELL_ARG.match(text, k, self.eol(k))
+                if q is not None:
+                    name = q.group(1).replace("\\", "/").rsplit("/", 1)[-1].lower()
+                    posix = name.removesuffix(".exe") in _POSIX_SHELLS
+            shell = word in _SHELL_FORM and not exec_form and posix and sh.esc == "\\"
+            pos = max(sh.instruction(k, shell=shell), k + 1)
+        sh._report_pending()
+        self.partial = sh.partial
+        self.issues = sh.issues
+        self.out.sort(key=lambda s: s.start)
+        return self.result()
+
+
+# --- Hash-comment formats, SQL, JSON ------------------------------------------------
+
+
+class _RequirementsLexer(_Base):
+    """``#`` comments at line start or after whitespace; no strings."""
+
+    def run(self) -> LexResult:
+        text, end = self.text, self.end
+        pos = self.start
+        while True:
+            j = text.find("#", pos, end)
+            if j < 0:
+                break
+            if j == self.start or text[j - 1] in " \t\n":
+                span = self.line_comment(j, 1)
+                self.out.append(span)
+                pos = span.end
+            else:
+                pos = j + 1
+        return self.result()
+
+
+class _TomlLexer(_Base):
+    def run(self) -> LexResult:
+        text, end = self.text, self.end
+        rx = _rx("#\"'")
+        pos = self.start
+        while True:
+            m = rx.search(text, pos, end)
+            if m is None:
+                break
+            pos = m.start()
+            c = text[pos]
+            if c == "#":
+                span = self.line_comment(pos, 1)
+                self.out.append(span)
+                pos = span.end
+                continue
+            if text.startswith(c * 3, pos):
+                pos = self._multiline(pos, c)
+                continue
+            cend, e, ok = _scan_quoted(self, pos + 1, c, escapes=c == '"', multiline=False)
+            if not ok:
+                self.issue(pos, "unterminated string")
+            self.out.append(StringSpan("plain" if c == '"' else "raw", pos, e, pos + 1, cend))
+            pos = e
+        return self.result()
+
+    def _multiline(self, pos: int, q: str) -> int:
+        text, end = self.text, self.end
+        rx = _rx(q + ("\\" if q == '"' else ""))
+        i = pos + 3
+        kind: StringKind = "plain" if q == '"' else "raw"
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                self.issue(pos, "unterminated multi-line string")
+                self.out.append(StringSpan(kind, pos, end, pos + 3, end))
+                return end
+            j = m.start()
+            if text[j] == "\\":
+                i = self.esc_skip(j)
+                continue
+            if not text.startswith(q * 3, j):
+                i = j + 1
+                continue
+            run = j + 3
+            # Up to two quotes may sit right before the closing delimiter.
+            while run < end and run - j < 5 and text[run] == q:
+                run += 1
+            self.out.append(StringSpan(kind, pos, run, pos + 3, run - 3))
+            return run
+
+
+_SPACES = re.compile(r" *")
+
+
+class _YamlLexer(_Base):
+    """YAML ``#`` comments (at line start or after whitespace), quoted scalars
+    (only where a scalar may start, so ``key: don't`` is plain text) and block
+    scalar bodies (``|``/``>``), whose interiors hold no comments.
+    """
+
+    def run(self) -> LexResult:
+        pos = self.start
+        flow = 0
+        while pos < self.end:
+            pos, flow, block = self._line(pos, flow)
+            if block is not None:
+                pos = self._block_scalar(pos, *block)
+        return self.result()
+
+    def _line(self, pos: int, flow: int) -> tuple[int, int, tuple[int, int] | None]:
+        text, end = self.text, self.end
+        line_start = pos
+        e = self.eol(pos)
+        line_end = self.trim_cr(pos, e)
+        k = _HSPACE.match(text, pos, line_end).end()  # type: ignore[union-attr]
+        indent = k - line_start
+        value = True
+        indicator = ""
+        key_col = seq_col = token_col = -1
+        block: tuple[int, int] | None = None
+        if (
+            flow == 0
+            and k == line_start
+            and text.startswith(("---", "..."), k)
+            and (k + 3 >= line_end or text[k + 3] in " \t")
+        ):
+            indicator = "doc"
+            k += 3
+        while k < line_end:
+            c = text[k]
+            if c in " \t":
+                k += 1
+                continue
+            if c == "#" and (k == line_start or text[k - 1] in " \t"):
+                self.out.append(CommentSpan("line", k, line_end, k + 1, line_end))
+                break
+            if value:
+                if c in "'\"":
+                    token_col = k - line_start
+                    k = self._quoted(k, c)
+                    value = False
+                    if k > line_end:
+                        # The scalar ran over lines: go on with the line it ended on.
+                        line_start = text.rfind("\n", 0, k) + 1
+                        e = self.eol(k)
+                        line_end = self.trim_cr(line_start, e)
+                    continue
+                if c in "|>" and flow == 0:
+                    if indicator == ":":
+                        parent = key_col
+                    elif indicator == "-":
+                        parent = seq_col
+                    elif indicator == "doc":
+                        parent = -1
+                    else:
+                        parent = indent - 1
+                    explicit = 0
+                    k += 1
+                    while k < line_end and text[k] in "+-123456789":
+                        if text[k] != "+" and text[k] != "-":
+                            explicit = int(text[k])
+                        k += 1
+                    block = (parent, explicit)
+                    value = False
+                    continue
+                if c in "-?" and flow == 0 and (k + 1 >= line_end or text[k + 1] in " \t"):
+                    if c == "-":
+                        seq_col = k - line_start
+                        indicator = "-"
+                    k += 1
+                    continue
+                if c in "[{":
+                    flow += 1
+                    k += 1
+                    continue
+                if c in "&!":
+                    while k < line_end and text[k] not in " \t,[]{}":
+                        k += 1
+                    continue
+                if flow and c in "]}":
+                    flow -= 1
+                    value = False
+                    k += 1
+                    continue
+                if flow and c == ",":
+                    k += 1
+                    continue
+                token_col = k - line_start
+                value = False
+                k += 1
+                continue
+            if c == ":" and (
+                k + 1 >= line_end
+                or text[k + 1] in " \t"
+                or (flow and text[k + 1] in ",[]{}")
+                or text[k - 1] in "'\""
+            ):
+                value = True
+                indicator = ":"
+                key_col = token_col
+                k += 1
+                continue
+            if flow:
+                if c == ",":
+                    value = True
+                elif c in "[{":
+                    flow += 1
+                    value = True
+                elif c in "]}":
+                    flow -= 1
+            k += 1
+        nxt = end if e >= end else e + 1
+        return nxt, flow, (block if flow == 0 else None)
+
+    def _quoted(self, k: int, q: str) -> int:
+        text, end = self.text, self.end
+        if q == '"':
+            cend, e, ok = _scan_quoted(self, k + 1, '"', escapes=True, multiline=True)
+            if not ok:
+                self.issue(k, "unterminated quoted scalar")
+            self.out.append(StringSpan("plain", k, e, k + 1, cend))
+            return e
+        i = k + 1
+        while True:
+            close = text.find("'", i, end)
+            if close < 0:
+                self.issue(k, "unterminated quoted scalar")
+                self.out.append(StringSpan("raw", k, end, k + 1, end))
+                return end
+            if text.startswith("''", close):
+                i = close + 2
+                continue
+            self.out.append(StringSpan("raw", k, close + 1, k + 1, close))
+            return close + 1
+
+    def _block_scalar(self, pos: int, parent: int, explicit: int) -> int:
+        """The body of a block scalar whose first line starts at ``pos``."""
+        text, end = self.text, self.end
+        content_indent = parent + explicit if explicit else -1
+        p = pos
+        last_end: int | None = None
+        while p < end:
+            e = self.eol(p)
+            line_end = self.trim_cr(p, e)
+            j = _SPACES.match(text, p, line_end).end()  # type: ignore[union-attr]
+            if _HSPACE.match(text, j, line_end).end() == line_end:  # type: ignore[union-attr]
+                p = e + 1
+                continue
+            indent = j - p
+            if content_indent < 0:
+                if indent <= parent:
+                    break
+                content_indent = indent
+            if indent < content_indent:
+                break
+            last_end = line_end
+            p = e + 1
+        if last_end is None:
+            return pos
+        self.out.append(StringSpan("raw", pos, last_end, pos, last_end))
+        nl = text.find("\n", last_end, end)
+        return end if nl < 0 else nl + 1
+
+
+_DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*)?\$")
+
+
+class _SqlLexer(_Base):
+    def run(self) -> LexResult:
+        text, end = self.text, self.end
+        rx = _rx("-/'\"`$")
+        pos = self.start
+        while True:
+            m = rx.search(text, pos, end)
+            if m is None:
+                break
+            pos = m.start()
+            c = text[pos]
+            if c == "-":
+                if text.startswith("--", pos):
+                    span = self.line_comment(pos, 2)
+                    self.out.append(span)
+                    pos = span.end
+                else:
+                    pos += 1
+            elif c == "/":
+                if text.startswith("/*", pos):
+                    pos = self._block(pos)
+                else:
+                    pos += 1
+            elif c == "'":
+                prefix = pos
+                escapes = False
+                if (
+                    pos > self.start
+                    and text[pos - 1] in "Ee"
+                    and (pos - 1 == self.start or not _is_word(text[pos - 2]))
+                ):
+                    prefix = pos - 1
+                    escapes = True
+                pos = self._quoted(prefix, pos, escapes)
+            elif c in '"`':
+                close = self._doubled(pos + 1, c)
+                if close is None:
+                    self.issue(pos, "unterminated quoted identifier")
+                    pos = end
+                else:
+                    pos = close + 1
+            else:
+                pos = self._dollar(pos)
+        return self.result()
+
+    def _doubled(self, i: int, q: str) -> int | None:
+        text, end = self.text, self.end
+        while True:
+            close = text.find(q, i, end)
+            if close < 0:
+                return None
+            if text.startswith(q * 2, close):
+                i = close + 2
+                continue
+            return close
+
+    def _quoted(self, start: int, pos: int, escapes: bool) -> int:
+        text, end = self.text, self.end
+        rx = _rx("'\\" if escapes else "'")
+        i = pos + 1
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                self.issue(start, "unterminated string")
+                self.out.append(StringSpan("plain", start, end, pos + 1, end))
+                return end
+            j = m.start()
+            if text[j] == "\\":
+                i = self.esc_skip(j)
+            elif text.startswith("''", j):
+                i = j + 2
+            else:
+                self.out.append(StringSpan("plain", start, j + 1, pos + 1, j))
+                return j + 1
+
+    def _block(self, pos: int) -> int:
+        text, end = self.text, self.end
+        depth = 1
+        i = pos + 2
+        while True:
+            m = _NESTED_COMMENT.search(text, i, end)
+            if m is None:
+                self.issue(pos, "unterminated block comment")
+                self.out.append(CommentSpan("block", pos, end, pos + 2, end))
+                return end
+            if m.group() == "/*":
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    self.out.append(CommentSpan("block", pos, m.end(), pos + 2, m.start()))
+                    return m.end()
+            i = m.end()
+
+    def _dollar(self, pos: int) -> int:
+        text, end = self.text, self.end
+        if pos > self.start and (_is_word(text[pos - 1]) or text[pos - 1] == "$"):
+            return pos + 1
+        m = _DOLLAR_TAG.match(text, pos, end)
+        if m is None:
+            return pos + 1
+        tag = m.group()
+        close = text.find(tag, m.end(), end)
+        if close < 0:
+            self.issue(pos, "unterminated dollar-quoted string")
+            self.out.append(StringSpan("raw", pos, end, m.end(), end))
+            return end
+        self.out.append(StringSpan("raw", pos, close + len(tag), m.end(), close))
+        return close + len(tag)
+
+
+class _JsonLexer(_Base):
+    def __init__(
+        self, text: str, start: int, end: int, index: LineIndex | None, *, comments: bool
+    ) -> None:
+        super().__init__(text, start, end, index)
+        self.comments = comments
+
+    def run(self) -> LexResult:
+        text, end = self.text, self.end
+        rx = _rx('"/' if self.comments else '"')
+        pos = self.start
+        while True:
+            m = rx.search(text, pos, end)
+            if m is None:
+                break
+            pos = m.start()
+            if text[pos] == '"':
+                cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=False)
+                if not ok:
+                    self.issue(pos, "unterminated string")
+                self.out.append(StringSpan("plain", pos, e, pos + 1, cend))
+                pos = e
+            elif text.startswith("//", pos):
+                span = self.line_comment(pos, 2)
+                self.out.append(span)
+                pos = span.end
+            elif text.startswith("/*", pos):
+                close = text.find("*/", pos + 2, end)
+                if close < 0:
+                    self.issue(pos, "unterminated block comment")
+                    self.out.append(CommentSpan("block", pos, end, pos + 2, end))
+                    pos = end
+                else:
+                    self.out.append(CommentSpan("block", pos, close + 2, pos + 2, close))
+                    pos = close + 2
+            else:
+                pos += 1
+        return self.result()
+
+
+# --- Vue and Svelte ------------------------------------------------------------------
+
+_SFC_OPEN = re.compile(r"<!--|<script(?=[\s>/])", re.IGNORECASE)
+_SFC_CLOSE = re.compile(r"</script[ \t\r\n\f]*>", re.IGNORECASE)
+_ATTR_NAME = re.compile(r"[^\s=/>\"']+")
+_ATTR_VALUE = re.compile(r"[^\s>\"']+")
+_JS_LANGS = {"": "javascript", "js": "javascript", "javascript": "javascript", "jsx": "jsx"}
+_TS_LANGS = {"ts": "typescript", "typescript": "typescript", "tsx": "tsx"}
+
+
+def _script_tag(text: str, i: int) -> tuple[dict[str, str], int]:
+    """Attributes of a ``<script`` tag from ``i``; return them and the index of ``>``.
+
+    The index is ``len(text)`` for an unterminated tag and points at ``/`` for
+    a self-closing one.
+    """
+    end = len(text)
+    attrs: dict[str, str] = {}
+    while i < end:
+        i = _SPACE.match(text, i).end()  # type: ignore[union-attr]
+        if i >= end or text[i] == ">" or text.startswith("/>", i):
+            return attrs, i
+        name = _ATTR_NAME.match(text, i)
+        if name is None:
+            i += 1
+            continue
+        i = _SPACE.match(text, name.end()).end()  # type: ignore[union-attr]
+        value = ""
+        if text.startswith("=", i):
+            i = _SPACE.match(text, i + 1).end()  # type: ignore[union-attr]
+            if i < end and text[i] in "\"'":
+                close = text.find(text[i], i + 1)
+                if close < 0:
+                    return attrs, end
+                value = text[i + 1 : close]
+                i = close + 1
+            else:
+                v = _ATTR_VALUE.match(text, i)
+                if v is not None:
+                    value = v.group()
+                    i = v.end()
+        attrs[name.group().lower()] = value
+    return attrs, end
+
+
+def script_blocks(text: str) -> tuple[tuple[int, int, str, int], ...]:
+    """``(content_start, content_end, lang, tag_start)`` of each ``<script>`` block.
+
+    ``lang`` is the lower-cased ``lang`` attribute (``""`` when absent);
+    ``content_end`` is ``-1`` for an unterminated block. ``<script>`` inside an
+    HTML comment does not count.
+    """
+    blocks: list[tuple[int, int, str, int]] = []
+    pos = 0
+    end = len(text)
+    while True:
+        m = _SFC_OPEN.search(text, pos)
+        if m is None:
+            break
+        if m.group() == "<!--":
+            close = text.find("-->", m.end())
+            if close < 0:
+                break
+            pos = close + 3
+            continue
+        attrs, i = _script_tag(text, m.end())
+        lang = attrs.get("lang", "").lower()
+        if i >= end:
+            blocks.append((end, -1, lang, m.start()))
+            break
+        if text.startswith("/>", i):
+            pos = i + 2
+            continue
+        content = i + 1
+        close_m = _SFC_CLOSE.search(text, content)
+        if close_m is None:
+            blocks.append((content, -1, lang, m.start()))
+            break
+        blocks.append((content, close_m.start(), lang, m.start()))
+        pos = close_m.end()
+    return tuple(blocks)
+
+
+def _lex_sfc(text: str, index: LineIndex) -> LexResult:
+    spans: list[Span] = []
+    issues: list[str] = []
+    partial = False
+    regions: list[tuple[int, int]] = []
+    for start, stop, lang, tag in script_blocks(text):
+        end = len(text) if stop < 0 else stop
+        if stop < 0:
+            partial = True
+            issues.append(f"line {index.line_of(tag)}: unterminated <script> block")
+        flavour = _JS_LANGS.get(lang) or _TS_LANGS.get(lang)
+        if flavour is None:
+            partial = True
+            issues.append(f"line {index.line_of(tag)}: <script lang={lang!r}> is not lexed")
+            continue
+        language = "typescript" if lang in _TS_LANGS else "javascript"
+        jsx = flavour in ("jsx", "tsx") or language == "javascript"
+        sub = _CLexer(text, start, end, index, language, jsx=jsx).run()
+        spans.extend(sub.spans)
+        issues.extend(sub.issues)
+        partial = partial or sub.partial
+        regions.append((start, end))
+    return LexResult(tuple(spans), partial, tuple(issues[: _MAX_ISSUES + 1]), tuple(regions))
+
+
+# --- Dispatch ------------------------------------------------------------------------
+
+_REQUIREMENTS = re.compile(r"(?:requirements|constraints)[^/]*\.txt")
+
+
+def family(language: str, path: str | None = None) -> str:
+    """The lexer family used for ``language`` (and ``path``, when it matters)."""
+    name = path.rsplit("/", 1)[-1] if path else ""
+    if name.endswith((".vue", ".svelte")):
+        return "sfc"
+    if language == "text":
+        return "requirements" if _REQUIREMENTS.fullmatch(name) else "none"
+    return {
+        "python": "python",
+        "javascript": "c",
+        "typescript": "c",
+        "go": "c",
+        "rust": "c",
+        "java": "c",
+        "kotlin": "c",
+        "shell": "shell",
+        "dockerfile": "dockerfile",
+        "sql": "sql",
+        "yaml": "yaml",
+        "toml": "toml",
+        "json": "json",
+        "jsonc": "jsonc",
+    }.get(language, "none")
+
+
+def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
+    """Lex ``text`` as ``language``; ``path`` selects JSX, Vue/Svelte and requirements.
+
+    Never raises: an internal failure is reported as a partial result.
+    """
+    if not text:
+        return _EMPTY
+    fam = family(language, path)
+    if fam == "none":
+        return _EMPTY
+    index = LineIndex(text)
+    end = len(text)
+    try:
+        if fam == "sfc":
+            return _lex_sfc(text, index)
+        if fam == "python":
+            return _PythonLexer(text, 0, end, index).run()
+        if fam == "c":
+            jsx = language == "javascript" or bool(path and path.endswith(".tsx"))
+            return _CLexer(text, 0, end, index, language, jsx=jsx).run()
+        if fam == "shell":
+            return _ShellLexer(text, 0, end, index).run()
+        if fam == "dockerfile":
+            return _DockerLexer(text, 0, end, index).run()
+        if fam == "sql":
+            return _SqlLexer(text, 0, end, index).run()
+        if fam == "yaml":
+            return _YamlLexer(text, 0, end, index).run()
+        if fam == "toml":
+            return _TomlLexer(text, 0, end, index).run()
+        if fam == "requirements":
+            return _RequirementsLexer(text, 0, end, index).run()
+        return _JsonLexer(text, 0, end, index, comments=fam == "jsonc").run()
+    except Exception as exc:  # the lexer must never raise on input
+        return LexResult((), True, (f"internal lexer error ({type(exc).__name__}); not lexed",))
+
+
+# --- Consumers -----------------------------------------------------------------------
+
+
+def flatten(result: LexResult) -> tuple[tuple[StringSpan, ...], tuple[CommentSpan, ...]]:
+    """Every string and comment span, nested ones included, each sorted by start."""
+    strings: list[StringSpan] = []
+    comments: list[CommentSpan] = []
+    pending: list[Span] = list(result.spans)
+    while pending:
+        span = pending.pop()
+        if isinstance(span, StringSpan):
+            strings.append(span)
+            for interp in span.interpolations:
+                pending.extend(interp.spans)
+        else:
+            comments.append(span)
+    strings.sort(key=lambda s: (s.start, s.end))
+    comments.sort(key=lambda s: (s.start, s.end))
+    return tuple(strings), tuple(comments)
+
+
+def _blank_ranges(
+    spans: tuple[Span, ...], *, comments_whole: bool = False
+) -> Iterator[tuple[int, int]]:
+    """Sorted, disjoint ranges to blank: span contents minus interpolations.
+
+    Recursion depth is bounded by :data:`MAX_DEPTH`.
+    """
+    for span in spans:
+        if isinstance(span, CommentSpan):
+            if comments_whole:
+                yield span.start, span.end
+            else:
+                yield span.content_start, span.content_end
+            continue
+        cursor = span.content_start
+        for interp in span.interpolations:
+            if interp.start > cursor:
+                yield cursor, min(interp.start, span.content_end)
+            yield from _blank_ranges(interp.spans, comments_whole=comments_whole)
+            cursor = max(cursor, interp.end)
+        if span.content_end > cursor:
+            yield cursor, span.content_end
+
+
+def _apply_blanks(text: str, ranges: Iterator[tuple[int, int]]) -> str:
+    out: list[str] = []
+    last = 0
+    for a, b in ranges:
+        a = max(a, last)
+        if b <= a:
+            continue
+        out.append(text[last:a])
+        out.append(_NON_BREAK.sub(" ", text[a:b]))
+        last = b
+    out.append(text[last:])
+    return "".join(out)
+
+
+def _outside(regions: tuple[tuple[int, int], ...], length: int) -> Iterator[tuple[int, int]]:
+    cursor = 0
+    for a, b in sorted(regions):
+        if a > cursor:
+            yield cursor, a
+        cursor = max(cursor, b)
+    if cursor < length:
+        yield cursor, length
+
+
+def _merge(*iters: Iterator[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    items = sorted(r for it in iters for r in it)
+    yield from items
+
+
+def mask(text: str, result: LexResult) -> str:
+    """``text`` with string and comment interiors blanked (newlines kept).
+
+    Delimiters stay, interpolation code stays visible (its own strings and
+    comments blanked), and for markup files everything outside ``regions``
+    is blanked. The result has the same length as ``text``.
+    """
+    ranges = _blank_ranges(result.spans)
+    if result.regions is not None:
+        ranges = _merge(ranges, _outside(result.regions, len(text)))
+    return _apply_blanks(text, ranges)
+
+
+def code_only(text: str, result: LexResult) -> str:
+    """Like :func:`mask`, but comments are blanked whole, markers included."""
+    ranges = _blank_ranges(result.spans, comments_whole=True)
+    if result.regions is not None:
+        ranges = _merge(ranges, _outside(result.regions, len(text)))
+    return _apply_blanks(text, ranges)

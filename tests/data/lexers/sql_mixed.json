@@ -1,0 +1,63 @@
+{
+ "input": "SELECT 'a''b', \"c\" -- d\n/* e /* f */ */ $$g$$;\n",
+ "issues": [],
+ "language": "sql",
+ "masked": "SELECT '    ', \"c\" --  \n/*           */ $$ $$;\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    7,
+    13
+   ],
+   "content": [
+    8,
+    12
+   ],
+   "kind": "plain",
+   "text": "'a''b'",
+   "type": "string"
+  },
+  {
+   "at": [
+    19,
+    23
+   ],
+   "content": [
+    21,
+    23
+   ],
+   "kind": "line",
+   "text": "-- d",
+   "type": "comment"
+  },
+  {
+   "at": [
+    24,
+    39
+   ],
+   "content": [
+    26,
+    37
+   ],
+   "kind": "block",
+   "text": "/* e /* f */ */",
+   "type": "comment"
+  },
+  {
+   "at": [
+    40,
+    45
+   ],
+   "content": [
+    42,
+    43
+   ],
+   "kind": "raw",
+   "text": "$$g$$",
+   "type": "string"
+  }
+ ]
+}

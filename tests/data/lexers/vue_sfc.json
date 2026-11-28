@@ -1,0 +1,29 @@
+{
+ "input": "<template><p>it's</p></template>\n<script lang=\"ts\">\nconst a = 'b'\n</script>\n",
+ "issues": [],
+ "language": "typescript",
+ "masked": "                                \n                  \nconst a = ' '\n         \n",
+ "partial": false,
+ "path": "C.vue",
+ "regions": [
+  [
+   51,
+   66
+  ]
+ ],
+ "spans": [
+  {
+   "at": [
+    62,
+    65
+   ],
+   "content": [
+    63,
+    64
+   ],
+   "kind": "plain",
+   "text": "'b'",
+   "type": "string"
+  }
+ ]
+}

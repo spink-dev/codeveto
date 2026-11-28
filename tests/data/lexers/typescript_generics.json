@@ -1,0 +1,37 @@
+{
+ "input": "function f<T>(x: Array<T>): T { return x[0] as T } // c\nconst s: string = 'q';\n",
+ "issues": [],
+ "language": "typescript",
+ "masked": "function f<T>(x: Array<T>): T { return x[0] as T } //  \nconst s: string = ' ';\n",
+ "partial": false,
+ "path": "a.ts",
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    51,
+    55
+   ],
+   "content": [
+    53,
+    55
+   ],
+   "kind": "line",
+   "text": "// c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    74,
+    77
+   ],
+   "content": [
+    75,
+    76
+   ],
+   "kind": "plain",
+   "text": "'q'",
+   "type": "string"
+  }
+ ]
+}

@@ -1,0 +1,51 @@
+{
+ "input": "const a = 'x\nconst b = `y${z\n",
+ "issues": [
+  "line 1: unterminated string",
+  "line 2: unterminated interpolation",
+  "line 2: unterminated string"
+ ],
+ "language": "javascript",
+ "masked": "const a = ' \nconst b = `   z\n",
+ "partial": true,
+ "path": "a.js",
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    10,
+    12
+   ],
+   "content": [
+    11,
+    12
+   ],
+   "kind": "plain",
+   "text": "'x",
+   "type": "string"
+  },
+  {
+   "at": [
+    23,
+    29
+   ],
+   "content": [
+    24,
+    29
+   ],
+   "interpolations": [
+    {
+     "at": [
+      27,
+      29
+     ],
+     "spans": [],
+     "text": "z\n"
+    }
+   ],
+   "kind": "template",
+   "text": "`y${z\n",
+   "type": "string"
+  }
+ ]
+}

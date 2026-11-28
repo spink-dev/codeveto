@@ -1,0 +1,65 @@
+{
+ "input": "val s = \"a $b ${c}\" + \"\"\"r $d\"\"\"\n",
+ "issues": [],
+ "language": "kotlin",
+ "masked": "val s = \"   b   c \" + \"\"\"   d\"\"\"\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    8,
+    19
+   ],
+   "content": [
+    9,
+    18
+   ],
+   "interpolations": [
+    {
+     "at": [
+      12,
+      13
+     ],
+     "spans": [],
+     "text": "b"
+    },
+    {
+     "at": [
+      16,
+      17
+     ],
+     "spans": [],
+     "text": "c"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"a $b ${c}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    22,
+    32
+   ],
+   "content": [
+    25,
+    29
+   ],
+   "interpolations": [
+    {
+     "at": [
+      28,
+      29
+     ],
+     "spans": [],
+     "text": "d"
+    }
+   ],
+   "kind": "raw",
+   "text": "\"\"\"r $d\"\"\"",
+   "type": "string"
+  }
+ ]
+}
