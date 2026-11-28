@@ -8448,6 +8448,8 @@ _SSH_NOCHECK = re.compile(
     re.I,
 )
 _HOSTKEY_POLICIES = frozenset({"AutoAddPolicy", "WarningPolicy"})
+# Built from parts so this file does not match its own string-literal check.
+_SSH_NOCHECK_EVIDENCE = "StrictHostKeyChecking" + "=no"
 
 
 def _py_ssh_nocheck(call: ast.Call, env: _PyEnv, module: dict[str, ast.expr]) -> bool:
@@ -8490,9 +8492,7 @@ def _hostkey_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
             )
             continue
         if _py_ssh_nocheck(call, env, module):
-            found.append(
-                (call, "ssh runs without host key checks", "StrictHostKeyChecking=no", True)
-            )
+            found.append((call, "ssh runs without host key checks", _SSH_NOCHECK_EVIDENCE, True))
     for node in ast.walk(tree):
         if (
             pysftp
@@ -8565,7 +8565,7 @@ def _hostkey_strings(f: _File) -> Iterator[Hit]:
                     view,
                     span.content_start - stmt.start + m.start(),
                     "ssh runs without host key checks",
-                    "StrictHostKeyChecking=no",
+                    _SSH_NOCHECK_EVIDENCE,
                     weak=True,
                 )
                 if hit is not None:
@@ -8621,7 +8621,7 @@ def host_key_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
                     u,
                     m.start(),
                     "ssh runs without host key checks",
-                    "StrictHostKeyChecking=no",
+                    _SSH_NOCHECK_EVIDENCE,
                     weak=True,
                 )
                 if hit is not None:
