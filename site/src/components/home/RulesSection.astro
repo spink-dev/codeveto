@@ -1,0 +1,106 @@
+---
+import { rulesSection } from '../../data/home';
+---
+
+<section class="block">
+  <div class="wrap">
+    <h2>{rulesSection.heading}</h2>
+    <p class="sub">{rulesSection.sub}</p>
+    <div class="rules">
+      {
+        rulesSection.packs.map((pack) => (
+          <a class="rule-row" href={pack.href}>
+            <div>
+              <h3>{pack.title}</h3>
+              <p>{pack.description}</p>
+            </div>
+            <div class="ids">
+              {pack.ids.map((id) => (
+                <span>{id}</span>
+              ))}
+            </div>
+            <div class="count">
+              <b>{pack.count}</b> rules
+            </div>
+          </a>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<style>
+  .rules {
+    margin-top: 48px;
+    border-top: 1px solid var(--ink);
+  }
+
+  .rule-row {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 6fr) 90px;
+    gap: 24px;
+    align-items: baseline;
+    padding: 18px 0;
+    border-bottom: 1px solid var(--line);
+    transition: background-color var(--duration-hover) ease;
+  }
+
+  .rule-row > * {
+    min-width: 0;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .rule-row:hover {
+      background: var(--bg-2);
+    }
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 1.0625rem;
+    font-weight: 500;
+  }
+
+  p {
+    margin: 4px 0 0;
+    color: var(--ink-3);
+    font-size: 0.9375rem;
+  }
+
+  .ids {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font: 400 0.8125rem/1.5 var(--font-mono);
+    color: var(--ink-2);
+  }
+
+  .ids span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .count {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+  }
+
+  .count b {
+    color: var(--ink);
+    font-weight: 500;
+    font-size: 1.0625rem;
+  }
+
+  @media (max-width: 1000px) {
+    .rule-row {
+      grid-template-columns: minmax(0, 1fr) 70px;
+    }
+
+    .ids {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+  }
+</style>

@@ -1,0 +1,114 @@
+---
+import Snippet from '../Snippet.astro';
+import { whereSection } from '../../data/home';
+
+const { integrations, defaultValue } = whereSection;
+---
+
+<section class="block">
+  <div class="wrap">
+    <h2>{whereSection.heading}</h2>
+    <p class="sub">{whereSection.sub}</p>
+    <div class="where" data-tabs>
+      <div class="where-list" role="tablist" aria-label="Integration" aria-orientation="vertical">
+        {
+          integrations.map((it) => (
+            <button
+              type="button"
+              role="tab"
+              id={`where-tab-${it.value}`}
+              aria-controls={`where-panel-${it.value}`}
+              aria-selected={it.value === defaultValue ? 'true' : 'false'}
+              tabindex={it.value === defaultValue ? 0 : -1}
+              data-value={it.value}
+            >
+              <b>{it.title}</b>
+              <span>{it.description}</span>
+            </button>
+          ))
+        }
+      </div>
+      {
+        integrations.map((it) => (
+          <div
+            class="where-panel"
+            role="tabpanel"
+            id={`where-panel-${it.value}`}
+            aria-labelledby={`where-tab-${it.value}`}
+            hidden={it.value !== defaultValue}
+          >
+            <Snippet title={it.bar.left} meta={it.bar.right} lines={it.lines} label={`${it.title} example`} />
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<script>
+  import '../../scripts/tabs';
+</script>
+
+<style>
+  .where {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+    gap: clamp(24px, 4vw, 56px);
+    margin-top: 48px;
+  }
+
+  .where-list {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .where-panel {
+    min-width: 0;
+  }
+
+  button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-md);
+    padding: 14px 16px;
+    cursor: pointer;
+    font: inherit;
+    color: var(--ink-2);
+    touch-action: manipulation;
+    transition:
+      background-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+
+  button b {
+    display: block;
+    font-weight: 500;
+    color: var(--ink);
+    font-size: 1rem;
+  }
+
+  button span {
+    font-size: 0.875rem;
+  }
+
+  button[aria-selected='true'] {
+    background: var(--bg-2);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    button:hover {
+      background: var(--bg-2);
+    }
+  }
+
+  @media (max-width: 1000px) {
+    .where {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

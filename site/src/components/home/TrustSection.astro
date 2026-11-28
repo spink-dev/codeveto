@@ -1,0 +1,129 @@
+---
+import InlineText from '../InlineText.astro';
+import { trustSection } from '../../data/home';
+
+const columns = [
+  { ...trustSection.configures, kind: 'pass' as const },
+  { ...trustSection.data, kind: 'veto' as const },
+];
+---
+
+<section class="block">
+  <div class="wrap">
+    <h2>{trustSection.heading}</h2>
+    <p class="sub">{trustSection.sub}</p>
+    <div class="trust">
+      {
+        columns.map((col) => (
+          <div>
+            <h3>{col.title}</h3>
+            <p class="note">{col.note}</p>
+            <ul>
+              {col.items.map((item) => (
+                <li>
+                  {col.kind === 'pass' ? (
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="var(--pass)"
+                      stroke-width="2.2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M5 12.5l4.5 4.5L19 7.5" />
+                    </svg>
+                  ) : (
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="var(--veto)"
+                      stroke-width="2.2"
+                      stroke-linecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M6 6l12 12M18 6L6 18" />
+                    </svg>
+                  )}
+                  <span>
+                    <InlineText text={item} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+    <p class="foot-note">{trustSection.footNote}</p>
+  </div>
+</section>
+
+<style>
+  .trust {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0;
+    margin-top: 48px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .trust > div {
+    padding: 28px 32px 32px;
+    min-width: 0;
+  }
+
+  .trust > div + div {
+    border-left: 1px solid var(--line-2);
+    background: var(--bg-2);
+  }
+
+  h3 {
+    margin: 0 0 4px;
+    font-size: 1.0625rem;
+    font-weight: 600;
+  }
+
+  .note {
+    margin: 0 0 20px;
+    color: var(--ink-3);
+    font-size: 0.9375rem;
+  }
+
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 12px;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    gap: 10px;
+    font-size: 0.9688rem;
+    line-height: 1.5;
+  }
+
+  li svg {
+    margin-top: 3px;
+  }
+
+  @media (max-width: 1000px) {
+    .trust {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .trust > div + div {
+      border-left: 0;
+      border-top: 1px solid var(--line-2);
+    }
+  }
+</style>

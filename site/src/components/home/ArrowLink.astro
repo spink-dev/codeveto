@@ -1,0 +1,28 @@
+---
+/** Text link with a trailing arrow that moves 4px on hover (fine pointers only). */
+interface Props {
+  href: string;
+}
+
+const { href } = Astro.props;
+---
+
+<a class="arrow-link" href={href}><slot /> <span aria-hidden="true">→</span></a>
+
+<style>
+  .arrow-link {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  span {
+    transition: transform var(--duration-hover) var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .arrow-link:hover span {
+      transform: translateX(4px);
+    }
+  }
+</style>

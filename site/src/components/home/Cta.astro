@@ -1,0 +1,29 @@
+---
+import CodeBlock from '../CodeBlock.astro';
+import { cta } from '../../data/home';
+---
+
+<section class="cta">
+  <div class="wrap">
+    <h2>{cta.heading}</h2>
+    <p class="sub">{cta.sub}</p>
+    <CodeBlock code={cta.command} label="Copy install command" class="cta-cmd" />
+  </div>
+</section>
+
+<style>
+  .cta {
+    padding: clamp(88px, 12vw, 152px) 0;
+    border-top: 1px solid var(--line);
+  }
+
+  h2 {
+    max-width: none;
+    font-size: clamp(2.2rem, 1.5rem + 2.4vw, 3.5rem);
+  }
+
+  .cta :global(.cta-cmd) {
+    max-width: 30rem;
+    margin-top: 32px;
+  }
+</style>

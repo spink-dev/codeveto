@@ -1,0 +1,111 @@
+---
+import InstallTabs from '../InstallTabs.astro';
+import ArrowLink from './ArrowLink.astro';
+import Terminal from './Terminal.astro';
+import { hero, installers, terminal } from '../../data/home';
+---
+
+<section class="hero wrap">
+  <div class="hero-head">
+    <a class="release" href={hero.release.href}
+      ><span class="dot" aria-hidden="true"></span>{hero.release.label}<span class="arr" aria-hidden="true">→</span></a
+    >
+    <h1>{hero.headline.map((row) => <span class="row">{row}{' '}</span>)}</h1>
+  </div>
+  <div class="hero-body">
+    <p class="lead">{hero.lead}</p>
+    <InstallTabs installers={installers} id="install" class="install" />
+    <div class="hero-links">
+      {hero.links.map((l) => <ArrowLink href={l.href}>{l.label}</ArrowLink>)}
+    </div>
+  </div>
+
+  <Terminal label={terminal.label} cwd={terminal.cwd} exitCode={terminal.exitCode} lines={terminal.lines} />
+</section>
+
+<style>
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    column-gap: clamp(32px, 5vw, 72px);
+    align-items: start;
+    padding: clamp(48px, 8vh, 96px) 0 clamp(72px, 10vh, 128px);
+  }
+
+  .hero > * {
+    min-width: 0;
+  }
+
+  .hero-head {
+    grid-column: 1 / -1;
+    margin-bottom: clamp(28px, 4vh, 44px);
+  }
+
+  h1 {
+    max-width: 17ch;
+    margin-bottom: 0;
+  }
+
+  .row {
+    display: block;
+  }
+
+  .release {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.875rem;
+    color: var(--ink-2);
+    padding: 5px 12px 5px 10px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-pill);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--pass);
+  }
+
+  .arr {
+    transition: transform var(--duration-hover) var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .release:hover .arr {
+      transform: translateX(3px);
+    }
+  }
+
+  .lead {
+    font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
+    line-height: 1.55;
+    color: var(--ink-2);
+    max-width: 34rem;
+    margin: 0 0 36px;
+    text-wrap: pretty;
+  }
+
+  .hero :global(.install) {
+    max-width: 30rem;
+  }
+
+  .hero-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    margin-top: 22px;
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+
+  @media (max-width: 1000px) {
+    .hero {
+      grid-template-columns: minmax(0, 1fr);
+      /* Not in the mockup, which has no row gap, so the stacked terminal touched the links. */
+      row-gap: 48px;
+    }
+  }
+</style>

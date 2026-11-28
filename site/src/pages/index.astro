@@ -1,0 +1,21 @@
+---
+import Base from '../layouts/Base.astro';
+import Hero from '../components/home/Hero.astro';
+import RulesSection from '../components/home/RulesSection.astro';
+import TrustSection from '../components/home/TrustSection.astro';
+import WhereSection from '../components/home/WhereSection.astro';
+import AiSection from '../components/home/AiSection.astro';
+import Cta from '../components/home/Cta.astro';
+---
+
+<Base
+  title="CodeVeto: veto risky changes before they merge"
+  description="CodeVeto checks every Git change against deterministic rules and blocks the merge when one fails. An optional AI pass has to quote the exact line behind every claim."
+>
+  <Hero />
+  <RulesSection />
+  <TrustSection />
+  <WhereSection />
+  <AiSection />
+  <Cta />
+</Base>

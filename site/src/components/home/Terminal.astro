@@ -1,0 +1,128 @@
+---
+/** Hero terminal: a static rendering of `codeveto review` text output. */
+import type { TermLine } from '../../data/home';
+
+interface Props {
+  label: string;
+  cwd: string;
+  exitCode: number;
+  lines: TermLine[];
+}
+
+const { label, cwd, exitCode, lines } = Astro.props;
+
+// Align the message column across all findings, as the CLI does per file.
+const ruleWidth = Math.max(0, ...lines.map((l) => (l.kind === 'finding' ? l.rule.length : 0))) + 2;
+---
+
+<figure class="term" aria-label={label}>
+  <div class="term-bar">
+    <span>{cwd}</span><span>exit <b>{exitCode}</b></span>
+  </div>
+  <pre tabindex="0" aria-label="Terminal output" data-lenis-prevent><code>{
+    lines.map((l) => {
+      switch (l.kind) {
+        case 'command':
+          return <span class="l"><span class="faint">$</span> {l.text}</span>;
+        case 'meta':
+          return <span class="l dim">{l.text}</span>;
+        case 'blank':
+          return <span class="l"> </span>;
+        case 'file':
+          return <span class="l file">{l.text}</span>;
+        case 'context':
+          return <span class="l dim"><span class="ln">{l.ln}</span>{'  '}{l.text}</span>;
+        case 'added':
+          return <span class="l add"><span class="ln">{l.ln}</span><span class="code">+ {l.text}</span></span>;
+        case 'finding':
+          return <span class="l"><span class="ln"></span>{'    '}<span class="x">✕</span> <span class="rid">{l.rule.padEnd(ruleWidth)}</span>{l.message}</span>;
+        case 'verdict':
+          return <span class="l"><span class="verdict">{l.label}</span>{l.text}</span>;
+      }
+    })
+  }</code></pre>
+</figure>
+
+<style>
+  .term {
+    margin: 0;
+    min-width: 0;
+    background: var(--term);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--term-line);
+    color: var(--term-ink);
+    overflow: hidden;
+    font: 400 0.8125rem/1.7 var(--font-mono);
+    font-variant-ligatures: none;
+    box-shadow: var(--term-shadow);
+  }
+
+  pre {
+    margin: 0;
+    padding: 18px 0 20px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+
+  /* Let line backgrounds span the widest line when the output scrolls sideways. */
+  code {
+    display: block;
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .l {
+    display: block;
+    padding: 0 18px;
+    white-space: pre;
+    min-height: 1.7em;
+  }
+
+  .dim {
+    color: var(--term-dim);
+  }
+
+  .faint {
+    color: var(--term-faint);
+  }
+
+  .file {
+    color: var(--term-ink);
+    font-weight: 500;
+  }
+
+  .ln {
+    display: inline-block;
+    width: 2.4ch;
+    text-align: right;
+    color: var(--term-faint);
+    margin-right: 1.4ch;
+    user-select: none;
+  }
+
+  .l.add {
+    background: var(--add);
+  }
+
+  .l.add .code {
+    color: var(--add-ink);
+  }
+
+  .x {
+    color: var(--x);
+  }
+
+  .rid {
+    color: var(--rid);
+  }
+
+  .verdict {
+    display: inline-block;
+    background: var(--x);
+    color: #160604;
+    font-weight: 500;
+    padding: 0 7px;
+    border-radius: 3px;
+    margin-right: 10px;
+  }
+</style>

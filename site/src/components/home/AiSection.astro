@@ -1,0 +1,33 @@
+---
+import Snippet from '../Snippet.astro';
+import { aiSection } from '../../data/home';
+---
+
+<section class="block">
+  <div class="wrap split">
+    <div>
+      <h2>{aiSection.heading}</h2>
+      <p class="sub">{aiSection.sub}</p>
+    </div>
+    <Snippet title={aiSection.command} exitCode={aiSection.exitCode} lines={aiSection.lines} label="AI review output" />
+  </div>
+</section>
+
+<style>
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: clamp(32px, 5vw, 72px);
+    align-items: start;
+  }
+
+  .split > * {
+    min-width: 0;
+  }
+
+  @media (max-width: 1000px) {
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
