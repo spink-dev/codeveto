@@ -2807,6 +2807,7 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
     index = ctx.line_index
     added = ctx.added_lines
     reported: set[int] = set()
+    quiet = ctx.file_class in _QUIET_SUPPRESSION_CLASSES
     for comment in ctx.comments():
         content = text[comment.content_start : comment.content_end]
         for m in _SUPPRESSION.finditer(content):
