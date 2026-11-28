@@ -101,10 +101,36 @@ _REFERENCE_MARKERS = _words(
     "ssm: arn:aws: op:// keyring encrypted: enc["
 )
 
-_PLACEHOLDER_WORDS = _words(
-    "example sample placeholder changeme change_me change-me changeit replace your insert "
-    "dummy fake redacted fixme todo notreal not_real not-a- mock test xxx *** ..."
+_PLACEHOLDER_WORDS = frozenset(
+    _words(
+        "example examples sample placeholder changeme changeit replace your insert dummy fake "
+        "redacted fixme todo notreal mock test"
+    )
 )
+"""Words that make a value a placeholder when one is a whole word of it (``my-test-key``)."""
+
+_PLACEHOLDER_STARTS = ("your", "insert", "replace", "enter")
+"""Word beginnings of instructions to the reader (``yourpassword``, ``insertkeyhere``)."""
+
+_PLACEHOLDER_MARKS = _words("change_me change-me not_real not-a- xxx *** ...")
+"""Placeholder text found anywhere in a value."""
+
+_DOLLAR_REFERENCE = re.compile(r"\$(?:[{(]|(?P<name>[A-Za-z_][A-Za-z0-9_]{0,80})$)")
+_BRACE_GROUP = re.compile(r"\{\{?[ \t]{0,3}[A-Za-z0-9_.\[\]'\"|: -]{0,80}[ \t]{0,3}\}?\}")
+
+
+def _has_placeholder_word(value: str) -> bool:
+    for word in name_segments(value):
+        if word in _PLACEHOLDER_WORDS or word.startswith(_PLACEHOLDER_STARTS):
+            return True
+    return False
+
+
+def _without(pattern: re.Pattern[str], value: str) -> str | None:
+    """``value`` without the matches of ``pattern``, or ``None`` if it has none."""
+    rest, count = pattern.subn("", value)
+    return rest if count else None
+
 
 DEFAULT_WORDS = frozenset(
     _words(
@@ -126,18 +152,23 @@ def is_placeholder(value: str) -> bool:
     if not stripped:
         return True
     lowered = stripped.lower()
-    if stripped[0] == "$" or (stripped[0] in "<[" and stripped[-1] in ">]"):
+    if stripped[0] in "<[" and stripped[-1] in ">]":
         return True
-    if "{" in stripped and "}" in stripped:
-        return True  # str.format, Go and Jinja templates
+    dollar = _DOLLAR_REFERENCE.match(stripped)
+    if dollar is not None and not looks_random(dollar.group("name") or ""):
+        return True  # ${VAR}, $(cmd), $VAR; "$x9fQ2xLm7Zr4" is a password that starts with $
     if any(marker in lowered for marker in _REFERENCE_MARKERS):
         return True
-    if any(word in lowered for word in _PLACEHOLDER_WORDS):
-        return True
-    if _FORMAT_SPEC.search(stripped):
+    if any(marker in lowered for marker in _PLACEHOLDER_MARKS) or _has_placeholder_word(stripped):
         return True
     if lowered in DEFAULT_WORDS:
         return True
+    # str.format, Go and Jinja fields and printf verbs fill a template, unless what is
+    # left around them is random material ("k9{Q2x}Lm7Zr4", "k9Q2x%40s7Zr4": a password).
+    for pattern in (_BRACE_GROUP, _FORMAT_SPEC):
+        rest = _without(pattern, stripped)
+        if rest is not None and not looks_random(rest, minimum=8):
+            return True
     core = stripped.strip("-_.*#=")
     return len(set(core)) <= 2
 
@@ -235,13 +266,43 @@ def name_segments(name: str) -> list[str]:
     return words
 
 
+_NAME_QUALIFIERS = frozenset(
+    _words(
+        "hash hashed digest checksum fingerprint sha sha1 sha256 sha512 md5 salt salted public "
+        "pub publishable placeholder example"
+    )
+)
+"""Words that make any name about a secret rather than one, wherever they stand."""
+
+
 def is_secret_name(name: str) -> bool:
-    """Does ``name`` say its value is a secret (and not about one, like ``token_url``)?"""
+    """Does ``name`` say its value is a secret (and not about one, like ``token_url``)?
+
+    The secret word must be the name's last subject: an excluded word after it
+    (``token_url``, ``password_reset_template``, ``api_key_id``) makes the name
+    about the secret, an excluded word before it does not
+    (``PAYMENT_PROVIDER_API_KEY``, ``S3_BUCKET_SECRET``). Hash, salt and
+    public words veto the name wherever they stand (``hashed_password``).
+    """
     segments = name_segments(name)
-    if not segments or any(s in _NAME_EXCLUDED for s in segments):
+    if not segments or any(s in _NAME_QUALIFIERS for s in segments):
         return False
+    ends: list[int] = []  # end offset in the joined name of each segment
+    for segment in segments:
+        ends.append((ends[-1] if ends else 0) + len(segment))
     joined = "".join(segments)
-    return "pwd" in segments or any(k in joined for k in _NAME_KEYWORDS)
+    last = -1  # end offset of the last secret word
+    for keyword in _NAME_KEYWORDS:
+        at = joined.rfind(keyword)
+        if at >= 0:
+            last = max(last, at + len(keyword))
+    for index, segment in enumerate(segments):
+        if segment == "pwd":
+            last = max(last, ends[index])
+    if last < 0:
+        return False
+    first_after = next(i for i, end in enumerate(ends) if end >= last)
+    return not any(s in _NAME_EXCLUDED for s in segments[first_after:])
 
 
 _PUBLIC_PREFIXES = _words(
