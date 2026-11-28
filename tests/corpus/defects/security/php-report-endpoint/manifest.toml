@@ -1,0 +1,18 @@
+description = "A prepared report query becomes an interpolated one, the heading echoes the request and a cookie is unserialized"
+
+[[files]]
+path = "public/report.php"
+old = "report.old.php.txt"
+new = "report.new.php.txt"
+
+[[hits]]
+rule = "security/sql-interpolation"
+line = 9
+
+[[hits]]
+rule = "security/xss-sink"
+line = 14
+
+[[hits]]
+rule = "security/unsafe-deserialization"
+line = 18

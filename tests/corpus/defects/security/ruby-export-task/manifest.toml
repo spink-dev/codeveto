@@ -1,0 +1,17 @@
+description = "A new export job builds its tar command in a string, skips TLS verification on upload and unmarshals stored state"
+
+[[files]]
+path = "lib/exports/nightly.rb"
+new = "export.new.rb.txt"
+
+[[hits]]
+rule = "security/shell-injection"
+line = 13
+
+[[hits]]
+rule = "security/tls-verification-disabled"
+line = 21
+
+[[hits]]
+rule = "security/unsafe-deserialization"
+line = 26

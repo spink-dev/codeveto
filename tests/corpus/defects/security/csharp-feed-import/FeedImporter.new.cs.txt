@@ -1,0 +1,28 @@
+using System.Net;
+using System.Net.Http;
+using System.Xml;
+
+namespace Shop.Import;
+
+public sealed class FeedImporter
+{
+    private readonly HttpClient _http;
+
+    public FeedImporter()
+    {
+        var handler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (message, cert, chain, errors) => true,
+        };
+        _http = new HttpClient(handler);
+    }
+
+    public async Task<XmlDocument> LoadAsync(Uri feed)
+    {
+        var body = await _http.GetStreamAsync(feed);
+        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse };
+        var doc = new XmlDocument();
+        doc.Load(XmlReader.Create(body, settings));
+        return doc;
+    }
+}
