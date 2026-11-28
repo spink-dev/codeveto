@@ -2709,6 +2709,10 @@ _EVAL_TEXT = {
     ),
 }
 _EVAL_TEXT["typescript"] = _EVAL_TEXT["javascript"]
+_JS_FUNCTION_ARG = re.compile(
+    r"\s*(?:async\b\s*)?(?:function\b|\([^()]{0,400}\)\s*(?::[^()=]{1,80})?=>|[A-Za-z_$][\w$]{0,63}\s*=>)"
+)
+"""A function expression: ``setTimeout(() => reject(new Error(`...${x}`)))`` runs no string."""
 
 
 def _eval_value(
@@ -2756,6 +2760,8 @@ def _eval_text(f: _File) -> Iterator[Hit]:
                 continue  # a method definition (JS/TS)
             name = m.group(role).replace("new", "").strip()
             a, b = args[-1] if name == "Function" else args[0]
+            if f.lang != "python" and _JS_FUNCTION_ARG.match(view.code, a, b):
+                continue
             found = _eval_value(f, view, env, a, b)
             if found is None or (role == "timer" and found[0] not in _BUILT):
                 continue

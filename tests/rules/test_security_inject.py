@@ -682,6 +682,20 @@ def test_vm_is_a_warning_and_string_timer_an_error() -> None:
     assert _hits("src/run.js", text) == [("eval", 3, "warning"), ("eval", 4, "error")]
 
 
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "() => reject(new Error(`Timeout of ${s} seconds`))",
+        "async (x): Promise<void> => done(`${x}`)",
+        "x => log(`tick ${x}`)",
+        "function () { log(`tick ${s}`); }",
+    ],
+)
+def test_a_timer_given_a_function_runs_no_string(arg: str) -> None:
+    text = f"function f(s, reject) {{\n  setTimeout({arg}, s * 1000);\n}}\n"
+    assert _hits("src/wait.ts", text) == []
+
+
 def test_express_route_callbacks_do_not_make_the_file_partial() -> None:
     text = "app.get('/f', (req, res) => {\n  res.json({ ok: true });\n});\n"
     assert not _partial(_review("src/routes.js", text))
