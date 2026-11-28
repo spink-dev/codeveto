@@ -266,6 +266,23 @@ BINDING = [
     ),
     (
         "shell-injection",
+        "src/run.c",
+        'void f(char *d) {\n  const char *cmd = "ls";\n  system(cmd);\n}\n',
+        "void f(char *d) {\n  const char *cmd = d;\n  system(cmd);\n}\n",
+        2,
+        3,
+    ),
+    (
+        "shell-injection",
+        "src/run.cpp",
+        'void f(const std::string &d) {\n  std::string cmd = "ls";\n  system(cmd.c_str());\n}\n',
+        'void f(const std::string &d) {\n  std::string cmd = "ls " + d;\n'
+        "  system(cmd.c_str());\n}\n",
+        2,
+        3,
+    ),
+    (
+        "shell-injection",
         "scripts/run.ps1",
         "function F($d) {\n  $c = 'dir'\n  cmd /c $c\n}\n",
         'function F($d) {\n  $c = "dir $d"\n  cmd /c $c\n}\n',

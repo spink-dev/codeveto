@@ -1720,6 +1720,22 @@ _SHELL_NEW = [
         'int backup() {\n    return std::system("tar czf backup.tgz data");\n}\n',
     ),
     bad(
+        "src/backup.cpp",
+        "int backup(const std::string &dir) {\n"
+        '    std::string cmd = "tar czf backup.tgz " + dir;\n'
+        "    return std::system(cmd.c_str());  // expect\n"
+        "}\n",
+        note="C++: a typed declaration is followed to the value it holds.",
+    ),
+    good(
+        "src/backup.c",
+        "int backup(void) {\n"
+        '    const char *cmd = "tar czf backup.tgz data";\n'
+        "    return system(cmd);\n"
+        "}\n",
+        note="C: a typed declaration bound only to a literal.",
+    ),
+    bad(
         "Sources/Backup.m",
         "int Backup(const char *cmd) {\n    return system(cmd);  // expect\n}\n",
     ),

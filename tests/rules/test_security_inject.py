@@ -974,3 +974,31 @@ def test_php_echo_follows_a_variable_to_request_input(binding: str, echo: str) -
 def test_php_echo_of_a_variable_not_holding_request_input_is_quiet(binding: str, echo: str) -> None:
     text = f"<?php\nif ($ok) {{\n  {binding}\n  {echo}\n}}\n"
     assert [h for h in _hits("public/a.php", text) if h[0] == "xss-sink"] == []
+
+
+@pytest.mark.parametrize(
+    ("path", "decl", "call"),
+    [
+        ("src/a.c", "char *cmd = d;", "system(cmd)"),
+        ("src/a.c", 'const char *cmd = getenv("CMD");', 'popen(cmd, "r")'),
+        ("src/a.c", "char * const cmd = d;", "system(cmd)"),
+        ("src/a.cpp", 'std::string cmd = std::string("ls ") + d;', "system(cmd.c_str())"),
+        ("src/a.cpp", "const auto &cmd = d;", "std::system(cmd)"),
+    ],
+)
+def test_c_typed_declaration_is_followed_to_its_value(path: str, decl: str, call: str) -> None:
+    text = f"void f(char *d) {{\n  {decl}\n  {call};\n}}\n"
+    assert ("shell-injection", 3, "error") in _hits(path, text)
+
+
+@pytest.mark.parametrize(
+    ("path", "decl", "call"),
+    [
+        ("src/a.c", 'const char *cmd = "ls -l";', "system(cmd)"),
+        ("src/a.c", 'static char cmd[16] = "ls";', "system(cmd)"),
+        ("src/a.cpp", 'const std::string cmd = "ls";', "system(cmd.c_str())"),
+    ],
+)
+def test_c_typed_declaration_of_a_literal_is_quiet(path: str, decl: str, call: str) -> None:
+    text = f"void f(char *d) {{\n  {decl}\n  {call};\n}}\n"
+    assert [h for h in _hits(path, text) if h[0] == "shell-injection"] == []

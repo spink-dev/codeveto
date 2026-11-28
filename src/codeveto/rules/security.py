@@ -867,6 +867,15 @@ _NEW_ASSIGN = re.compile(
     r"(?::\s*[\w$.<>\[\]?]{1,64}\s*)?(\+=|\.=|<<(?![-~\w])|:=|<-|=)(?![=>~])"
 )
 """An assignment in a 0.2.0 language: also ``my``/``local``/``def``, ``.=``, ``<<``, ``<-``."""
+_C_TYPED_ASSIGN = re.compile(
+    r"\A\s*(?:(?:const|static|volatile|register|extern|unsigned|signed|long|short|struct|"
+    r"enum|union|constexpr|inline|thread_local|mutable)\s{1,8}){0,6}"
+    r"(?:[A-Za-z_]\w{0,63}\s{0,4}::\s{0,4}){0,6}[A-Za-z_]\w{0,63}(?:\s{0,4}<[^;={}()]{0,200}>)?"
+    r"(?:\s{0,4}(?:\*{1,3}|&{1,2})\s{0,4}(?:const\s{1,4})?|\s{1,8})"
+    r"([A-Za-z_]\w{0,63})\s{0,4}(?:\[[^\]=;]{0,64}\]\s{0,4})?(=)(?![=>])"
+)
+"""A typed C/C++/Objective-C declaration with an initializer: ``const char *q = ...``,
+``std::string s = ...``, ``char buf[64] = ...``."""
 _C_DECLARERS = frozenset({"const", "let", "var", "val", "final"})
 _DECLARERS = _C_DECLARERS | {"my", "our", "local", "def"}
 _DEF_SCOPED = frozenset({"ruby", "elixir", "lua"})
@@ -948,10 +957,16 @@ def _walk(f: _File) -> Iterator[tuple[Statement, _Env]]:
                 pattern.extend(_pattern_names(code)[:64])
                 pattern = pattern if len(pattern) < 256 else None
         m = assign.match(code)
+        typed = False
+        if m is None and f.lang in _C_FAMILY:
+            m = _C_TYPED_ASSIGN.match(code)
+            typed = m is not None
         if m and not _CONTROL.match(code):
             end = len(code.rstrip().rstrip(";"))
             piece = _Piece(stmt, m.end(), max(end, m.end()))
-            declared = code.lstrip().split(None, 1)[0] in (_DECLARERS if new else _C_DECLARERS)
+            declared = typed or (
+                code.lstrip().split(None, 1)[0] in (_DECLARERS if new else _C_DECLARERS)
+            )
             env.bind(
                 m.group(1),
                 piece,
@@ -3156,6 +3171,12 @@ _RUBY_WORDS = re.compile(r"\s*%[wWiI][^\w\s]")
 """A Ruby word array (``%W[git log #{ref}]``): an argument vector, never a shell line."""
 
 
+_CPP_C_STR = re.compile(
+    r"\s{0,8}([A-Za-z_]\w{0,63})\s{0,4}\.\s{0,4}(?:c_str|data)\s{0,4}\(\s{0,4}\)\s{0,8}"
+)
+"""``s.c_str()``: the text of the ``std::string`` bound to ``s``."""
+
+
 def _shell_value_kind(
     f: _File, view: _View, env: _Env, a: int, b: int
 ) -> tuple[str, list[_Piece]] | None:
@@ -3170,8 +3191,12 @@ def _shell_value_kind(
         return None
     e = _expr(f, view, a, b)
     kind = _lkind(f, e)
+    name = e.rest.strip()
+    c_str = _CPP_C_STR.fullmatch(e.rest) if f.lang == "cpp" else None
+    if c_str is not None and env.lookup(c_str.group(1)):
+        kind, name = "variable", c_str.group(1)  # std::string s = ...; system(s.c_str())
     if kind == "variable":
-        pieces = env.lookup(e.rest.strip())
+        pieces = env.lookup(name)
         if pieces and f.lang == "ruby":
             pieces = [
                 p for p in pieces if not _RUBY_WORDS.match(f.view(p.stmt).text[p.start : p.end])
