@@ -201,6 +201,7 @@ def _publish(environ: Mapping[str, str], report_path: str, out: Output, sleep: S
     checked = read_checked_report(report_path, event, environ)
     if checked.report is None:
         out.body = failure_body(checked)
+        out.body_in_summary = not checked.summarized
         out.warn(checked.problem or "no report")
         if event.is_pull_request and comment:
             _sticky_failure(environ, event, out, sleep)

@@ -532,6 +532,8 @@ def test_failed_prepare_updates_the_sticky_with_its_message(run: Run) -> None:
     assert "CodeVeto did not complete" in sticky.body["body"]
     assert "pull_request.head.sha" in sticky.body["body"]
     assert not run.forge.calls_to("POST", f"{PR}/reviews")
+    # The prepare step wrote "did not complete" to the job summary itself.
+    assert "CodeVeto did not complete" not in run.summary
 
 
 # --- events without a pull request ----------------------------------------------------

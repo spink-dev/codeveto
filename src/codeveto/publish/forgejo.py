@@ -117,6 +117,7 @@ def _publish(environ: Mapping[str, str], report_path: str, out: Output, sleep: S
     kept: list[Mapping[str, Any]] = []
     if checked.report is None:
         out.warn(checked.problem or "no report")
+        out.body_in_summary = not checked.summarized
         body = failure_body(checked)
     else:
         report = checked.report

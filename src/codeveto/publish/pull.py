@@ -42,11 +42,16 @@ SUMMARY_MARKER = "<!-- codeveto:summary -->"
 
 @dataclass(frozen=True, slots=True)
 class Checked:
-    """The outcome of reading the report: ``report`` set, or ``problem`` saying why not."""
+    """The outcome of reading the report: ``report`` set, or ``problem`` saying why not.
+
+    ``summarized``: the action's failed prepare step already wrote the reason
+    to the job summary, so ``publish`` must not write it again.
+    """
 
     report: dict[str, Any] | None
     problem: str | None
     missing: bool = False
+    summarized: bool = False
 
 
 def read_checked_report(
@@ -57,7 +62,8 @@ def read_checked_report(
     When the action's prepare step did not get to the review
     (``CODEVETO_PREPARE_STATUS`` present and not ``review``), any file at
     ``path`` is ignored and the outcome is "did not complete" with the prepare
-    step's message. The outcome is also written as the step output
+    step's message (``summarized`` when that step failed: it wrote the job
+    summary itself). The outcome is also written as the step output
     ``report-status`` (``ok``, ``missing`` or ``rejected``) when
     ``$GITHUB_OUTPUT`` is set, so the action's last step can fail a run whose
     report was rejected.
@@ -65,7 +71,12 @@ def read_checked_report(
     env = environ or {}
     if "CODEVETO_PREPARE_STATUS" in env and env["CODEVETO_PREPARE_STATUS"] != "review":
         message = " ".join(env.get("CODEVETO_PREPARE_MESSAGE", "").split())
-        checked = Checked(None, message or "the review was not prepared", missing=True)
+        checked = Checked(
+            None,
+            message or "the review was not prepared",
+            missing=True,
+            summarized=env["CODEVETO_PREPARE_STATUS"] == "fail",
+        )
     elif not os.path.isfile(path):
         checked = Checked(None, "the review wrote no report", missing=True)
     else:

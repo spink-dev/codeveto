@@ -39,6 +39,8 @@ class Output:
         self.stderr = stderr or sys.stderr
         self.warnings: list[str] = []
         self.body: str | None = None
+        # False when an earlier step already wrote ``body``'s message to the job summary.
+        self.body_in_summary = True
 
     def warn(self, message: str) -> None:
         """Record a publishing warning (trusted text; it is escaped when written)."""
@@ -57,7 +59,7 @@ class Output:
 
     def _summary_text(self) -> str:
         parts: list[str] = []
-        if self.body:
+        if self.body and self.body_in_summary:
             parts.append(self.body.rstrip("\n"))
         if self.warnings:
             parts += ["", "**Publishing warnings**", ""]

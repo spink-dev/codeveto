@@ -331,7 +331,13 @@ def test_bootstrap_runs_the_cli_from_source(tmp_path: Path) -> None:
 
 
 def _simulate(  # type: ignore[no-untyped-def]
-    forge: Forge, event: dict[str, Any], name: str, *, review_run: str | None = None, **inputs: str
+    forge: Forge,
+    event: dict[str, Any],
+    name: str,
+    *,
+    review_run: str | None = None,
+    prepare_run: str | None = None,
+    **inputs: str,
 ):
     temp = forge.tmp / "runner-temp"
     temp.mkdir(exist_ok=True)
@@ -344,8 +350,9 @@ def _simulate(  # type: ignore[no-untyped-def]
         "GITHUB_API_URL": "http://127.0.0.1:9",  # nothing listens: publishing fails
     }
     action_data = load(ACTION)
-    if review_run is not None:
-        next(s for s in action_data["runs"]["steps"] if s.get("id") == "review")["run"] = review_run
+    for step_id, run in (("review", review_run), ("prepare", prepare_run)):
+        if run is not None:
+            next(s for s in action_data["runs"]["steps"] if s.get("id") == step_id)["run"] = run
     result = run_composite(
         action_data,
         inputs=inputs,
@@ -482,4 +489,17 @@ def test_failed_prepare_still_publishes_its_reason(
     assert "review" in result.skipped and "publish" not in result.skipped
     assert result.outputs["publish"]["report-status"] == "missing"
     assert result.final == 2
-    assert "CodeVeto did not complete" in summary
+    # Prepare wrote the reason; publish does not repeat it.
+    assert summary.count("CodeVeto did not complete") == 1
+    assert summary.startswith(f"### CodeVeto did not complete\n\n{action.SHALLOW_FIX}")
+
+
+@BASH
+def test_crashed_prepare_is_reported_once_by_publish(forge: Forge) -> None:
+    # A prepare step that dies before writing its outputs leaves the summary to publish.
+    result, text = _simulate(
+        forge, _merge_group(forge, forge.base), "merge_group", prepare_run="exit 1\n"
+    )
+    assert result.final == 2
+    assert text.count("CodeVeto did not complete") == 1
+    assert "the review was not prepared" in text
