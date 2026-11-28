@@ -1,0 +1,37 @@
+#pragma once
+
+#include <alloca.h>
+#include <cstddef>
+#include <vector>
+
+using namespace std;
+
+namespace linalg {
+
+class Matrix {
+public:
+    Matrix(size_t rows, size_t cols) : rows_(rows), cols_(cols), data_(rows * cols) {}
+
+    double &at(size_t r, size_t c) { return data_[r * cols_ + c]; }
+    double at(size_t r, size_t c) const { return data_[r * cols_ + c]; }
+
+    size_t rows() const { return rows_; }
+    size_t cols() const { return cols_; }
+
+    double trace_scratch() const {
+        double *diag = static_cast<double *>(alloca(rows_ * sizeof(double)));
+        double sum = 0;
+        for (size_t i = 0; i < rows_ && i < cols_; ++i) {
+            diag[i] = at(i, i);
+            sum += diag[i];
+        }
+        return sum;
+    }
+
+private:
+    size_t rows_;
+    size_t cols_;
+    vector<double> data_;
+};
+
+}  // namespace linalg

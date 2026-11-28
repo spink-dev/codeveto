@@ -1,0 +1,13 @@
+description = "A new header pulls all of std into every includer and takes a row-sized buffer from the stack"
+
+[[files]]
+path = "include/linalg/matrix.hpp"
+new = "matrix.new.hpp.txt"
+
+[[hits]]
+rule = "cpp/using-namespace-in-header"
+line = 7
+
+[[hits]]
+rule = "cpp/alloca"
+line = 22
