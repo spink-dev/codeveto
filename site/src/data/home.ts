@@ -35,7 +35,32 @@ export const installers: Installer[] = [
   { value: 'pip', label: 'pip', command: 'pip install codeveto' },
 ];
 
-/* Hero terminal: the text output format from SPEC section 8 */
+/*
+ * Hero terminal: the text output format from SPEC section 8.
+ *
+ * The demo is plain JSON-compatible data, so a later task can generate it from the real CLI
+ * (demo.json from scripts/site_data.py) and replace `terminal` with the parsed file:
+ *
+ *   {
+ *     "label": "Example: codeveto review output for a pull request",  // figure's accessible name
+ *     "cwd": "~/acme/api",                                            // title bar, left
+ *     "exitCode": 1,                                                  // title bar, right; 1 stamps the veto mark
+ *     "lines": [ TermLine, ... ]                                      // printed lines, in order
+ *   }
+ *
+ * One TermLine per printed line. `kind` picks the styling, never the text:
+ *   command  { text }           the invocation without the "$ " prompt; typed on playback; first line
+ *   meta     { text }           run summary (version, revisions, counts, timing)
+ *   blank    {}                 an empty line
+ *   file     { text }           a file header
+ *   context  { ln, text }       an unchanged line with its line number
+ *   added    { ln, text }       an added line, without the leading "+ "
+ *   finding  { rule, message }  a finding under the line above; rule IDs are padded to align
+ *   verdict  { label, text }    the verdict pill label (e.g. "VETOED") and the summary after it
+ *
+ * Playback (TerminalPlayback.tsx): the command types, every later line appears 70 ms after
+ * the previous one, and the verdict line gets the stamp when exitCode is 1.
+ */
 
 export type TermLine =
   | { kind: 'command'; text: string }
@@ -47,7 +72,14 @@ export type TermLine =
   | { kind: 'finding'; rule: string; message: string }
   | { kind: 'verdict'; label: string; text: string };
 
-export const terminal = {
+export type TerminalDemo = {
+  label: string;
+  cwd: string;
+  exitCode: number;
+  lines: TermLine[];
+};
+
+export const terminal: TerminalDemo = {
   label: 'Example: codeveto review output for a pull request',
   cwd: '~/acme/api',
   exitCode: 1,
