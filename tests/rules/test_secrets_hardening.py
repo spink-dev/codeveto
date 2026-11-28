@@ -309,10 +309,10 @@ def test_google_key_public_only_by_its_own_name(line: str, reported: bool) -> No
         ("host=db.acme.io dbname=app user=app password={pw}", False),  # not ;-separated
         ("password={pw}", False),
         ("mysql://app:{pw}@x@db.acme.io/app", True),
-        ("postgres://app:Contest-9fQ2xLm7Zr@db.acme.io/app", True),
-        ("postgres://app:$x9fQ2xLm7Zr4Kp@db.acme.io/app", True),
-        ("postgres://app:k9{{Q2x}}Lm7Zr4Kp@db.acme.io/app", True),
-        ("postgres://app:k9Q2x%40s7Zr4Kp@db.acme.io/app", True),
+        ("postgres://app:" + "Contest-9fQ2xLm7Zr@db.acme.io/app", True),
+        ("postgres://app:" + "$x9fQ2xLm7Zr4Kp@db.acme.io/app", True),
+        ("postgres://app:" + "k9{{Q2x}}Lm7Zr4Kp@db.acme.io/app", True),
+        ("postgres://app:" + "k9Q2x%40s7Zr4Kp@db.acme.io/app", True),
         ("postgres://app:{{password}}@db.acme.io/app", False),
         ("postgres://app:my-test-password@db.acme.io/app", False),
         # Prose describing the form: "host..." is one label, and "value." a word.
