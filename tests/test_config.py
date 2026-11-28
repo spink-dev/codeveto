@@ -1428,6 +1428,20 @@ def test_non_waivable_ignore_paths(pattern: str, selector: str, problem: str | N
         ("docs/[A-Z]LAUDE.md", "docs/CLAUDE.md"),
         ("lib/*/GEMINI.md", "lib/x/GEMINI.md"),
         ("x/**/.mcp.json", "x/.mcp.json"),
+        # The agent pack's other instruction and tool-config files (agent-config class)
+        (".kiro/steering/rules.md", ".kiro/steering/rules.md"),
+        (".kiro/**", ".kiro/x"),
+        ("CONVENTIONS.md", "CONVENTIONS.md"),
+        (".rules", ".rules"),
+        (".cursor/mcp.json", ".cursor/mcp.json"),
+        (".envrc", ".envrc"),
+        ("opencode.jsonc", "opencode.jsonc"),
+        (".vscode/launch.json", ".vscode/launch.json"),
+        (".run/*.run.xml", ".run/.run.xml"),
+        ("web/.roo/rules/style.md", "web/.roo/rules/style.md"),
+        ("pkg/CLAUDE.local.md", "pkg/CLAUDE.local.md"),
+        ("services/api/.envrc", "services/api/.envrc"),
+        ("app/.opencode/agent/*.md", "app/.opencode/agent/.md"),
     ],
 )
 def test_protected_paths_beyond_the_probes_are_refused(pattern: str, witness: str) -> None:
@@ -1470,6 +1484,9 @@ def test_nothing_under_github_may_be_ignored_for_non_waivable_rules(
         "spec/fixtures/github/workflow.yml",
         "tests/corpus/defects/agent/**",
         "examples/demo/head/.github.txt",
+        # .rules and CONVENTIONS.md are protected at the top level only
+        "docs/CONVENTIONS.md",
+        "tests/fixtures/.rules",
     ],
 )
 def test_fixture_ignores_of_non_waivable_rules_stay_valid(pattern: str) -> None:
