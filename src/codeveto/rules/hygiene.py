@@ -868,14 +868,7 @@ def binary_file(ctx: FileContext) -> Iterator[Hit]:
     tier = _binary_tier(ctx)
     if tier is not None:
         severity, message = tier
-        yield _tiered(Hit(None, message=message), severity)
-
-
-def _tiered(hit: Hit, severity: Severity) -> Hit:
-    """``hit`` at ``severity`` when that is below the rule's own (transitional shim)."""
-    if severity is Severity.ERROR or "severity" not in Hit.__dataclass_fields__:
-        return hit
-    return Hit(hit.line, message=hit.message, severity=severity)  # type: ignore[call-arg]
+        yield Hit(None, message=message, severity=None if severity is Severity.ERROR else severity)
 
 
 # --- TODOs and commented-out code ----------------------------------------------------------

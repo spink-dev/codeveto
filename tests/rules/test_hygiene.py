@@ -86,8 +86,7 @@ def test_binary_tiers(severity: str, path: str, mode: str, flags: frozenset[str]
     result = _review(_binary(path, mode=mode, flags=flags))
     found = [f for f in result.findings if f.rule == "hygiene/binary-file"]
     assert len(found) == 1
-    if "severity" in __import__("codeveto.rules.base", fromlist=["Hit"]).Hit.__dataclass_fields__:
-        assert found[0].severity == severity
+    assert found[0].severity == severity
     assert result.coverage[0].status is CoverageStatus.CHECKED
 
 
