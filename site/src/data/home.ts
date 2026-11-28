@@ -230,8 +230,8 @@ export const whereSection = {
   ] satisfies Integration[],
 };
 
-/** Pinned actions/checkout used in the workflow snippet. */
-const CHECKOUT_PIN = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
+/** Pinned actions/checkout used in the workflow snippet (the comment comes from SPEC 10.4). */
+const CHECKOUT_PIN = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
 
 /** The release the Action snippet pins to, or null before the first release. */
 export type ActionPin = { commit: string; version: string } | null;
@@ -247,22 +247,17 @@ export function actionWorkflow(pin: ActionPin): string {
     '  pull_request_target:',
     '  merge_group:',
     'permissions: {}',
+    'concurrency: { group: codeveto-${{ github.event.pull_request.number || github.ref }}, cancel-in-progress: true }',
     'jobs:',
     '  review:',
     '    name: codeveto / review',
     '    runs-on: ubuntu-latest',
-    '    permissions:',
-    '      contents: read',
-    '      pull-requests: write',
+    '    permissions: { contents: read, pull-requests: write }',
     '    steps:',
-    `      - uses: ${CHECKOUT_PIN}`,
-    '        with:',
-    '          fetch-depth: 0',
-    '          persist-credentials: false',
+    `      - uses: ${CHECKOUT_PIN}   # base branch only`,
+    '        with: { fetch-depth: 0, persist-credentials: false, submodules: false, lfs: false }',
     `      - uses: ${action}`,
-    '        with:',
-    '          fail-on: error        # or: warning',
-    '          ai: claude            # optional, needs ANTHROPIC_API_KEY',
+    '        with: { fail-on: error }',
   ].join('\n');
 }
 
