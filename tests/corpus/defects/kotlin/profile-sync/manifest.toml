@@ -1,0 +1,26 @@
+description = "A blocking refresh asserts the profile is non-null, the upload runs in GlobalScope and swallows failures, and delete ships as TODO()"
+
+[[files]]
+path = "app/src/main/kotlin/com/example/profile/ProfileRepository.kt"
+old = "ProfileRepository.old.kt.txt"
+new = "ProfileRepository.new.kt.txt"
+
+[[hits]]
+rule = "kotlin/run-blocking"
+line = 30
+
+[[hits]]
+rule = "kotlin/not-null-assertion"
+line = 31
+
+[[hits]]
+rule = "kotlin/global-scope"
+line = 36
+
+[[hits]]
+rule = "kotlin/empty-catch"
+line = 39
+
+[[hits]]
+rule = "kotlin/todo-call"
+line = 44

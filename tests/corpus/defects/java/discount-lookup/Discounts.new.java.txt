@@ -1,0 +1,60 @@
+package com.example.pricing;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/** Discount codes and the percentage they take off. */
+public final class Discounts {
+    private final Map<Code, BigDecimal> rates = new HashMap<>();
+
+    public void register(String code, BigDecimal percent) {
+        rates.put(new Code(code), percent);
+    }
+
+    public BigDecimal rateFor(String code) {
+        if (code == "STAFF") {
+            return new BigDecimal("30");
+        }
+        return rates.getOrDefault(new Code(code), BigDecimal.ZERO);
+    }
+
+    public void loadFrom(Path file) {
+        try {
+            for (String line : Files.readAllLines(file)) {
+                String[] parts = line.split("=", 2);
+                register(parts[0], new BigDecimal(parts[1]));
+            }
+        } catch (IOException e) {
+        }
+        if (rates.isEmpty()) {
+            System.exit(3);
+        }
+    }
+
+    public BigDecimal parseRate(String raw) {
+        try {
+            return new BigDecimal(raw);
+        } catch (NumberFormatException e) {
+            e.printStackTrace();
+            return BigDecimal.ZERO;
+        }
+    }
+
+    static final class Code {
+        private final String value;
+
+        Code(String value) {
+            this.value = Objects.requireNonNull(value).strip();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Code other && value.equalsIgnoreCase(other.value);
+        }
+    }
+}
