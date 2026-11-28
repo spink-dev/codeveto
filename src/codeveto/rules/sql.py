@@ -180,6 +180,10 @@ _KEYWORDS = frozenset(
 )
 
 
+def _ups(st: list[_Tok]) -> set[str]:
+    return {t.up for t in st}
+
+
 def _table_ref(tokens: list[_Tok], i: int) -> int | None:
     """Index after a (dotted) table name and optional alias at ``i``, or ``None``."""
     if i >= len(tokens) or not tokens[i].is_name or tokens[i].up in _CLAUSE_WORDS:
@@ -324,9 +328,9 @@ def _analyse(
         yield _Finding("delete", *whole, _evidence(st[:_EVIDENCE_TOKENS]), "DELETE without WHERE")
     elif head == "UPDATE" and _update_all(st, code):
         yield _Finding("update", *whole, _evidence(st[:_EVIDENCE_TOKENS]), "UPDATE without WHERE")
-    elif head == "TRUNCATE":
+    elif head == "TRUNCATE" and len(st) > 1:
         yield _Finding("truncate", *whole, _evidence(st[:_EVIDENCE_TOKENS]), "TRUNCATE")
-    elif head == "GRANT" and len(st) > 1 and st[1].up == "ALL":
+    elif head == "GRANT" and len(st) > 1 and st[1].up == "ALL" and {"ON", "TO"} <= _ups(st):
         yield _Finding("grant", *whole, _evidence(st[:_EVIDENCE_TOKENS]), "GRANT ALL")
     elif head == "DROP":
         names = _dropped_tables(st)
@@ -430,6 +434,10 @@ def _code_statements(ctx: FileContext) -> Iterator[list[_Tok]]:
         if span.interpolations or span.kind not in ("plain", "raw", "template"):
             continue
         content = text[span.content_start : span.content_end]
+        if span.kind != "raw":
+            # Same-length stand-ins for escaped line breaks, so a "--" comment
+            # inside the literal ends where the SQL line does.
+            content = content.replace("\\n", " \n").replace("\\r", "  ").replace("\\t", "  ")
         if not _CODE_START.match(content) or not _call_argument(masked, span.start, span.end):
             continue
         result = lexers.lex(content, "sql")
