@@ -1,0 +1,566 @@
+"""Generate the website's data from the real CLI (SPEC 12 "Data").
+
+Usage:
+    uv run python scripts/site_data.py [--check] [--out DIR]
+
+Writes two files into ``site/src/data/`` (or ``--out DIR``):
+
+- ``demo.json``: the home page terminal (the ``TerminalDemo`` shape in
+  ``site/src/data/home.ts``). The demo repository in ``examples/demo/`` is
+  committed into a temporary Git repository with the identity and dates of its
+  ``manifest.toml`` (so the short commit IDs are stable), and the manifest's
+  command runs as ``python -m codeveto`` twice: ``--format json`` and
+  ``--format text --color never``, with ``PYTHONIOENCODING=utf-8``, a fixed
+  ``COLUMNS``, ``CODEVETO_DETERMINISTIC=1`` and an isolated home directory and
+  Git config. The terminal lines are parsed from the text output and checked
+  against the JSON report.
+- ``rules.json``: every registered rule with its metadata, its examples
+  rendered as diffs (expected hit lines marked) and the packs with their rule
+  counts by severity. Secret values in examples are replaced by the engine's
+  redaction marker: each example is reviewed by the engine, and every secret
+  any hit marks (``Hit.redact``, resolved by ``codeveto.redact``) is redacted
+  in every example, so a value redacted in one example is hidden everywhere.
+  Token-shaped values the engine does not report (a fake with a bad checksum,
+  say) are redacted too, by provider prefix, so the website never prints a
+  string that looks like a credential (a provider prefix or a JWT shape).
+
+``--check`` regenerates both files in memory and exits 1 with a diff summary
+when the committed files differ. Two runs produce byte-identical files.
+Standard library only (plus the ``codeveto`` package from ``src/``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import difflib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from codeveto import redact, rules  # noqa: E402
+from codeveto.cli_rules import meta_dict  # noqa: E402
+from codeveto.engine import DefaultPolicy, review  # noqa: E402
+from codeveto.model import FileChange, FileKind, Side, git_lines  # noqa: E402
+from codeveto.render import safe  # noqa: E402
+from codeveto.rules.base import Change, Example, Registry, Severity  # noqa: E402
+from codeveto.rules.examples import example_changeset, load_examples  # noqa: E402
+
+DEMO = ROOT / "examples" / "demo"
+DATA = ROOT / "site" / "src" / "data"
+COLUMNS = "100"
+SEVERITIES = ("error", "warning", "note")
+
+# Website copy for each pack, in page order. A pack registered without an entry
+# here fails the run, so a new pack never reaches the site without a description.
+PACKS: dict[str, tuple[str, str]] = {
+    "secrets": (
+        "Secrets",
+        "Credentials by provider format, private keys, credential files, .env files with real "
+        "values, credentials in URLs and high-entropy assignments. Values are always redacted.",
+    ),
+    "security": (
+        "Security",
+        "Injection and unsafe calls across languages: SQL, shell, eval, deserialization, TLS "
+        "verification, archive extraction, XSS sinks, CSRF, cookies, JWT, CORS and weak crypto.",
+    ),
+    "agent": (
+        "Agent and prompt safety",
+        "Text aimed at AI reviewers, injection phrases, hidden Unicode, confusable identifiers, "
+        "and edits to agent instructions, tool settings, CodeVeto config and CODEOWNERS.",
+    ),
+    "ci": (
+        "CI",
+        "GitHub Actions and Forgejo workflows: untrusted checkouts, script injection, unpinned "
+        "actions, permissions, persisted credentials, untrusted artifacts and disabled checks.",
+    ),
+    "deps": (
+        "Dependencies",
+        "Install scripts, Git and URL dependencies, registry overrides, lockfile source changes, "
+        "manifest and lockfile mismatches, submodules and unpinned versions.",
+    ),
+    "tests": (
+        "Tests",
+        "Focused or skipped tests, removed or tautological assertions, deleted tests, test-only "
+        "branches in source, lowered coverage thresholds and source changed without tests.",
+    ),
+    "python": ("Python", "Bug patterns in Python code."),
+    "js": ("JavaScript and TypeScript", "Bug patterns in JavaScript, TypeScript, JSX and TSX."),
+    "go": ("Go", "Bug patterns in Go code."),
+    "rust": ("Rust", "Bug patterns in Rust code."),
+    "shell": ("Shell", "Bug patterns in shell scripts."),
+    "docker": ("Docker", "Risky Dockerfile and Containerfile instructions."),
+    "sql": ("SQL", "Destructive and risky SQL statements, in .sql files and in code."),
+    "config": ("Config files", "JSON, JSONC, TOML and YAML syntax errors and duplicate keys."),
+    "hygiene": (
+        "Hygiene",
+        "Conflict markers, NUL bytes, debug artifacts, large and binary files, symlinks, TODOs, "
+        "blanket suppressions, weakened lint and type gates, generated or minified edits.",
+    ),
+}
+
+# Token shapes the website never prints, even when no rule reports them (a fake
+# with a bad checksum, for example): a provider prefix followed by token
+# characters. A run of one repeated character ("ghp_xxxx...") is an obvious
+# placeholder and stays readable.
+# Anything shaped like a provider credential is hidden on the website, even
+# zero- or X-filled documentation samples: secret scanners (GitHub push
+# protection among them) flag the shape, not whether the value is live.
+_TOKEN_SHAPES = re.compile(
+    r"(?:gh[pousr]_|github_pat_|glpat-|glrt-|xox[abposr]-|xapp-|[sr]k_live_|[sr]k_test_|sk-ant-"
+    r"|sk-proj-|sk-svcacct-|npm_|pypi-|AIza|AKIA|ASIA)[A-Za-z0-9_\-]{10,}"
+    r"|https?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/\-]{8,}"
+    r"|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
+)
+
+
+class SiteDataError(Exception):
+    """The demo or the rule data could not be generated as specified."""
+
+
+# --- shared ------------------------------------------------------------------------
+
+
+def _encode(value: object, depth: int) -> str:
+    # Indented like ``json.dumps(indent=2)``, except that a diff line (a dict with
+    # "op") stays on one line: rules.json is mostly diff lines.
+    pad = "  " * depth
+    if isinstance(value, dict) and value and "op" not in value:
+        items = [f"{pad}  {json.dumps(k)}: {_encode(v, depth + 1)}" for k, v in value.items()]
+        return "{\n" + ",\n".join(items) + f"\n{pad}}}"
+    if isinstance(value, list) and value:
+        items = [f"{pad}  {_encode(v, depth + 1)}" for v in value]
+        return "[\n" + ",\n".join(items) + f"\n{pad}]"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def dump(data: object) -> str:
+    """The JSON text of ``data`` as committed, with a final newline; unsafe characters escaped."""
+    return safe.json_text(_encode(data, 0)) + "\n"
+
+
+# --- demo.json ---------------------------------------------------------------------
+
+
+def _isolated_env(home: Path) -> dict[str, str]:
+    keep = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMPDIR", "TEMP", "TMP")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    gitconfig = home / "gitconfig"
+    gitconfig.write_text("", encoding="utf-8")
+    env.update(
+        {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "APPDATA": str(home / "config"),
+            "GIT_CONFIG_GLOBAL": str(gitconfig),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "LC_ALL": "C",
+            "LANG": "C",
+        }
+    )
+    return env
+
+
+def _git(repo: Path, env: Mapping[str, str], *args: str) -> None:
+    executable = shutil.which("git")
+    if executable is None:
+        raise SiteDataError("git is not on PATH")
+    proc = subprocess.run(  # noqa: S603 - fixed git argv, no shell
+        [executable, "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+        env=dict(env),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SiteDataError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+
+
+def _copy_tree(source: Path, target: Path) -> None:
+    for path in sorted(source.rglob("*")):
+        if path.is_file():
+            out = target / path.relative_to(source)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            # LF everywhere, so a checkout with CRLF conversion builds the same commits.
+            out.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+
+
+def _commit(repo: Path, env: Mapping[str, str], manifest: Mapping[str, Any], side: str) -> None:
+    info = manifest[side]
+    identity = manifest["identity"]
+    commit_env = {
+        **env,
+        "GIT_AUTHOR_NAME": identity["name"],
+        "GIT_AUTHOR_EMAIL": identity["email"],
+        "GIT_COMMITTER_NAME": identity["name"],
+        "GIT_COMMITTER_EMAIL": identity["email"],
+        "GIT_AUTHOR_DATE": info["date"],
+        "GIT_COMMITTER_DATE": info["date"],
+    }
+    _git(repo, commit_env, "add", "--all")
+    _git(repo, commit_env, "commit", "--quiet", "--no-verify", "-m", info["message"])
+
+
+def build_demo_repo(repo: Path, env: Mapping[str, str], manifest: Mapping[str, Any]) -> None:
+    """Commit ``base/`` on the base branch, then ``head/`` on the head branch."""
+    repo.mkdir()
+    _git(repo, env, "init", "--quiet", "--initial-branch", manifest["base"]["branch"])
+    _copy_tree(DEMO / "base", repo)
+    _commit(repo, env, manifest, "base")
+    _git(repo, env, "checkout", "--quiet", "-b", manifest["head"]["branch"])
+    for entry in repo.iterdir():
+        if entry.name != ".git":
+            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+    _copy_tree(DEMO / "head", repo)
+    _commit(repo, env, manifest, "head")
+
+
+def run_cli(repo: Path, env: Mapping[str, str], args: Sequence[str]) -> tuple[int, str]:
+    """Run ``python -m codeveto <args>`` in ``repo``; returns the exit code and stdout."""
+    cli_env = {
+        **env,
+        "PYTHONPATH": str(SRC),
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "COLUMNS": COLUMNS,
+        "CODEVETO_DETERMINISTIC": "1",
+    }
+    proc = subprocess.run(  # noqa: S603 - this interpreter and the manifest's arguments
+        [sys.executable, "-m", "codeveto", *args],
+        cwd=repo,
+        env=cli_env,
+        capture_output=True,
+        check=False,
+    )
+    stdout = proc.stdout.decode("utf-8")
+    if proc.returncode not in (0, 1):
+        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        raise SiteDataError(f"codeveto {' '.join(args)} exited {proc.returncode}: {stderr}")
+    return proc.returncode, stdout
+
+
+_ADDED = re.compile(r"^  +(\d+) ([+-]) (.*)$")
+_FINDING = re.compile(r"^ +(\S) (\S+)  +(.*)$")
+_VERDICT = re.compile(r"^(VETOED|CLEAR|INCOMPLETE)  (.*)$")
+_SYMBOLS = {"✕": "error", "▲": "warning", "·": "note"}
+
+
+def terminal_lines(command: str, text: str, report: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The terminal's lines from the text output, checked against the JSON report."""
+    rows = text.rstrip("\n").split("\n")
+    lines: list[dict[str, Any]] = [
+        {"kind": "command", "text": command},
+        {"kind": "meta", "text": rows[0]},
+    ]
+    seen: list[tuple[str, str, str, int]] = []
+    path: str | None = None
+    for row in rows[1:]:
+        if not row:
+            lines.append({"kind": "blank"})
+        elif match := _VERDICT.match(row):
+            lines.append({"kind": "verdict", "label": match[1], "text": match[2]})
+        elif match := _ADDED.match(row):
+            if match[2] != "+":
+                raise SiteDataError(
+                    f"the demo shows a removed line, which the terminal cannot: {row!r}"
+                )
+            lines.append({"kind": "added", "ln": int(match[1]), "text": match[3]})
+        elif (match := _FINDING.match(row)) and match[1] in _SYMBOLS:
+            if path is None:
+                raise SiteDataError(f"finding before any file header: {row!r}")
+            last = next(ln for ln in reversed(lines) if ln["kind"] in ("added", "file"))
+            line = last["ln"] if last["kind"] == "added" else None
+            severity = _SYMBOLS[match[1]]
+            seen.append((path, match[2], severity, line or 0))
+            lines.append(
+                {"kind": "finding", "severity": severity, "rule": match[2], "message": match[3]}
+            )
+        elif row.startswith(" ") or row.startswith("note: ") or row.startswith("? "):
+            raise SiteDataError(f"unexpected line in the demo output: {row!r}")
+        else:
+            path = row
+            lines.append({"kind": "file", "text": row})
+    want = sorted((f["path"], f["rule"], f["severity"], f["line"] or 0) for f in report["findings"])
+    if sorted(seen) != want:
+        raise SiteDataError(f"text and JSON findings differ: {seen} != {want}")
+    if not lines or lines[-1]["kind"] != "verdict":
+        raise SiteDataError("the demo output has no verdict line")
+    return lines
+
+
+def demo_data() -> dict[str, Any]:
+    """``demo.json``: the terminal demo from a real review of ``examples/demo``."""
+    manifest = tomllib.loads((DEMO / "manifest.toml").read_text(encoding="utf-8"))
+    argv = shlex.split(manifest["command"])
+    if argv[:2] != ["codeveto", "review"]:
+        raise SiteDataError("the demo command must start with 'codeveto review'")
+    with tempfile.TemporaryDirectory(prefix="codeveto-site-") as tmp:
+        home = Path(tmp) / "home"
+        home.mkdir()
+        env = _isolated_env(home)
+        repo = Path(tmp) / "api"
+        build_demo_repo(repo, env, manifest)
+        code_json, out_json = run_cli(repo, env, [*argv[1:], "--format", "json"])
+        code_text, out_text = run_cli(
+            repo, env, [*argv[1:], "--format", "text", "--color", "never"]
+        )
+    report = json.loads(out_json)
+    if not code_json == code_text == report["exit_code"]:
+        raise SiteDataError(
+            f"exit codes differ: json {code_json}, text {code_text}, report {report['exit_code']}"
+        )
+    if report["verdict"] == "incomplete":
+        raise SiteDataError("the demo review is incomplete")
+    return {
+        "label": manifest["label"],
+        "cwd": manifest["cwd"],
+        "exitCode": report["exit_code"],
+        "lines": terminal_lines(manifest["command"], out_text, report),
+    }
+
+
+# --- rules.json --------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _capture_secrets(found: set[str]) -> Iterator[None]:
+    """Record every secret value the engine resolves from ``Hit.redact`` spans."""
+    original = redact.secret_values
+
+    def recording(lines: Sequence[str], spans: Any) -> tuple[str, ...]:
+        values = original(lines, spans)
+        found.update(values)
+        return values
+
+    redact.secret_values = recording
+    try:
+        yield
+    finally:
+        redact.secret_values = original
+
+
+def _old_as_new(example: Example) -> Example | None:
+    """The example with each file's old text as an added file, so old-side secrets are seen."""
+    files = {
+        path: Change(new=change.old)
+        for path, change in example.files.items()
+        if change.old is not None and not change.binary and change.mode is None
+    }
+    return Example(kind="good", files=files) if files else None
+
+
+def example_secrets(registry: Registry, examples: Sequence[Example]) -> tuple[str, ...]:
+    """Every secret the engine redacts in any of ``examples``, on either side, longest first."""
+    policy = DefaultPolicy(all_rules=True)
+    found: set[str] = set()
+    with _capture_secrets(found):
+        for example in examples:
+            for variant in (example, _old_as_new(example)):
+                if variant is not None:
+                    review(example_changeset(variant), registry=registry, policy=policy)
+    return tuple(sorted(found, key=lambda s: (-len(s), s)))
+
+
+def _redact_shapes(text: str) -> str:
+    return _TOKEN_SHAPES.sub(redact.MARKER, text)
+
+
+def display(text: str, secrets: Sequence[str]) -> str:
+    """One example line as the website shows it: redacted, tabs expanded, escapes visible."""
+    redacted = redact.redact_text(text, secrets) or ""
+    return safe.text(_redact_shapes(redacted).expandtabs(4))
+
+
+def _diff_rows(change: FileChange) -> list[tuple[str, int | None, int | None, str]]:
+    """``(op, old_line, new_line, text)`` for every line, from the engine's own hunks."""
+    old = git_lines(change.old_text)
+    new = git_lines(change.new_text)
+    if change.old_text is None:
+        return [("+", None, n, t) for n, t in enumerate(new, 1)]
+    if change.new_text is None:
+        return [("-", o, None, t) for o, t in enumerate(old, 1)]
+    rows: list[tuple[str, int | None, int | None, str]] = []
+    i = j = 1
+    for hunk in change.hunks:
+        end = hunk.new_start if hunk.new_count else hunk.new_start + 1
+        while j < end:
+            rows.append((" ", i, j, new[j - 1]))
+            i, j = i + 1, j + 1
+        for o in hunk.old_lines:
+            rows.append(("-", o, None, old[o - 1]))
+            i = o + 1
+        for n in hunk.new_lines:
+            rows.append(("+", None, n, new[n - 1]))
+            j = n + 1
+    while j <= len(new):
+        rows.append((" ", i, j, new[j - 1]))
+        i, j = i + 1, j + 1
+    return rows
+
+
+def _file_data(
+    path: str, change: Change, fc: FileChange, example: Example, secrets: Sequence[str]
+) -> dict[str, Any]:
+    hits = [(line, side) for p, line, side in example.expect if p == path]
+    data: dict[str, Any] = {
+        "path": display(path, secrets),
+        "old_path": None if fc.old_path is None else display(fc.old_path, secrets),
+        "status": str(fc.status),
+        "kind": str(fc.kind),
+        "old_mode": fc.old_mode,
+        "new_mode": fc.new_mode,
+        "file_hit": any(line is None for line, _ in hits),
+    }
+    marked = {(line, Side(side)) for line, side in hits if line is not None}
+    rows: list[dict[str, Any]] = []
+    if fc.kind is FileKind.TEXT:
+        for op, o, n, text in _diff_rows(fc):
+            hit = (o is not None and (o, Side.OLD) in marked) or (
+                n is not None and (n, Side.NEW) in marked
+            )
+            rows.append({"op": op, "old": o, "new": n, "text": display(text, secrets), "hit": hit})
+    elif fc.kind is FileKind.SYMLINK or fc.kind is FileKind.SUBMODULE:
+        for op, side, text in (("-", Side.OLD, change.old), ("+", Side.NEW, change.new)):
+            if text is not None:
+                hit = (1, side) in marked
+                line = {"old": 1, "new": None} if op == "-" else {"old": None, "new": 1}
+                rows.append({"op": op, **line, "text": display(text.strip(), secrets), "hit": hit})
+    data["lines"] = rows
+    return data
+
+
+def _example_data(example: Example, secrets: Sequence[str]) -> dict[str, Any]:
+    changeset = example_changeset(example)
+    files = [
+        _file_data(path, change, fc, example, secrets)
+        for (path, change), fc in zip(example.files.items(), changeset.files, strict=True)
+    ]
+    return {"kind": example.kind, "note": display(example.note, secrets), "files": files}
+
+
+def rules_data() -> dict[str, Any]:
+    """``rules.json``: every registered rule, its examples as diffs, and the packs."""
+    registry = rules.load_rules()
+    entries = registry.all()
+    packs = sorted({r.meta.pack for r in entries})
+    missing = [p for p in packs if p not in PACKS]
+    if missing:
+        raise SiteDataError(f"packs without website copy in PACKS: {missing}")
+    examples = {r.id: load_examples(r.meta.pack).get(r.id, ()) for r in entries}
+    secrets = example_secrets(registry, [e for items in examples.values() for e in items])
+    keep = ("id", "pack", "severity", "title", "rationale", "hint", "languages", "classes", "tags")
+    rule_list: list[dict[str, Any]] = []
+    for entry in sorted(entries, key=lambda r: (list(PACKS).index(r.meta.pack), r.id)):
+        meta = meta_dict(entry.meta)
+        data = {key: meta[key] for key in keep}
+        data["non_waivable"] = meta["non_waivable"]
+        data["default_enabled"] = meta["default_enabled"]
+        for key in ("title", "rationale", "hint"):
+            data[key] = display(data[key], secrets)
+        data["examples"] = [_example_data(e, secrets) for e in examples[entry.id]]
+        rule_list.append(data)
+    pack_list = []
+    for name, (title, description) in PACKS.items():
+        members = [r for r in rule_list if r["pack"] == name]
+        if not members:
+            continue
+        counts = {s: sum(1 for r in members if r["severity"] == s) for s in SEVERITIES}
+        pack_list.append(
+            {
+                "name": name,
+                "title": title,
+                "description": description,
+                "total": len(members),
+                "counts": counts,
+            }
+        )
+    unknown = {r["severity"] for r in rule_list} - set(SEVERITIES)
+    if unknown or any(str(s) not in SEVERITIES for s in Severity):
+        raise SiteDataError(f"unexpected severities: {sorted(unknown)}")
+    return {
+        "total": len(rule_list),
+        "counts": {s: sum(1 for r in rule_list if r["severity"] == s) for s in SEVERITIES},
+        "packs": pack_list,
+        "rules": rule_list,
+    }
+
+
+# --- main --------------------------------------------------------------------------
+
+
+def generate() -> dict[str, str]:
+    """File name to content for every generated file."""
+    return {"demo.json": dump(demo_data()), "rules.json": dump(rules_data())}
+
+
+def check(outputs: Mapping[str, str], target: Path) -> list[str]:
+    """A diff summary per committed file that differs from ``outputs`` (empty when all match)."""
+    problems: list[str] = []
+    for name, content in outputs.items():
+        path = target / name
+        current = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if current == content:
+            continue
+        diff = list(
+            difflib.unified_diff(
+                current.splitlines(),
+                content.splitlines(),
+                f"committed/{name}",
+                f"generated/{name}",
+                lineterm="",
+            )
+        )
+        changed = sum(1 for d in diff if d[:1] in "+-" and not d.startswith(("+++", "---")))
+        shown = "\n".join(diff[:40]) + ("\n..." if len(diff) > 40 else "")
+        problems.append(f"{name}: {changed} changed lines\n{shown}")
+    return problems
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    parser.add_argument(
+        "--check", action="store_true", help="fail when the committed files are stale"
+    )
+    parser.add_argument(
+        "--out", type=Path, default=DATA, help="output directory (default: site/src/data)"
+    )
+    args = parser.parse_args(argv)
+    try:
+        outputs = generate()
+    except SiteDataError as exc:
+        print(f"site_data: {exc}", file=sys.stderr)
+        return 1
+    if args.check:
+        problems = check(outputs, args.out)
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        if problems:
+            print("site_data: stale; run `uv run python scripts/site_data.py`", file=sys.stderr)
+            return 1
+        print("site_data: up to date")
+        return 0
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, content in outputs.items():
+        (args.out / name).write_bytes(content.encode("utf-8"))
+    print(f"site_data: wrote {', '.join(sorted(outputs))} to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
