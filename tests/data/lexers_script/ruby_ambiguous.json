@@ -1,0 +1,10 @@
+{
+ "input": "x = 1\ny = x /a/ + x %w\n",
+ "issues": [
+  "line 2: ambiguous /: the name before it may be a local variable"
+ ],
+ "language": "ruby",
+ "masked": "x = 1\ny = x /a/ + x %w\n",
+ "partial": true,
+ "spans": []
+}

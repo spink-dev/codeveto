@@ -1,0 +1,74 @@
+{
+ "input": "#' Roxygen it's\nf <- function(x) {\n  y <- r\"-(a)\"b)-\" %>% `my var`\n  z <- 'multi\nline' # c\n  x %in% R'[q]'\n}\n",
+ "issues": [],
+ "language": "r",
+ "masked": "#              \nf <- function(x) {\n  y <- r\"-(    )-\" %>% `my var`\n  z <- '     \n    ' #  \n  x %in% R'[ ]'\n}\n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    0,
+    15
+   ],
+   "content": [
+    1,
+    15
+   ],
+   "kind": "line",
+   "text": "#' Roxygen it's",
+   "type": "comment"
+  },
+  {
+   "at": [
+    42,
+    53
+   ],
+   "content": [
+    46,
+    50
+   ],
+   "kind": "raw",
+   "text": "r\"-(a)\"b)-\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    74,
+    86
+   ],
+   "content": [
+    75,
+    85
+   ],
+   "kind": "plain",
+   "text": "'multi\nline'",
+   "type": "string"
+  },
+  {
+   "at": [
+    87,
+    90
+   ],
+   "content": [
+    88,
+    90
+   ],
+   "kind": "line",
+   "text": "# c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    100,
+    106
+   ],
+   "content": [
+    103,
+    104
+   ],
+   "kind": "raw",
+   "text": "R'[q]'",
+   "type": "string"
+  }
+ ]
+}

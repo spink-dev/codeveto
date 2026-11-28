@@ -1,0 +1,35 @@
+{
+ "input": "~s(a\n\"#{b",
+ "issues": [
+  "line 2: unterminated interpolation",
+  "line 1: unterminated string"
+ ],
+ "language": "elixir",
+ "masked": "~s( \n   b",
+ "partial": true,
+ "spans": [
+  {
+   "at": [
+    0,
+    9
+   ],
+   "content": [
+    3,
+    9
+   ],
+   "interpolations": [
+    {
+     "at": [
+      8,
+      9
+     ],
+     "spans": [],
+     "text": "b"
+    }
+   ],
+   "kind": "plain",
+   "text": "~s(a\n\"#{b",
+   "type": "string"
+  }
+ ]
+}

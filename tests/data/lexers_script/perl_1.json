@@ -1,0 +1,48 @@
+{
+ "input": "sub f { my $x = shift // 0; return $x / 2 }\n@a = split /,/, $s;\n=head1 NAME\n\nit's\n\n=cut\n\n1;\n__DATA__\nraw \"\n",
+ "issues": [],
+ "language": "perl",
+ "masked": "sub f { my $x = shift // 0; return $x / 2 }\n@a = split / /, $s;\n           \n\n    \n\n    \n\n1;\n__DATA__\n     \n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    55,
+    58
+   ],
+   "content": [
+    56,
+    57
+   ],
+   "kind": "regex",
+   "text": "/,/",
+   "type": "string"
+  },
+  {
+   "at": [
+    64,
+    87
+   ],
+   "content": [
+    64,
+    87
+   ],
+   "kind": "doc",
+   "text": "=head1 NAME\n\nit's\n\n=cut",
+   "type": "comment"
+  },
+  {
+   "at": [
+    92,
+    106
+   ],
+   "content": [
+    100,
+    106
+   ],
+   "kind": "block",
+   "text": "__DATA__\nraw \"",
+   "type": "comment"
+  }
+ ]
+}

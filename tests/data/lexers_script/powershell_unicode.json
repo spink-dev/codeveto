@@ -1,0 +1,45 @@
+{
+ "input": "$a = \u201c\u00e9 \u202e $b\u201d\n# \u2018x\n",
+ "issues": [],
+ "language": "powershell",
+ "masked": "$a = \u201c     b\u201d\n#   \n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    5,
+    13
+   ],
+   "content": [
+    6,
+    12
+   ],
+   "interpolations": [
+    {
+     "at": [
+      11,
+      12
+     ],
+     "spans": [],
+     "text": "b"
+    }
+   ],
+   "kind": "plain",
+   "text": "\u201c\u00e9 \u202e $b\u201d",
+   "type": "string"
+  },
+  {
+   "at": [
+    14,
+    18
+   ],
+   "content": [
+    15,
+    18
+   ],
+   "kind": "line",
+   "text": "# \u2018x",
+   "type": "comment"
+  }
+ ]
+}

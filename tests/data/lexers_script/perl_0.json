@@ -1,0 +1,87 @@
+{
+ "input": "#!/usr/bin/perl\nuse strict;\nmy %h = (s => 1, y => 2);\nmy $n = $#a; # it's\n(my $s = $x) =~ s{a/b}\n  {c}gex;\n$t =~ tr/a-z/A-Z/;\nprint $fh <<\"EOF\", q#x#;\nbody $x\nEOF\n",
+ "issues": [],
+ "language": "perl",
+ "masked": "#              \nuse strict;\nmy %h = (s => 1, y => 2);\nmy $n = $#a; #     \n(my $s = $x) =~ s{    \n    }gex;\n$t =~ tr/       /;\nprint $fh <<\"EOF\", q# #;\n       \nEOF\n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    0,
+    15
+   ],
+   "content": [
+    1,
+    15
+   ],
+   "kind": "line",
+   "text": "#!/usr/bin/perl",
+   "type": "comment"
+  },
+  {
+   "at": [
+    67,
+    73
+   ],
+   "content": [
+    68,
+    73
+   ],
+   "kind": "line",
+   "text": "# it's",
+   "type": "comment"
+  },
+  {
+   "at": [
+    90,
+    105
+   ],
+   "content": [
+    92,
+    101
+   ],
+   "kind": "regex",
+   "text": "s{a/b}\n  {c}gex",
+   "type": "string"
+  },
+  {
+   "at": [
+    113,
+    124
+   ],
+   "content": [
+    116,
+    123
+   ],
+   "kind": "plain",
+   "text": "tr/a-z/A-Z/",
+   "type": "string"
+  },
+  {
+   "at": [
+    145,
+    149
+   ],
+   "content": [
+    147,
+    148
+   ],
+   "kind": "raw",
+   "text": "q#x#",
+   "type": "string"
+  },
+  {
+   "at": [
+    151,
+    162
+   ],
+   "content": [
+    151,
+    159
+   ],
+   "kind": "heredoc",
+   "text": "body $x\nEOF",
+   "type": "string"
+  }
+ ]
+}

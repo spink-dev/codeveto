@@ -1,0 +1,137 @@
+{
+ "input": "#requires -Version 7\n<#\n.SYNOPSIS\n  It's help.\n#>\nfunction F {\n  $a = \"x `\"$b`\" $($c + \"d\") ${env:PATH}\" # c\n  $s = 'it''s'\n  $h = @\"\n \"q\" $x\n\"@\n  Write-Host foo#bar `\n    -Name x\n}\n",
+ "issues": [],
+ "language": "powershell",
+ "masked": "#                   \n<#\n         \n            \n#>\nfunction F {\n  $a = \"     b     $c + \" \"    env:PATH \" #  \n  $s = '     '\n  $h = @\"\n      x\n\"@\n  Write-Host foo#bar `\n    -Name x\n}\n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    0,
+    20
+   ],
+   "content": [
+    1,
+    20
+   ],
+   "kind": "line",
+   "text": "#requires -Version 7",
+   "type": "comment"
+  },
+  {
+   "at": [
+    21,
+    49
+   ],
+   "content": [
+    23,
+    47
+   ],
+   "kind": "doc",
+   "text": "<#\n.SYNOPSIS\n  It's help.\n#>",
+   "type": "comment"
+  },
+  {
+   "at": [
+    70,
+    104
+   ],
+   "content": [
+    71,
+    103
+   ],
+   "interpolations": [
+    {
+     "at": [
+      76,
+      77
+     ],
+     "spans": [],
+     "text": "b"
+    },
+    {
+     "at": [
+      82,
+      90
+     ],
+     "spans": [
+      {
+       "at": [
+        87,
+        90
+       ],
+       "content": [
+        88,
+        89
+       ],
+       "kind": "plain",
+       "text": "\"d\"",
+       "type": "string"
+      }
+     ],
+     "text": "$c + \"d\""
+    },
+    {
+     "at": [
+      94,
+      102
+     ],
+     "spans": [],
+     "text": "env:PATH"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"x `\"$b`\" $($c + \"d\") ${env:PATH}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    105,
+    108
+   ],
+   "content": [
+    106,
+    108
+   ],
+   "kind": "line",
+   "text": "# c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    116,
+    123
+   ],
+   "content": [
+    117,
+    122
+   ],
+   "kind": "raw",
+   "text": "'it''s'",
+   "type": "string"
+  },
+  {
+   "at": [
+    131,
+    144
+   ],
+   "content": [
+    134,
+    142
+   ],
+   "interpolations": [
+    {
+     "at": [
+      140,
+      141
+     ],
+     "spans": [],
+     "text": "x"
+    }
+   ],
+   "kind": "plain",
+   "text": "@\"\n \"q\" $x\n\"@",
+   "type": "string"
+  }
+ ]
+}

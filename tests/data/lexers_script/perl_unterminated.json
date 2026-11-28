@@ -1,0 +1,24 @@
+{
+ "input": "print <<EOF;\n$x =~ s{a}{b\n",
+ "issues": [
+  "line 1: unterminated heredoc"
+ ],
+ "language": "perl",
+ "masked": "print <<EOF;\n            \n",
+ "partial": true,
+ "spans": [
+  {
+   "at": [
+    13,
+    26
+   ],
+   "content": [
+    13,
+    26
+   ],
+   "kind": "heredoc",
+   "text": "$x =~ s{a}{b\n",
+   "type": "string"
+  }
+ ]
+}
