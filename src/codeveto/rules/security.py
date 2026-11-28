@@ -5362,6 +5362,97 @@ def insecure_tls_version(ctx: FileContext) -> Iterator[Hit]:
     yield from _scan(_File(ctx), _OLD_TLS_PATS)
 
 
+# --- security/fast-password-hash -----------------------------------------------------------------
+
+_FAST_HASH = {
+    "python": re.compile(
+        r"\bhashlib\s*\.\s*(sha224|sha256|sha384|sha512|sha3_\d{3}|blake2[bs])\s*\(|\bhashlib\s*\.\s*new\s*\(\s*[\"']((?i:sha-?(?:224|256|384|512)|sha3[-_]\d{3}|blake2[bs]))[\"']"
+    ),
+    "javascript": re.compile(
+        r"\bcreateHash\s*\(\s*[\"'`]((?i:sha-?(?:224|256|384|512)|sha3-\d{3}|sha512-256|blake2[bs]\d{0,3}))[\"'`]|\bCryptoJS\s*\.\s*(SHA224|SHA256|SHA384|SHA512|SHA3)\s*\("
+    ),
+    "go": re.compile(
+        r"\b(sha256|sha512|sha3|blake2[bs])\s*\.\s*(?:Sum\d{0,3}(?:_\d{3})?|New\d{0,3}(?:_\d{3})?)\s*\("
+    ),
+    "java": re.compile(
+        r"\bMessageDigest\s*\.\s*getInstance\s*\(\s*\"((?i:SHA-?(?:224|256|384|512)|SHA3-\d{3}|SHA-512/256))\"|\bDigestUtils\s*\.\s*(sha256|sha384|sha512|sha3_\d{3})(?:Hex)?\s*\(|\bHashing\s*\.\s*(sha256|sha384|sha512)\s*\("
+    ),
+}
+_FAST_HASH["typescript"] = _FAST_HASH["javascript"]
+_FAST_HASH["kotlin"] = _FAST_HASH["java"]
+_PY_FAST_FUNCS = frozenset(
+    {"sha224", "sha256", "sha384", "sha512", "sha3_224", "sha3_256", "sha3_384", "sha3_512"}
+    | {"blake2b", "blake2s"}
+)
+_PW_WORDS = frozenset({"password", "passwords", "passwd", "passphrase", "pwd"})
+_PW_EXCLUDE = frozenset({"reset", "policy", "strength", "field", "label", "url", "hint"})
+_KDF = re.compile(r"(?i:hmac|pbkdf2|scrypt|bcrypt|argon2)|\bcrypt\s*\(")
+
+
+def _password_named(identifiers: list[str] | tuple[str, ...]) -> bool:
+    for ident in identifiers:
+        words = set(_words(ident))
+        if words & _PW_WORDS and not words & _PW_EXCLUDE:
+            return True
+    return False
+
+
+@rule(
+    id="security/fast-password-hash",
+    severity="warning",
+    title="Password hashed with a fast hash",
+    languages=_CODE,
+    rationale=(
+        "SHA-2, SHA-3 and BLAKE2 are built to be fast, so a leaked table of such password "
+        "hashes can be guessed at billions of tries per second."
+    ),
+    hint="Hash passwords with argon2id, scrypt, bcrypt or PBKDF2 and a per-user salt.",
+    tags={"security", "crypto", "cwe-916", "cwe-759"},
+)
+def fast_password_hash(ctx: FileContext) -> Iterator[Hit]:
+    """SHA-2, SHA-3 or BLAKE2 applied where the statement or function names a password.
+
+    Hashes: ``hashlib.sha256``/``sha512``/``sha3_*``/``blake2*`` (also through
+    import aliases) and ``hashlib.new`` of them, ``createHash`` of SHA-2/3,
+    Go ``sha256``/``sha512``/``sha3``/``blake2`` ``Sum``/``New``,
+    ``MessageDigest.getInstance("SHA-256")``, ``DigestUtils.sha256Hex``,
+    ``Hashing.sha256()``. A password name has the word password, passwd,
+    passphrase or pwd (camelCase and snake_case split into words).
+
+    Ignores: MD5 and SHA-1 (``weak-hash``), statements that also use HMAC,
+    PBKDF2, scrypt, bcrypt, argon2 or crypt, and names that also hold reset,
+    policy, strength, field, label, url or hint (a reset token is not a
+    password).
+    """
+    f = _File(ctx)
+    sink = _FAST_HASH[f.lang]
+    aliases: dict[str, str] = {}
+    if f.lang == "python":
+        modules, aliases = _py_hash_aliases(f, _PY_FAST_FUNCS)
+        aliases = {k: v for k, v in aliases.items() if v in _PY_FAST_FUNCS}
+        if modules or aliases:
+            sink = _py_alias_sink(sink, modules, aliases, "|".join(sorted(_PY_FAST_FUNCS)))
+    for stmt, env in _walk(f):
+        if not f.touched(stmt) or not sink.search(stmt.text):
+            continue
+        view = f.view(stmt)
+        m = next((c for c in sink.finditer(view.text) if _code_start(view, c.start())), None)
+        if m is None or _KDF.search(view.code):
+            continue
+        if not (_password_named(_statement_names(f, view)) or _password_named(env.func_words)):
+            continue
+        raw = next((g for g in m.groups() if g), "sha")
+        algo = aliases.get(raw, raw).lower().replace("_", "-")
+        hit = f.stmt_hit(
+            view,
+            m.start(),
+            f"Password hashed with {algo.upper()}, a fast hash",
+            "fast hash for a password",
+        )
+        if hit is not None:
+            yield hit
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------

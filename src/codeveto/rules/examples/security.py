@@ -812,6 +812,30 @@ EXAMPLES = {
             "package client\n\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS12}\n",
         ),
     ],
+    "security/fast-password-hash": [
+        bad(
+            "app/accounts.py",
+            "import hashlib\n\n\ndef set_password(user, password):\n"
+            "    user.password_hash = hashlib.sha256(password.encode()).hexdigest()  # expect\n",
+        ),
+        bad(
+            "src/accounts.js",
+            "function hashPassword(password) {\n"
+            '  return crypto.createHash("sha256").update(password).digest("hex");  // expect\n'
+            "}\n",
+        ),
+        good(
+            "app/accounts.py",
+            "import bcrypt\n\n\ndef set_password(user, password):\n"
+            "    user.password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())\n",
+        ),
+        good(
+            "app/reset.py",
+            "import hashlib\n\n\ndef store_reset(user, token):\n"
+            "    user.password_reset_token_hash = hashlib.sha256(token.encode()).hexdigest()\n",
+            note="A random reset token, not a password.",
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",
