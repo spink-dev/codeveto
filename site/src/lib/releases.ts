@@ -61,9 +61,14 @@ function field(value: unknown, key: string): unknown {
   return value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
 }
 
+/** A tag as a URL path: each segment encoded, the slashes of `release/1.0` kept. */
+function encodeTagPath(tag: string): string {
+  return tag.split('/').map(encodeURIComponent).join('/');
+}
+
 /** Commit SHA for a tag, dereferencing annotated tags. */
 async function resolveTagCommit(tag: string, token: string | undefined): Promise<string> {
-  let object = field(await getJson(`/repos/${REPO}/git/ref/tags/${encodeURIComponent(tag)}`, token), 'object');
+  let object = field(await getJson(`/repos/${REPO}/git/ref/tags/${encodeTagPath(tag)}`, token), 'object');
   for (let hop = 0; hop < MAX_TAG_HOPS; hop++) {
     const type = field(object, 'type');
     const sha = field(object, 'sha');
