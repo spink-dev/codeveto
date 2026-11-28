@@ -23,8 +23,13 @@ Scope shared by all rules:
   show vulnerable code to explain it. Generated, vendored and minified files
   keep full severity.
 - A finding is reported at the first changed line of its statement at or
-  after the construct; its evidence names the sink and the shape (never a
-  variable name), so a renamed variable does not report old debt again.
+  after the construct, or, when only a binding the sink reads changed, at
+  that binding (the message then names the sink's line). The injection
+  rules' evidence names the sink, the shape and the sink's argument
+  (whitespace collapsed, comments dropped, secret-looking runs hashed), so a
+  changed argument reports again while re-indenting does not.
+- A sink call whose arguments cannot be read (it does not close inside its
+  statement) makes the file partial rather than passing silently.
 """
 
 from __future__ import annotations
@@ -269,27 +274,45 @@ def _call_args(
 
 
 _CALLBACK = re.compile(
-    r"\s*(?:async\s+)?(?:function\b[^(){};]{0,80}\([^()]{0,400}\)|\([^()]{0,400}\)|"
-    r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\))"
-    r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:=>|->)?\s*[^(){};=]{0,80}\{\s*\Z"
+    r"\s*(?:(?:async\s+)?(?:function\b[^(){};]{0,80}\([^()]{0,400}\)|\([^()]{0,400}\)|"
+    r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\)\s*(?:\([^()]{0,400}\))?)"
+    r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:=>|->)?\s*[^(){};=]{0,80}|"
+    r"(?:\[\d{0,8}\]|map\[[\w.*\[\]]{1,64}\])[\w.*\[\]]{1,64})\{\s*\Z"
 )
+"""A callback (JS function or arrow, Java lambda, Go func literal) or a Go composite
+literal (``[]byte{``) whose block ends the statement."""
 
 
 def _callback_head(code: str, open_index: int) -> tuple[int, list[tuple[int, int]]] | None:
-    """A call whose last argument is a callback block the statement ends in.
+    """A call whose last argument ends in a callback block that ends the statement.
 
     ``exec(cmd, (err, out) => {`` ends its statement at the block, so the call
-    does not close there; its arguments before the callback are all known,
-    and the callback's body cannot hold them. Returns the comma before the
-    callback as the "close" and the arguments before it.
+    does not close there; the arguments before the callback are all known,
+    and the callback's body cannot hold them. The callback may also sit in a
+    call inside the last argument (``Promise.all(paths.map((p) => {``): that
+    argument is then read up to the callback (``paths.map(``, a call result).
+    Returns the character before the callback as the "close", and the
+    arguments.
     """
     args = _split(code, open_index + 1, len(code))
     if not args:
         return None
     last = args[-1][0]
-    if not _CALLBACK.match(code, last):
-        return None
-    return last - 1, args[:-1]
+    depth = 0
+    for i in range(last, len(code)):
+        c = code[i]
+        at_start = i == last or (depth > 0 and code[i - 1] in "(,[")
+        if at_start and _CALLBACK.match(code, i):
+            if i == last:
+                return last - 1, args[:-1]
+            return i - 1, [*args[:-1], (last, i)]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+    return None
 
 
 @dataclass(slots=True)
@@ -5041,10 +5064,13 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
     ``files``..., Express/Koa ``req.params``/``query``/``body``, Go
     ``r.URL.Query().Get``/``FormValue``/``PathValue``/``mux.Vars``/gin
     ``c.Param``, servlet ``getParameter``/``getPathInfo`` and Ktor
-    ``call.parameters``. Sinks: ``open``/``send_file``/``Path``/
-    ``os.path.join``, ``res.sendFile``/``fs.*``/``path.join``, ``os.Open``/
-    ``ReadFile``/``http.ServeFile``/``filepath.Join``, ``new File``/
-    ``Paths.get``/``Files.*``.
+    ``call.parameters``, also through a variable or a destructured name
+    (``const { file } = req.query``). Sinks: ``open``/``send_file``/``Path``/
+    ``os.path.join``, ``res.sendFile``/``fs.*`` (also ``fs/promises`` and
+    functions imported by name)/``path.join``, ``os.Open``/``ReadFile``/
+    ``http.ServeFile``/``filepath.Join``, ``new File``/``Paths.get``/
+    ``Files.*``. When only the binding changed, the finding is reported there
+    and names the sink's line.
 
     Ignores: values reduced with ``secure_filename``/``basename``/
     ``filepath.Base``/``getFileName``, ``send_from_directory`` and

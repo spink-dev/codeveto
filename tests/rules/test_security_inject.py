@@ -688,9 +688,22 @@ def test_express_route_callbacks_do_not_make_the_file_partial() -> None:
 
 
 def test_a_sink_call_that_cannot_be_read_makes_the_file_partial() -> None:
-    text = CP + "function f(name) {\n  cp.exec(build(name, () => {\n    done();\n  }));\n}\n"
+    text = CP + "function f(name) {\n  cp.exec({ run: () => {\n    done();\n  } });\n}\n"
     result = _review("src/x.js", text)
     assert _partial(result)
+
+
+def test_a_callback_inside_the_last_argument_is_read_up_to_the_callback() -> None:
+    text = CP + "function f(name) {\n  cp.exec(build(name, () => {\n    done();\n  }));\n}\n"
+    result = _review("src/x.js", text)
+    assert not _partial(result)
+    assert [f.message for f in result.findings if f.rule == "security/shell-injection"] == [
+        "Shell command built by call result reaches exec()"
+    ]
+    text = (
+        "function f(paths) {\n  return Promise.all(paths.map((p) => {\n    return p;\n  }));\n}\n"
+    )
+    assert not _partial(_review("src/x.js", text))
 
 
 def test_lone_cr_python_is_read_as_python_reads_it() -> None:
