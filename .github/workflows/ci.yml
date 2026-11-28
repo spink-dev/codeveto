@@ -58,5 +58,8 @@ jobs:
           cache: npm
           cache-dependency-path: site/package-lock.json
       - run: npm ci
+      - run: npm run test:releases
       - run: npm run check
       - run: npm run build
+        env:
+          CODEVETO_RELEASES_FIXTURE: "1"
