@@ -6,7 +6,7 @@
  * unknown group).
  */
 import data from './examples.json';
-import type { DiffLine, ExampleFile, Severity, SeverityCounts } from './rules';
+import type { DiffGap, DiffLine, ExampleFile, Severity, SeverityCounts } from './rules';
 
 export type { DiffLine, ExampleFile };
 
@@ -124,3 +124,40 @@ export const VERDICT_LABELS: Record<ExampleCase['verdict'], string> = {
   clear: 'Clear',
   incomplete: 'Incomplete',
 };
+
+/** A diff line or a gap row, as the examples show them. */
+export type DisplayLine = DiffLine | DiffGap;
+
+export type DisplayFile = Omit<ExampleFile, 'lines'> & { lines: DisplayLine[] };
+
+/**
+ * A file with only its changed lines and `context` unchanged lines on each side, as
+ * `git diff -U3` shows it. Each longer run of unchanged lines, at the start and end of the file
+ * too, becomes one gap row; a run of 2 or fewer lines is shown rather than collapsed.
+ */
+export function withContext(file: ExampleFile, context = 3): DisplayFile {
+  const { lines } = file;
+  const keep = lines.map((l) => l.op !== ' ' || l.hit);
+  const near = lines.map((_, i) => {
+    for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) {
+      if (keep[j]) return true;
+    }
+    return false;
+  });
+  const out: DisplayLine[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (near[i]) {
+      out.push(lines[i]!);
+      i++;
+      continue;
+    }
+    let end = i;
+    while (end < lines.length && !near[end]) end++;
+    const run = end - i;
+    if (run <= 2) out.push(...lines.slice(i, end));
+    else out.push({ op: 'gap', count: run });
+    i = end;
+  }
+  return { ...file, lines: out };
+}

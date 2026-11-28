@@ -8,7 +8,7 @@ import Base from '../../layouts/Base.astro';
 import ExampleDiff from '../../components/rules/ExampleDiff.astro';
 import CaseTerminal from '../../components/examples/CaseTerminal.astro';
 import { GITHUB_URL } from '../../config';
-import { VERDICT_LABELS, caseRules, caseSeverity, casesInGroup, examplesData } from '../../data/examples';
+import { VERDICT_LABELS, caseRules, caseSeverity, casesInGroup, examplesData, withContext } from '../../data/examples';
 
 const title = 'Examples';
 const description =
@@ -74,7 +74,7 @@ const groups = examplesData.groups.map((g) => ({ ...g, cases: casesInGroup(g.nam
                 <div class="case-evidence">
                   <div class="diff">
                     {c.files.map((file) => (
-                      <ExampleDiff file={file} severity={severity} />
+                      <ExampleDiff file={withContext(file)} severity={severity} />
                     ))}
                   </div>
                   <CaseTerminal case={c} />
@@ -289,6 +289,11 @@ const groups = examplesData.groups.map((g) => ({ ...g, cases: casesInGroup(g.nam
   .case-evidence {
     display: grid;
     gap: 24px;
+  }
+
+  /* Gap rows from withContext: muted like context, kept here so /rules/ stays unchanged. */
+  .diff :global(.xdiff .g) {
+    color: var(--ink-3);
   }
 
   .case-evidence > * {

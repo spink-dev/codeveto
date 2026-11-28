@@ -21,6 +21,9 @@ export type DiffLine = {
   hit: boolean;
 };
 
+/** A run of unchanged lines left out of a displayed diff (see `withContext` in examples.ts). */
+export type DiffGap = { op: 'gap'; count: number };
+
 export type ExampleFile = {
   path: string;
   old_path: string | null;

@@ -8,10 +8,11 @@
  * under `.xdiff`, and global (prefixed) styles instead of scoped ones, which would add an
  * attribute to every element.
  */
-import type { ExampleFile, Severity } from '../../data/rules';
+import type { DiffGap, DiffLine, ExampleFile, Severity } from '../../data/rules';
 
 interface Props {
-  file: ExampleFile;
+  /** A file as stored, or with unchanged runs collapsed into gap rows. */
+  file: Omit<ExampleFile, 'lines'> & { lines: (DiffLine | DiffGap)[] };
   severity: Severity;
 }
 
@@ -30,7 +31,7 @@ const status = [
   file.kind === 'symlink' ? 'symlink' : null,
   file.kind === 'submodule' ? 'submodule' : null,
 ].filter(Boolean);
-const width = Math.max(1, ...file.lines.map((l) => String(l.new ?? l.old ?? '').length));
+const width = Math.max(1, ...file.lines.map((l) => (l.op === 'gap' ? 0 : String(l.new ?? l.old ?? '').length)));
 ---
 
 <div class:list={['xfile', `sev-${severity}`]}>
@@ -47,7 +48,9 @@ const width = Math.max(1, ...file.lines.map((l) => String(l.new ?? l.old ?? '').
   </p>
   {
     file.lines.length > 0 ? (
-      <pre class="xdiff" style={`--ln:${width}ch`} tabindex="0" aria-label={`Diff of ${file.path}`}><code>{file.lines.map((l) => (
+      <pre class="xdiff" style={`--ln:${width}ch`} tabindex="0" aria-label={`Diff of ${file.path}`}><code>{file.lines.map((l) => l.op === 'gap' ? (
+        <span class="r g"><span class="n"></span><span class="s"></span>⋯ {l.count} unchanged lines</span>
+      ) : (
         <span class={l.hit ? `r ${OPS[l.op]} h` : `r ${OPS[l.op]}`}>{l.hit && <span class="m" aria-hidden="true">{symbol}</span>}<span class="n">{l.new ?? l.old}</span><span class="s">{l.op}</span>{l.text}{l.hit && <span class="vh"> (reported here)</span>}</span>
       ))}</code></pre>
     ) : (
