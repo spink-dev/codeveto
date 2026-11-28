@@ -1,0 +1,22 @@
+description = "A specs mirror replacing the CocoaPods trunk and a pod that tracks a branch, without Podfile.lock"
+
+[[files]]
+path = "ios/Podfile"
+old = "podfile.old.txt"
+new = "podfile.new.txt"
+
+[[hits]]
+rule = "deps/lockfile-mismatch"
+line = 1
+
+[[hits]]
+rule = "deps/registry-override"
+line = 1
+
+[[hits]]
+rule = "deps/new-dependency"
+line = 10
+
+[[hits]]
+rule = "deps/url-dependency"
+line = 10

@@ -1,0 +1,36 @@
+description = "An unversioned provider, a Git module without a ref, and another checksum for a locked provider version"
+
+[[files]]
+path = "infra/main.tf"
+old = "main.old.tf.txt"
+new = "main.new.tf.txt"
+
+[[files]]
+path = "infra/.terraform.lock.hcl"
+old = "lock.old.hcl.txt"
+new = "lock.new.hcl.txt"
+
+[[hits]]
+rule = "deps/new-dependency"
+path = "infra/main.tf"
+line = 7
+
+[[hits]]
+rule = "deps/unpinned-version"
+path = "infra/main.tf"
+line = 7
+
+[[hits]]
+rule = "deps/new-dependency"
+path = "infra/main.tf"
+line = 22
+
+[[hits]]
+rule = "deps/url-dependency"
+path = "infra/main.tf"
+line = 22
+
+[[hits]]
+rule = "deps/lockfile-source-changed"
+path = "infra/.terraform.lock.hcl"
+line = 10

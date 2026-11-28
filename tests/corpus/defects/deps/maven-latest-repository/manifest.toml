@@ -1,0 +1,18 @@
+description = "A property moved to LATEST, a repository ahead of Central and a dependency from it"
+
+[[files]]
+path = "billing/pom.xml"
+old = "pom.old.xml.txt"
+new = "pom.new.xml.txt"
+
+[[hits]]
+rule = "deps/unpinned-version"
+line = 9
+
+[[hits]]
+rule = "deps/registry-override"
+line = 15
+
+[[hits]]
+rule = "deps/new-dependency"
+line = 31

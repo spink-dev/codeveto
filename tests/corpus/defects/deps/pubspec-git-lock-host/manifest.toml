@@ -1,0 +1,31 @@
+description = "A Git dependency without a ref, a version override, and the overridden package now from a mirror"
+
+[[files]]
+path = "app/pubspec.yaml"
+old = "pubspec.old.yaml.txt"
+new = "pubspec.new.yaml.txt"
+
+[[files]]
+path = "app/pubspec.lock"
+old = "lock.old.yaml.txt"
+new = "lock.new.yaml.txt"
+
+[[hits]]
+rule = "deps/new-dependency"
+path = "app/pubspec.yaml"
+line = 13
+
+[[hits]]
+rule = "deps/url-dependency"
+path = "app/pubspec.yaml"
+line = 15
+
+[[hits]]
+rule = "deps/new-dependency"
+path = "app/pubspec.yaml"
+line = 22
+
+[[hits]]
+rule = "deps/lockfile-source-changed"
+path = "app/pubspec.lock"
+line = 9

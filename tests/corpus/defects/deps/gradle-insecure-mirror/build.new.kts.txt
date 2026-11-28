@@ -1,0 +1,17 @@
+plugins {
+    kotlin("jvm") version "2.1.0"
+}
+
+repositories {
+    maven {
+        url = uri("http://artifacts.example-mirror.net/maven2")
+        isAllowInsecureProtocol = true
+    }
+    mavenCentral()
+}
+
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.example.sdk:payments:2.+")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+}

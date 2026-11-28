@@ -1,0 +1,8 @@
+platform :ios, '16.0'
+
+target 'Shop' do
+  use_frameworks!
+
+  pod 'Alamofire', '~> 5.10'
+  pod 'Kingfisher', '~> 8.1'
+end

@@ -1,0 +1,26 @@
+description = "A plain-http mirror ahead of Maven Central and a dynamic version of a new dependency"
+
+[[files]]
+path = "app/build.gradle.kts"
+old = "build.old.kts.txt"
+new = "build.new.kts.txt"
+
+[[hits]]
+rule = "deps/registry-override"
+line = 7
+
+[[hits]]
+rule = "deps/insecure-registry"
+line = 7
+
+[[hits]]
+rule = "deps/insecure-registry"
+line = 8
+
+[[hits]]
+rule = "deps/new-dependency"
+line = 15
+
+[[hits]]
+rule = "deps/unpinned-version"
+line = 15
