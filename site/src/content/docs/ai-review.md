@@ -1,6 +1,6 @@
 ---
 title: AI review
-description: The optional model pass, what it sends and never sends, how its claims are verified, and how it affects the verdict and the bill.
+description: Decide whether to turn on the optional model pass: what it sends and never sends, how its findings are verified, and how it affects the verdict and the bill.
 section: Integrations
 order: 4
 ---
@@ -72,7 +72,7 @@ These files never leave your machine, and the report's `ai.coverage` lists each 
 
 | Reason | Files |
 | --- | --- |
-| `sensitive_path` | `.env` and `.env.*` (not `.example`, `.sample`, `.template`, `.dist`), `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.git-credentials`, `credentials.json`, `client_secret*.json`, `.aws/credentials`, SSH keys (`id_rsa`, `id_ed25519` and the like, with `.pub`), anything under `.ssh/`, and any path that itself looks like a credential |
+| `sensitive_path` | `.env` and `.env.*` (not `.example`, `.sample`, `.template`, `.dist`), `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.git-credentials`, `credentials.json`, `client_secret*.json`, `.aws/credentials`, SSH private keys (`id_rsa`, `id_ed25519` and the like, with backup suffixes such as `.bak`; not `.pub` public keys), anything under `.ssh/`, and any path that itself looks like a credential |
 | `lockfile` | Lockfiles such as `package-lock.json`, `uv.lock`, `go.sum` |
 | `generated`, `vendored`, `minified` | Paths your trusted config puts in [`[classes]`](/docs/configuration/#classes) |
 | `binary`, `symlink`, `submodule`, `lfs_pointer` | Anything that is not text |
@@ -107,17 +107,7 @@ A pass that cannot start at all (the SDK is not installed, no credentials, an un
 
 ## Budgets and cost
 
-The trusted config and the command line set the budgets; a repository may only lower them.
-
-| Key | Default |
-| --- | --- |
-| `max_packets` | 40, at most 100 |
-| `max_output_tokens` (per packet) | 32,000 |
-| `max_total_input_tokens` | unlimited |
-| `max_total_output_tokens` | unlimited |
-| `deadline_s` (whole pass) | 600 |
-| `concurrency` | 4 |
-| `effort` | `high` |
+The trusted config and the command line set the budgets; a repository may only lower them. [`[ai]`](/docs/configuration/#ai) in the configuration reference lists every budget key and its default.
 
 Budgets are reserved before a packet is sent, so the totals are never exceeded. Packet 1 goes out alone so the cached system prompt is written once, then up to `concurrency` packets run at a time. A packet that would not fit the remaining budget, or comes after the deadline, is `skipped` with the reason, and the pass is `partial`. The report's `ai.usage` adds up input, output, cache-write and cache-read tokens for every request.
 
