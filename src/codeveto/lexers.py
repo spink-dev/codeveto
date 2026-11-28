@@ -1361,6 +1361,11 @@ _WORD_IDENT = re.compile(r"[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*"
 _GSTRING_PATH = re.compile(_WORD_IDENT.pattern + r"(?:\." + _WORD_IDENT.pattern + r")*")
 _SWIFT_REGEX_BODY = re.compile(r"[\\/\n]")
 _SWIFT_PARENS = re.compile(r"[\\()]")
+# A custom operator declared with a "/" in it: "/x/" may then be operator calls.
+_SWIFT_SLASH_OPERATOR = re.compile(
+    "(?<![A-Za-z0-9_\x80-\U0010ffff])(?:prefix|postfix|infix)[ \t\r\n\f\v]+"
+    "operator[ \t\r\n\f\v]+[^ \t\r\n\f\v/]{0,64}/"
+)
 _SLASHY_SCAN = re.compile(r"[\\/$]")
 _SWIFT_UNBOUND = frozenset(" \t\r\n\f\v([{,;:")
 # Words after which a Swift "/" or a Groovy "/" starts a regex or slashy string.
@@ -1526,6 +1531,11 @@ class _CxLexer(_CLexer):
     ``csr`` (interpolated raw strings), ``sw``/``sw3`` (Swift single- and
     multi-line), ``da``/``da3`` (Dart), ``sc``/``sc3`` (Scala interpolators),
     ``gr``/``gr3`` (Groovy GStrings), ``grs`` (slashy) and ``grd`` (dollar-slashy).
+
+    Known limitation (Swift): a bare ``/.../`` regex literal is operator calls
+    in Swift 5 mode without bare-slash regex when a custom operator holding
+    ``/`` is declared. A declaration in the file makes the result partial; one
+    in another file of the module is not seen, and the regex reading stands.
     """
 
     def __init__(
@@ -1584,6 +1594,10 @@ class _CxLexer(_CLexer):
             self._cs_conditionals()
         elif self.lang == "scala":
             self._unicode_escapes()
+        elif self.lang == "swift":
+            m = _SWIFT_SLASH_OPERATOR.search(self.text, self.start, self.end)
+            if m is not None:
+                self.issue(m.start(), "custom operator with '/': '/.../' may be operator calls")
         return self.result()
 
     # --- Code -------------------------------------------------------------------------

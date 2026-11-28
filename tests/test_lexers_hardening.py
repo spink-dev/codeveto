@@ -282,6 +282,43 @@ def test_c_character_literals_after_numbers_are_not_separators() -> None:
     exact("objc", "x = (1)'a'; run(x);\n", "run(x);", "a.m")
 
 
+# --- Swift -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "decl",
+    [
+        "prefix operator /",
+        "postfix operator /",
+        "infix operator </> : AdditionPrecedence",
+        "prefix  operator\n  /+",
+    ],
+)
+def test_swift_custom_slash_operator_is_partial(decl: str) -> None:
+    # swiftc -swift-version 5 (no bare-slash regex) calls the operators and
+    # runs canary(3); Swift 6 and the lexer read a regex literal.
+    text = f"{decl}\nlet c = /canary(3)/\n"
+    visible("swift", text, "canary(3)")
+    result = lex(text, "swift")
+    assert result.partial
+    assert result.issues == ("line 1: custom operator with '/': '/.../' may be operator calls",)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "let r = /canary(3)/\n",
+        "prefix operator +++\nlet r = /canary(3)/\n",
+        "// prefix operator\nlet r = /canary(3)/\n",
+        "let unprefix operator = 1\nlet r = /canary(3)/\n",
+    ],
+)
+def test_swift_regex_without_a_custom_slash_operator_stays_exact(text: str) -> None:
+    result = lex(text, "swift")
+    assert not result.partial, result.issues
+    assert "canary" not in mask(text, result)
+
+
 # --- YAML --------------------------------------------------------------------------------
 
 
