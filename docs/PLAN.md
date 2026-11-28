@@ -57,11 +57,11 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 | B2 | security | Careful |
 | B3 | agent | Careful |
 | B4 | ci, deps | Careful |
-| B5 | python | Medium |
+| B5 | python | Medium (done) |
 | B6 | js | Medium |
 | B7 | go, rust, shell, docker | Medium |
 | B8 | sql, config, hygiene | Medium |
-| B9 | tests | Medium |
+| B9 | tests | Medium (done) |
 | B10 | Precision audit (`scripts/precision.py`, `scripts/bench.py`, `docs/precision.md`) | Heavy |
 
 ### Rule catalogue (E error, W warning, N note)
