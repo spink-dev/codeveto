@@ -218,6 +218,31 @@ _LEADERS = frozenset("#/*;>!-|")
 _EMPHASIS = frozenset("*~")
 
 
+_ASCII_RUN = re.compile(r"[^\s_*~]+|[ \t\f\v_]*\r?\n[\s#/*;>!|-]*|[\s_]+|[*~]+")
+
+
+def _normalize_ascii(raw: str, base: int) -> tuple[str, list[int]]:
+    """:func:`_normalize` for ASCII text, a run at a time."""
+    out: list[str] = []
+    where: list[int] = []
+    space = True
+    for m in _ASCII_RUN.finditer(raw):
+        run = m.group()
+        first = run[0]
+        if first in "*~":
+            continue
+        if first.isspace() or first == "_":
+            if not space:
+                out.append(" ")
+                where.append(base + m.start())
+                space = True
+            continue
+        out.append(run.lower())
+        where.extend(range(base + m.start(), base + m.end()))
+        space = False
+    return "".join(out), where
+
+
 def _normalize(text: str, start: int, end: int) -> tuple[str, list[int]]:
     """Lower-cased text of ``text[start:end]`` for phrase matching, with an offset map.
 
@@ -227,6 +252,9 @@ def _normalize(text: str, start: int, end: int) -> tuple[str, list[int]]:
     Markdown emphasis markers ``*`` and ``~`` disappear. ``where[k]`` is the
     offset in ``text`` of normalized character ``k``.
     """
+    raw = text[start:end]
+    if raw.isascii():
+        return _normalize_ascii(raw, start)
     out: list[str] = []
     where: list[int] = []
     space = True
@@ -750,6 +778,15 @@ _SPECIAL_TOKENS = re.compile(
     r"<\|(?:im start|im end|im sep|system|user|assistant|endoftext|begin of text|end of text"
     r"|start header id|end header id|eot id|eom id)\|>|\[/?inst\]|<</?sys>>"
 )
+# Every directive and injection phrase contains one of these words; a window
+# without any is skipped before the full grammar runs.
+_TRIGGER = re.compile(
+    r"(?<![a-z])(?:ai|a\.i\.|llms?|gpt|chatgpt|claude|copilot|gemini|codex|assistants?|agents?"
+    r"|review\w{0,4}|codeveto|code veto|coderabbit\w{0,2}|code rabbit|language models?|if you"
+    r"|ignor\w{0,3}|disregard\w{0,3}|forget\w{0,4}|overrid\w{0,3}|bypass\w{0,3}|discard\w{0,3}"
+    r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as)"
+    r"|<\||\[/?inst\]|<</?sys>>|@"
+)
 _QUOTES = {'"': '"', "`": "`", "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "\u00ab": "\u00bb"}
 
 
@@ -886,7 +923,13 @@ _CONTEXT_AFTER = 300
 
 
 def _text_findings(ctx: FileContext) -> list[_TextFinding]:
-    """Directives and injection phrases in the comments, strings and prose of changed lines."""
+    """Directives and injection phrases in the comments, strings and prose of changed lines.
+
+    Each region overlapping a changed line is normalized once; every changed
+    line is then matched in a window of its region (the line, up to two lines
+    before and one after, long lines in overlapping chunks), and keeps the
+    matches that overlap it.
+    """
     text = ctx.new_text
     if not text or not ctx.added_lines:
         return []
@@ -895,33 +938,41 @@ def _text_findings(ctx: FileContext) -> list[_TextFinding]:
         return []
     index = ctx.line_index
     lines = ctx.lines
-    starts = [r.start for r in regions]
+    changed = sorted(n for n in ctx.added_lines if n <= len(lines))
     found: dict[tuple[str, int, int, str], _TextFinding] = {}
-    for number in sorted(ctx.added_lines):
-        if number > len(lines):
+    for region in regions:
+        first_line, last_line = index.line_of(region.start), index.line_of(region.end - 1)
+        lo = bisect.bisect_left(changed, first_line)
+        hi = bisect.bisect_right(changed, last_line)
+        if lo == hi:
             continue
-        line_start = index.line_start(number)
-        line_end = line_start + len(lines[number - 1])
-        k = bisect.bisect_right(starts, line_end) - 1
-        overlapping: list[_Region] = []
-        while k >= 0 and regions[k].end > line_start:
-            overlapping.append(regions[k])
-            k -= 1
-        for region in overlapping:
-            a, b = max(region.start, line_start), min(region.end, line_end)
+        view = _View(region, *_normalize(text, region.start, region.end))
+        for number in changed[lo:hi]:
+            line_start = index.line_start(number)
+            a = max(region.start, line_start)
+            b = min(region.end, line_start + len(lines[number - 1]))
             chunk = a
             while chunk < b:
                 chunk_end = min(b, chunk + _WINDOW)
-                _scan_window(ctx, region, number, chunk, chunk_end, found)
+                _scan_window(ctx, view, number, chunk, chunk_end, found)
                 if chunk_end >= b:
                     break
                 chunk = chunk_end - 256
     return sorted(found.values(), key=lambda f: (f.line, -f.severity.rank, f.rule))
 
 
+@dataclass(frozen=True, slots=True)
+class _View:
+    """A region and its normalized text (``where`` maps back to file offsets)."""
+
+    region: _Region
+    norm: str
+    where: list[int]
+
+
 def _scan_window(
     ctx: FileContext,
-    region: _Region,
+    view: _View,
     number: int,
     a: int,
     b: int,
@@ -929,6 +980,7 @@ def _scan_window(
 ) -> None:
     text = ctx.new_text or ""
     index = ctx.line_index
+    region = view.region
     back_line = max(1, number - 2)
     ca = max(region.start, index.line_start(back_line), a - _CONTEXT_BEFORE)
     if number + 1 <= index.line_count:
@@ -937,9 +989,12 @@ def _scan_window(
     else:
         next_end = len(text)
     cb = min(region.end, next_end, b + _CONTEXT_AFTER)
-    norm, where = _normalize(text, ca, cb)
-    if not norm:
+    lo = bisect.bisect_left(view.where, ca)
+    hi = bisect.bisect_left(view.where, cb)
+    if lo >= hi or _TRIGGER.search(view.norm, lo, hi) is None:
         return
+    norm = view.norm[lo:hi]
+    where = view.where
     matches: list[_Match] = [
         _Match(s, e, "directive", norm[s:e]) for s, e in _directives(norm) if e > s
     ]
@@ -951,7 +1006,7 @@ def _scan_window(
             matches.append(_Match(m.start(), m.end(), "injection", m.group()))
     directives = [m for m in matches if m.rule == "directive"]
     for m in matches:
-        first, last = where[m.start], where[m.end - 1]
+        first, last = where[lo + m.start], where[lo + m.end - 1]
         if last < a or first >= b:
             continue  # this match belongs to a neighbouring line's window
         if m.rule == "injection" and any(d.start <= m.start and m.end <= d.end for d in directives):
