@@ -98,6 +98,27 @@ EXAMPLES = {
             note="Only a table name is interpolated: reported as a warning, since such names "
             "usually come from configuration.",
         ),
+        bad(
+            "app/orders.py",
+            "QUERY = \"SELECT * FROM orders WHERE customer = '{name}'\"\n\n\n"
+            "async def find(conn, name):\n"
+            "    return await conn.fetch(QUERY.format(name=name))  # expect\n",
+            note="An asyncpg query whose template is a module constant filled by .format().",
+        ),
+        bad(
+            "src/repo.ts",
+            "export function byName(repo: Repository<User>, name: string) {\n"
+            "  return repo.createQueryBuilder('u').where(`u.name = '${name}'`).getMany();  // expect\n"
+            "}\n",
+            note="A TypeORM condition fragment with the value compared inline.",
+        ),
+        good(
+            "src/repo.ts",
+            "export function byId(qb: SelectQueryBuilder<User>, alias: string, id: string) {\n"
+            "  return qb.where(`${alias}.id = :id`, { id });\n"
+            "}\n",
+            note="Only a name is interpolated; the value is a bound parameter.",
+        ),
     ],
     "security/shell-injection": [
         bad(
@@ -154,6 +175,42 @@ EXAMPLES = {
             "    return os.popen(cmd).read()\n",
             note="The variable only ever holds a literal.",
         ),
+        bad(
+            "src/run.js",
+            'const { spawn } = require("node:child_process");\n\n'
+            "function run(cmd) {\n"
+            '  spawn("sh", ["-c", cmd], { stdio: "inherit" });  // expect\n'
+            "}\n",
+            note="The shell and its -c flag can sit in the argument array.",
+        ),
+        bad(
+            "src/du.ts",
+            'import { exec } from "node:child_process";\n'
+            'import { promisify } from "node:util";\n\n'
+            "const run = promisify(exec);\n\n"
+            "export async function size(dir: string) {\n"
+            "  return run(`du -sh ${dir}`);  // expect\n"
+            "}\n",
+            note="A promisified exec under any name is still a shell.",
+        ),
+        bad(
+            "app/deploy.py",
+            "import subprocess\n\n\ndef run(target):\n"
+            '    cmd = "make deploy TARGET=" + target  # expect\n'
+            "    subprocess.run(cmd, shell=True)\n",
+            old="import subprocess\n\n\ndef run(target):\n"
+            '    cmd = "make deploy"\n'
+            "    subprocess.run(cmd, shell=True)\n",
+            note="Only the command's assignment changed: reported there, naming the sink's line.",
+        ),
+        good(
+            "src/run.js",
+            'const { spawn } = require("node:child_process");\n\n'
+            "function run(cmd, args) {\n"
+            '  spawn(cmd, args, { shell: false, stdio: "inherit" });\n'
+            "}\n",
+            note="An argument list with the shell turned off.",
+        ),
     ],
     "security/eval": [
         bad(
@@ -188,6 +245,54 @@ EXAMPLES = {
             "  }\n"
             "}\n",
             note="A method named eval is a definition, not a call.",
+        ),
+        bad(
+            "src/poll.js",
+            "export function poll(name) {\n"
+            "  setTimeout(`refresh('${name}')`, 1000);  // expect\n"
+            "}\n",
+            note="A string handed to setTimeout is evaluated as code.",
+        ),
+        bad(
+            "app/rules.py",
+            "import builtins\n\n\ndef apply(rule):\n    return builtins.eval(rule)  # expect\n",
+            note="The builtin reached as an attribute.",
+        ),
+        good(
+            "src/poll.js",
+            "export function poll(name) {\n  setTimeout(() => refresh(name), 1000);\n}\n",
+            note="A function, not a string, is scheduled.",
+        ),
+        bad(
+            "src/main/java/com/acme/RuleController.java",
+            "import org.springframework.expression.ExpressionParser;\n"
+            "import org.springframework.expression.spel.standard.SpelExpressionParser;\n\n"
+            "class RuleController {\n"
+            "  private final ExpressionParser parser = new SpelExpressionParser();\n\n"
+            "  Object apply(HttpServletRequest request, Object order) {\n"
+            '    return parser.parseExpression(request.getParameter("rule"))  // expect\n'
+            "        .getValue(order);\n"
+            "  }\n"
+            "}\n",
+            note="A SpEL expression from the request can call T(java.lang.Runtime).",
+        ),
+        bad(
+            "src/main/kotlin/com/acme/Scripts.kt",
+            "class Scripts(private val shell: GroovyShell) {\n"
+            "    fun total(field: String): Any =\n"
+            '        shell.evaluate("order." + field + " * 2")  // expect\n'
+            "}\n",
+            note="Groovy evaluates a script built by concatenation.",
+        ),
+        good(
+            "src/main/java/com/acme/RuleController.java",
+            "import org.springframework.expression.ExpressionParser;\n\n"
+            "class RuleController {\n"
+            "  Object name(ExpressionParser parser, Object order) {\n"
+            '    return parser.parseExpression("#root.customer.name").getValue(order);\n'
+            "  }\n"
+            "}\n",
+            note="A literal expression.",
         ),
     ],
     "security/unsafe-deserialization": [
@@ -244,6 +349,19 @@ EXAMPLES = {
             "import yaml\n\n\ndef load(text):\n"
             "    return yaml.load(text, Loader=yaml.CSafeLoader)\n",
         ),
+        good(
+            "app/config.py",
+            "import yaml\n\ntry:\n    from yaml import CSafeLoader as Loader\n"
+            "except ImportError:\n    from yaml import SafeLoader as Loader\n\n\n"
+            "def load(text):\n    return yaml.load(text, Loader=Loader)\n",
+            note="The loader name is resolved through its imports: both are safe.",
+        ),
+        bad(
+            "app/model.py",
+            "import torch\n\n\ndef restore(path):\n"
+            '    return torch.load(path, map_location="cpu", weights_only=False)  # expect\n',
+            note="An explicit opt-out of the safe loader (PyTorch 2.6+ default) is an error.",
+        ),
     ],
     "security/tls-verification-disabled": [
         bad(
@@ -293,6 +411,22 @@ EXAMPLES = {
             "    return ctx\n",
             note="Host name checks off but certificates still verified: a warning.",
         ),
+        bad(
+            "Dockerfile",
+            "FROM debian:12\n"
+            "RUN curl -k https://downloads.example.com/tool -o /usr/local/bin/tool  # expect\n",
+            note="Dockerfile RUN commands are read like shell scripts.",
+        ),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: wget --no-check-certificate https://example.com/x.tgz  # expect\n",
+        ),
+        good(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: curl -fsSL https://example.com/x.tgz -o x.tgz\n",
+        ),
     ],
     "security/jwt-verification-disabled": [
         bad(
@@ -326,6 +460,18 @@ EXAMPLES = {
             '    return jwt.get_unverified_header(token)["kid"]\n',
             note="Reading the key ID before verifying is the intended use.",
         ),
+        bad(
+            "app/auth.py",
+            'import jwt\n\nOPTIONS = {"verify_signature": False}\n\n\ndef claims(token):\n'
+            "    return jwt.decode(token, options=OPTIONS)  # expect\n",
+            note="The options come from a module constant.",
+        ),
+        good(
+            "src/auth.js",
+            'const jwt = require("jsonwebtoken");\n\n'
+            'const options = { algorithms: ["RS256"] };\n\n'
+            "function check(token, key) {\n  return jwt.verify(token, key, options);\n}\n",
+        ),
     ],
     "security/archive-extraction": [
         bad(
@@ -354,6 +500,13 @@ EXAMPLES = {
             "        zf.extractall(dest)\n",
             note="zipfile strips .. and absolute names itself.",
         ),
+        bad(
+            "app/unpack.py",
+            "import tarfile\n\n\ndef unpack(path, dest):\n"
+            "    with tarfile.open(path) as tar:\n"
+            '        tar.extractall(dest, filter="fully_trusted")  # expect\n',
+            note="fully_trusted does not filter anything.",
+        ),
     ],
     "security/xss-sink": [
         bad(
@@ -377,6 +530,27 @@ EXAMPLES = {
         good(
             "src/render.js",
             "export function show(el, html) {\n  el.innerHTML = DOMPurify.sanitize(html);\n}\n",
+        ),
+        bad(
+            "src/search.js",
+            "app.get('/search', (req, res) => {\n"
+            "  res.send(`<h1>Results for ${req.query.q}</h1>`);  // expect\n"
+            "});\n",
+            note="A response body built as markup around a request value.",
+        ),
+        bad(
+            "src/Comment.jsx",
+            "export function Comment({ body }) {\n"
+            "  const markup = { __html: body };\n"
+            "  return <div dangerouslySetInnerHTML={markup} />;  // expect\n"
+            "}\n",
+        ),
+        good(
+            "src/search.js",
+            "app.get('/search', (req, res) => {\n"
+            "  res.render('results', { q: req.query.q });\n"
+            "});\n",
+            note="The template engine escapes the value.",
         ),
     ],
     "security/autoescape-disabled": [
@@ -431,12 +605,24 @@ EXAMPLES = {
             "  }\n"
             "}\n",
         ),
+        bad(
+            "app/views.py",
+            "from django.utils.decorators import method_decorator\n"
+            "from django.views.decorators.csrf import csrf_exempt\n\n\n"
+            '@method_decorator(csrf_exempt, name="dispatch")  # expect\n'
+            "class Hook(View):\n    pass\n",
+        ),
     ],
     "security/insecure-cookie": [
         bad("app/settings.py", "SESSION_COOKIE_SECURE = False  # expect\n"),
         bad(
             "src/session.js",
             "app.use(session({ secret: config.secret, cookie: { secure: false } }));  // expect\n",
+        ),
+        bad(
+            "src/login.js",
+            "res.cookie('sid', id, { 'httpOnly': false });  // expect\n",
+            note="Quoted option keys count too.",
         ),
         good("app/settings.py", "SESSION_COOKIE_SECURE = True\nSESSION_COOKIE_HTTPONLY = True\n"),
         good(
@@ -504,6 +690,15 @@ EXAMPLES = {
             '    return UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/**", config) }\n'
             "}\n",
         ),
+        bad(
+            "app/main.py",
+            "app.add_middleware(\n"
+            "    CORSMiddleware,\n"
+            '    allow_origin_regex=".*",  # expect\n'
+            "    allow_credentials=True,\n"
+            ")\n",
+            note="A regex that accepts every origin is the same as *.",
+        ),
     ],
     "security/debug-enabled": [
         bad("app/settings.py", 'DEBUG = True  # expect\nALLOWED_HOSTS = ["*"]\n'),
@@ -513,6 +708,20 @@ EXAMPLES = {
         ),
         good("app/settings.py", 'DEBUG = os.environ.get("DJANGO_DEBUG") == "1"\n'),
         good("app/settings/dev.py", "DEBUG = True\n", note="Development settings."),
+        bad(
+            "src/main/resources/application.properties",
+            "server.port=8080\nmanagement.endpoints.web.exposure.include=*  # expect\n",
+            note="Every actuator endpoint, env and heapdump included, is reachable over HTTP.",
+        ),
+        bad(
+            "app/wsgi.py",
+            "from werkzeug.debug import DebuggedApplication\n\n"
+            "app.wsgi_app = DebuggedApplication(app.wsgi_app, evalex=True)  # expect\n",
+        ),
+        good(
+            "src/main/resources/application.properties",
+            "management.endpoints.web.exposure.include=health,info\n",
+        ),
     ],
     "security/weak-hash": [
         bad(
@@ -537,6 +746,12 @@ EXAMPLES = {
             "import hashlib\n\n\ndef etag(data):\n    return hashlib.sha1(data).hexdigest()\n",
             note="A checksum, not a secret.",
         ),
+        bad(
+            "app/accounts.py",
+            "from hashlib import md5\n\n\ndef hash_password(pw):\n"
+            "    return md5(pw.encode()).hexdigest()  # expect\n",
+            note="Imported names are followed.",
+        ),
     ],
     "security/insecure-random": [
         bad(
@@ -557,6 +772,11 @@ EXAMPLES = {
             "src/retry.js",
             "const delay = base * 2 ** attempt + Math.random() * 100;\n",
             note="Jitter is not a secret.",
+        ),
+        bad(
+            "app/tokens.py",
+            "import uuid\n\n\ndef session_token():\n    return uuid.uuid1().hex  # expect\n",
+            note="uuid1 is built from the clock and the MAC address.",
         ),
     ],
     "security/world-writable": [
@@ -585,6 +805,244 @@ EXAMPLES = {
             "#!/bin/sh\nset -eu\nmkdir -p /srv/shared/tmp\nchmod 1777 "
             "/srv/shared/tmp\nchmod g+w /srv/app\n",
             note="A sticky shared directory, and group write only.",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM python:3.12-slim\nCOPY . /app\nRUN chmod -R 777 /app  # expect\n",
+        ),
+        bad(
+            "app/server.py",
+            "import os\n\nos.umask(0)  # expect\n",
+            note="A umask of 0 lets later files be created world-writable: a warning.",
+        ),
+    ],
+    "security/model-remote-code": [
+        bad(
+            "app/model.py",
+            "from transformers import AutoModelForCausalLM\n\n\ndef load(model_id):\n"
+            "    return AutoModelForCausalLM.from_pretrained(model_id, trust_remote_code=True)"
+            "  # expect\n",
+            note="Whoever picks model_id picks the code that runs: an error.",
+        ),
+        bad(
+            "app/embed.py",
+            "from sentence_transformers import SentenceTransformer\n\n"
+            'enc = SentenceTransformer("nomic-ai/nomic-embed-text-v1", trust_remote_code=True)'
+            "  # expect\n",
+            note="A fixed repository without a commit pin: a warning.",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM vllm/vllm-openai:v0.6.3\n"
+            'CMD ["--model", "org/model"]\n'
+            "RUN vllm serve org/model --trust-remote-code --port 8000  # expect\n",
+        ),
+        good(
+            "app/model.py",
+            "from transformers import AutoModel\n\n"
+            'model = AutoModel.from_pretrained("org/model", trust_remote_code=True, '
+            'revision="3f1c2b7e9d0a4c5b6e8f7a9b0c1d2e3f4a5b6c7d")\n',
+            note="Pinned to a reviewed commit.",
+        ),
+        good(
+            "app/model.py",
+            "from transformers import AutoModel\n\n\ndef load(model_id):\n"
+            "    return AutoModel.from_pretrained(model_id)\n",
+        ),
+    ],
+    "security/host-key-verification-disabled": [
+        bad(
+            "app/deploy.py",
+            "import paramiko\n\n\ndef connect(host):\n"
+            "    client = paramiko.SSHClient()\n"
+            "    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # expect\n"
+            "    client.connect(host)\n",
+        ),
+        bad(
+            "internal/deploy/ssh.go",
+            "package deploy\n\n"
+            "var cfg = &ssh.ClientConfig{\n"
+            '\tUser:            "deploy",\n'
+            "\tHostKeyCallback: ssh.InsecureIgnoreHostKey(),  // expect\n"
+            "}\n",
+        ),
+        bad(
+            "scripts/deploy.sh",
+            "#!/bin/sh\nset -eu\n"
+            'rsync -e "ssh -o StrictHostKeyChecking=no" dist/ deploy@prod.example.com:/srv/  '
+            "# expect\n",
+            note="Common in deploy scripts: a warning asking for a pinned known_hosts.",
+        ),
+        good(
+            "app/deploy.py",
+            "import paramiko\n\n\ndef connect(host):\n"
+            "    client = paramiko.SSHClient()\n"
+            "    client.load_system_host_keys()\n"
+            "    client.set_missing_host_key_policy(paramiko.RejectPolicy())\n"
+            "    client.connect(host)\n",
+        ),
+        good(
+            "scripts/deploy.sh",
+            "#!/bin/sh\nset -eu\n"
+            "ssh -o StrictHostKeyChecking=accept-new deploy@prod.example.com uptime\n",
+            note="accept-new trusts on first use and still rejects changed keys.",
+        ),
+    ],
+    "security/open-database-rules": [
+        bad(
+            "firestore.rules",
+            "rules_version = '2';\n"
+            "service cloud.firestore {\n"
+            "  match /databases/{database}/documents {\n"
+            "    match /{document=**} {\n"
+            "      allow read, write: if true;  // expect\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        ),
+        bad(
+            "database.rules.json",
+            '{\n  "rules": {\n    ".read": true,  // expect\n    ".write": true  // expect\n'
+            "  }\n}\n",
+            note='".write": true is an error, ".read": true a warning.',
+        ),
+        good(
+            "firestore.rules",
+            "rules_version = '2';\n"
+            "service cloud.firestore {\n"
+            "  match /databases/{database}/documents {\n"
+            "    match /users/{userId} {\n"
+            "      allow read, write: if request.auth != null && request.auth.uid == userId;\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        ),
+        good(
+            "database.rules.json",
+            '{\n  "rules": {\n    "users": {\n      "$uid": {\n'
+            '        ".write": "auth != null && auth.uid === $uid"\n'
+            "      }\n    }\n  }\n}\n",
+        ),
+    ],
+    "security/llm-code-execution": [
+        bad(
+            "app/agent.py",
+            "from langchain_experimental.agents import create_pandas_dataframe_agent\n\n\n"
+            "def build(llm, df):\n"
+            "    return create_pandas_dataframe_agent(llm, df, allow_dangerous_code=True)"
+            "  # expect\n",
+        ),
+        bad(
+            "app/tools.py",
+            "from langchain_experimental.tools import PythonREPLTool\n\n"
+            "tools = [PythonREPLTool(), search]  # expect\n",
+        ),
+        good(
+            "app/coder.py",
+            "from autogen_ext.code_executors.docker import DockerCommandLineCodeExecutor\n\n"
+            'executor = DockerCommandLineCodeExecutor(image="python:3.12-slim", timeout=60)\n',
+        ),
+        good(
+            "app/sql.py",
+            "from langchain_community.agent_toolkits import create_sql_agent\n\n\n"
+            "def build(llm, db):\n"
+            '    return create_sql_agent(llm, db=db, agent_type="tool-calling")\n',
+        ),
+    ],
+    "security/weak-cipher": [
+        bad(
+            "app/crypto.py",
+            "from Crypto.Cipher import AES\n\n\ndef seal(key, data):\n"
+            "    return AES.new(key, AES.MODE_ECB).encrypt(data)  # expect\n",
+        ),
+        bad(
+            "src/main/java/com/acme/Crypto.java",
+            "class Crypto {\n"
+            '  Cipher cipher() throws Exception { return Cipher.getInstance("AES"); }  // expect\n'
+            "}\n",
+            note="Bare AES means AES/ECB/PKCS5Padding.",
+        ),
+        good(
+            "app/crypto.py",
+            "from Crypto.Cipher import AES\n\n\ndef seal(key, nonce, data):\n"
+            "    return AES.new(key, AES.MODE_GCM, nonce=nonce).encrypt_and_digest(data)\n",
+        ),
+        good(
+            "src/main/java/com/acme/Crypto.java",
+            "class Crypto {\n"
+            "  Cipher cipher() throws Exception {\n"
+            '    return Cipher.getInstance("AES/GCM/NoPadding");\n'
+            "  }\n"
+            "}\n",
+        ),
+    ],
+    "security/insecure-tls-version": [
+        bad(
+            "app/tls.py",
+            "import ssl\n\nctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)  # expect\n",
+        ),
+        bad(
+            "internal/client/tls.go",
+            "package client\n\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS10}  // expect\n",
+        ),
+        good("app/tls.py", "import ssl\n\nctx = ssl.create_default_context()\n"),
+        good(
+            "internal/client/tls.go",
+            "package client\n\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS12}\n",
+        ),
+    ],
+    "security/fast-password-hash": [
+        bad(
+            "app/accounts.py",
+            "import hashlib\n\n\ndef set_password(user, password):\n"
+            "    user.password_hash = hashlib.sha256(password.encode()).hexdigest()  # expect\n",
+        ),
+        bad(
+            "src/accounts.js",
+            "function hashPassword(password) {\n"
+            '  return crypto.createHash("sha256").update(password).digest("hex");  // expect\n'
+            "}\n",
+        ),
+        good(
+            "app/accounts.py",
+            "import bcrypt\n\n\ndef set_password(user, password):\n"
+            "    user.password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())\n",
+        ),
+        good(
+            "app/reset.py",
+            "import hashlib\n\n\ndef store_reset(user, token):\n"
+            "    user.password_reset_token_hash = hashlib.sha256(token.encode()).hexdigest()\n",
+            note="A random reset token, not a password.",
+        ),
+    ],
+    "security/electron-insecure-webpreferences": [
+        bad(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\n\n'
+            "const win = new BrowserWindow({\n"
+            "  webPreferences: { nodeIntegration: true, contextIsolation: false },  // expect\n"
+            "});\n",
+            note="Any script in the page can run programs: an error.",
+        ),
+        bad(
+            "src/main.ts",
+            'import { BrowserWindow } from "electron";\n\n'
+            "const win = new BrowserWindow({ webPreferences: { webSecurity: false } });"
+            "  // expect\n",
+            note="One weakened preference on its own: a warning.",
+        ),
+        good(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\nconst path = require("node:path");\n\n'
+            "const win = new BrowserWindow({\n"
+            '  webPreferences: { preload: path.join(__dirname, "preload.js"), '
+            "contextIsolation: true, sandbox: true },\n"
+            "});\n",
+        ),
+        good(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\n\n'
+            "const win = new BrowserWindow({ webPreferences: { nodeIntegration: false } });\n",
         ),
     ],
     "security/insecure-tempfile": [
@@ -628,6 +1086,15 @@ EXAMPLES = {
             "  fs.createReadStream(path.join(ROOT, req.query.name)).pipe(res);  // expect\n"
             "});\n",
         ),
+        bad(
+            "src/files.ts",
+            "import { readFile } from 'node:fs/promises';\n\n"
+            "app.get('/files', async (req, res) => {\n"
+            "  const { name } = req.query;\n"
+            "  res.send(await readFile(`uploads/${name}`));  // expect\n"
+            "});\n",
+            note="A destructured request value reaching an fs function imported by name.",
+        ),
         good(
             "app/files.py",
             "from flask import request, send_from_directory\n\n\n"
@@ -639,6 +1106,217 @@ EXAMPLES = {
             "app.get('/files', (req, res) => {\n"
             "  res.sendFile(path.basename(req.query.name), { root: ROOT });\n"
             "});\n",
+        ),
+    ],
+    "security/ssrf": [
+        bad(
+            "app/preview.py",
+            "import requests\nfrom flask import request\n\n\n"
+            "def preview():\n"
+            '    resp = requests.get(request.args["url"], timeout=5)  # expect\n'
+            "    return resp.text[:200]\n",
+        ),
+        bad(
+            "src/proxy.js",
+            "app.get('/proxy', async (req, res) => {\n"
+            "  const target = req.query.target;\n"
+            "  const upstream = await fetch(target);  // expect\n"
+            "  res.send(await upstream.text());\n"
+            "});\n",
+            note="The request value reaches fetch through a variable.",
+        ),
+        bad(
+            "internal/hooks/ping.go",
+            'package hooks\n\nimport "net/http"\n\n'
+            "func Ping(w http.ResponseWriter, r *http.Request) {\n"
+            '\tresp, err := http.Get(r.URL.Query().Get("callback"))  // expect\n'
+            "\tif err == nil {\n\t\tresp.Body.Close()\n\t}\n}\n",
+        ),
+        good(
+            "app/users.py",
+            "import requests\nfrom flask import request\n\n\n"
+            "def profile():\n"
+            "    user = request.args['user']\n"
+            '    return requests.get(f"https://api.github.com/users/{user}", timeout=5).json()\n',
+            note="The literal start fixes scheme and host; the value only picks a path.",
+        ),
+        good(
+            "src/items.js",
+            "app.get('/items/:id', async (req, res) => {\n"
+            "  res.json(await (await fetch(`${API_BASE}/items/${req.params.id}`)).json());\n"
+            "});\n",
+            note="A constant base URL followed by a path.",
+        ),
+        good(
+            "app/fetch.py",
+            "import requests\nfrom flask import abort, request\n"
+            "from urllib.parse import urlparse\n\n\n"
+            "def fetch():\n"
+            '    url = request.args["url"]\n'
+            "    if urlparse(url).hostname not in ALLOWED_HOSTS:\n"
+            "        abort(400)\n"
+            "    return requests.get(url, timeout=5).text\n",
+            note="An allowlist check on the name earlier in the function.",
+        ),
+    ],
+    "security/open-redirect": [
+        bad(
+            "app/auth.py",
+            "from flask import redirect, request\n\n\n"
+            "def after_login():\n"
+            '    return redirect(request.args.get("next"))  # expect\n',
+        ),
+        bad(
+            "src/auth.js",
+            "app.get('/logout', (req, res) => {\n"
+            "  req.session.destroy();\n"
+            "  res.redirect(302, req.query.returnTo);  // expect\n"
+            "});\n",
+            note="The last argument that is not a status code is the target.",
+        ),
+        bad(
+            "src/main/java/com/acme/LoginController.java",
+            "class LoginController {\n"
+            "  String done(HttpServletRequest request) {\n"
+            '    String next = request.getParameter("next");\n'
+            '    return "redirect:" + next;  // expect\n'
+            "  }\n"
+            "}\n",
+            note="A Spring view name that redirects.",
+        ),
+        good(
+            "app/auth.py",
+            "from django.utils.http import url_has_allowed_host_and_scheme\n\n\n"
+            "def after_login(request):\n"
+            '    nxt = request.GET.get("next", "/")\n'
+            "    if not url_has_allowed_host_and_scheme(nxt, allowed_hosts={request.get_host()}):\n"
+            '        nxt = "/"\n'
+            "    return HttpResponseRedirect(nxt)\n",
+        ),
+        good(
+            "src/auth.js",
+            "app.get('/users/:id', (req, res) => {\n"
+            "  res.redirect(`/profiles/${req.params.id}`);\n"
+            "});\n",
+            note="A relative path cannot leave the site.",
+        ),
+    ],
+    "security/nosql-injection": [
+        bad(
+            "src/login.js",
+            "app.post('/login', async (req, res) => {\n"
+            "  const user = await User.findOne({ pin: req.body.pin });  // expect\n"
+            "  res.json({ ok: Boolean(user) });\n"
+            "});\n",
+            note='A JSON body can send {"$ne": null} as the PIN (warning).',
+        ),
+        bad(
+            "app/reports.py",
+            "def older_than(db, age):\n"
+            '    return db.users.find({"$where": f"this.age > {age}"})  # expect\n',
+            note="$where runs JavaScript built from data on the server (error).",
+        ),
+        bad(
+            "app/search.py",
+            "from flask import request\n\n\n"
+            "def search(db):\n"
+            "    return list(db.items.find(request.get_json()))  # expect\n",
+            note="The whole JSON body is the filter (warning).",
+        ),
+        good(
+            "src/login.js",
+            "app.post('/login', async (req, res) => {\n"
+            "  const user = await User.findOne({ email: String(req.body.email) });\n"
+            "  res.json({ ok: Boolean(user) });\n"
+            "});\n",
+        ),
+        good(
+            "app/reports.py",
+            'def older_than(db, age):\n    return db.users.find({"age": {"$gt": int(age)}})\n',
+        ),
+    ],
+    "security/mass-assignment": [
+        bad(
+            "src/users.js",
+            "app.put('/users/:id', async (req, res) => {\n"
+            "  const id = Number(req.params.id);\n"
+            "  await prisma.user.update({ where: { id }, data: req.body });  // expect\n"
+            "  res.sendStatus(204);\n"
+            "});\n",
+        ),
+        bad(
+            "app/users.py",
+            "from flask import request\n\n\n"
+            "def create_user():\n"
+            "    user = User(**request.get_json())  # expect\n"
+            "    db.session.add(user)\n",
+        ),
+        bad(
+            "src/users.ts",
+            "app.post('/users', async (req, res) => {\n"
+            "  const { id, ...fields } = req.body;\n"
+            "  await repo.update(id, fields);  // expect\n"
+            "});\n",
+            note="A rest element still holds every other field the client sent.",
+        ),
+        good(
+            "src/users.js",
+            "app.put('/users/:id', async (req, res) => {\n"
+            "  const { name, bio } = req.body;\n"
+            "  const id = Number(req.params.id);\n"
+            "  await prisma.user.update({ where: { id }, data: { name, bio } });\n"
+            "});\n",
+            note="Only named fields are written.",
+        ),
+        good(
+            "app/users.py",
+            "from flask import request\n\n\n"
+            "def update_user(user):\n"
+            "    data = UserUpdate.model_validate(request.get_json())\n"
+            "    user.name = data.name\n",
+        ),
+    ],
+    "security/template-injection": [
+        bad(
+            "app/greet.py",
+            "from flask import render_template_string\n\n\n"
+            "def greet(name):\n"
+            '    return render_template_string(f"<h1>Hello {name}</h1>")  # expect\n',
+            note="The value becomes template code: {{ config }} or worse (error).",
+        ),
+        bad(
+            "src/render.js",
+            "app.post('/render', (req, res) => {\n"
+            "  res.send(ejs.render(req.body.template, { user: req.user }));  // expect\n"
+            "});\n",
+            note="A template taken from the request (error).",
+        ),
+        bad(
+            "app/mail.py",
+            "from jinja2 import Environment\n\nenv = Environment()\n\n\n"
+            "def render(source, context):\n"
+            "    return env.from_string(source).render(context)  # expect\n",
+            note="A template from a parameter: a warning, it may be admin-edited.",
+        ),
+        good(
+            "app/greet.py",
+            "from flask import render_template_string\n\n\n"
+            "def greet(name):\n"
+            '    return render_template_string("<h1>Hello {{ name }}</h1>", name=name)\n',
+            note="The value is a template variable, not template code.",
+        ),
+        good(
+            "src/render.js",
+            "app.post('/render', (req, res) => {\n"
+            "  res.send(ejs.render(PAGE_TEMPLATE, { user: req.body.name }));\n"
+            "});\n",
+        ),
+        good(
+            "app/mail.py",
+            "from jinja2.sandbox import SandboxedEnvironment\n\nenv = SandboxedEnvironment()\n\n\n"
+            "def render(source, context):\n"
+            "    return env.from_string(source).render(context)\n",
+            note="A sandboxed environment is meant for user-editable templates.",
         ),
     ],
 }

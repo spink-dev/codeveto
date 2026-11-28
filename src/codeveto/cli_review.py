@@ -20,7 +20,14 @@ Order of work, so that nothing the change wrote can steer the review:
    :func:`codeveto.engine.hard_deadline_s`, one line goes to stderr and the
    process exits 2 at once (a rule stuck in C code cannot be interrupted).
 5. **Report** and **render** to stdout or ``--output`` (temp file + rename).
-   The exit code is the verdict's.
+   The exit code is the verdict's. In a GitHub Actions (or Forgejo/act) job
+   log (``GITHUB_ACTIONS=true``, stdout not redirected to a regular file),
+   the human formats (``text``, ``agent``, ``markdown``) are printed between
+   ``::stop-commands::<random token>`` and ``::<token>::``, so no path or
+   snippet of the change can act as a workflow command
+   (:func:`shield_workflow_commands`). ``json`` and ``sarif`` are never
+   wrapped (a pipe to ``jq`` looks like the log): their renderers defuse
+   ``##[`` themselves and no line of theirs starts with ``::``.
 
 6. **AI pass** (SPEC 9), after the engine, only when ``[ai] enabled`` with a
    network provider (``--ai claude|openai`` sets both; ``--ai none`` and
@@ -39,12 +46,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import secrets
 import shutil
+import stat
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,9 +73,18 @@ from codeveto.model import AnchorSource, Changeset
 from codeveto.render import RenderOptions, get_renderer
 from codeveto.rules.base import Registry
 
-__all__ = ["Prepared", "prepare", "run", "usage_problem", "write_atomic"]
+__all__ = [
+    "Prepared",
+    "prepare",
+    "run",
+    "shield_workflow_commands",
+    "usage_problem",
+    "write_atomic",
+]
 
 _UNICODE_PROBE = "✕▲·…"
+#: Formats printed inside a stop-commands block in a CI job log.
+_SHIELDED_FORMATS = frozenset({"text", "agent", "markdown"})
 #: How the watchdog ends the process; tests replace it.
 _hard_exit: Callable[[int], object] = os._exit
 #: The watchdog deadline in seconds; tests replace it.
@@ -248,6 +266,42 @@ def _options(args: argparse.Namespace) -> RenderOptions:
     return RenderOptions(color=color, unicode=unicode, width=width)
 
 
+def _regular_file(stream: object) -> bool:
+    try:
+        return stat.S_ISREG(os.fstat(stream.fileno()).st_mode)  # type: ignore[attr-defined]
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def shield_workflow_commands(
+    output: str,
+    fmt: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    stream: object | None = None,
+) -> str:
+    """``output`` as it may go to stdout: inside a stop-commands block in a CI job log.
+
+    GitHub's runner and act (Forgejo, Gitea) parse every stdout line of a step
+    for workflow commands (``::cmd::``, ``##[cmd]``). When ``GITHUB_ACTIONS``
+    is ``true`` and stdout is not a regular file (a redirect is not a log),
+    the human formats (:data:`_SHIELDED_FORMATS`) are wrapped in
+    ``::stop-commands::<token>`` ... ``::<token>::`` with a fresh random token.
+    ``github`` is not (its commands must run), nor are ``json`` and ``sarif``:
+    a step's stdout is a pipe both to the log and to ``| jq``, a wrap would
+    break the document there, and their renderers already keep every line
+    free of workflow commands (:func:`codeveto.render.json.document`).
+    """
+    env = os.environ if environ is None else environ
+    if fmt not in _SHIELDED_FORMATS or env.get("GITHUB_ACTIONS") != "true":
+        return output
+    if _regular_file(sys.stdout if stream is None else stream):
+        return output
+    token = secrets.token_hex(16)
+    body = output if not output or output.endswith("\n") else output + "\n"
+    return f"::stop-commands::{token}\n{body}::{token}::\n"
+
+
 def write_atomic(path: str, text: str) -> None:
     """Write ``text`` to ``path`` through a temp file and a rename."""
     _write_atomic(path, text)
@@ -358,5 +412,5 @@ def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.perf_coun
     if args.output is not None:
         _write_atomic(args.output, output)
     else:
-        write_stdout(output)
+        write_stdout(shield_workflow_commands(output, args.format))
     return int(built["exit_code"])

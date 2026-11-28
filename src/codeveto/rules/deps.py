@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from codeveto import jsonsafe, yamlish
 from codeveto.model import FileKind, FileStatus, git_lines
 from codeveto.rules.base import ChangeContext, FileContext, Hit, PartialCoverage, rule
-from codeveto.yamlish import YamlMap, YamlScalar, YamlSeq
+from codeveto.yamlish import YamlMap, YamlNode, YamlScalar, YamlSeq
 
 # --- Paths --------------------------------------------------------------------------
 
@@ -729,6 +729,11 @@ _NPM_SHORTHAND = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}(?:#\S{
 
 def _npm_kind(spec: str) -> str:
     s = spec.strip()
+    if s.startswith("npm:"):
+        # an alias, npm:name@spec: only its spec can name a source
+        at = s.find("@", 5)
+        inner = s[at + 1 :].strip() if at > 0 else ""
+        return _npm_kind(inner) if _NPM_URL.match(inner) else "version"
     if s.startswith(_NPM_LOCAL):
         return "path"
     if _NPM_URL.match(s):
@@ -2260,6 +2265,212 @@ def unpinned_version(ctx: FileContext) -> Iterator[Hit]:
         raise PartialCoverage(gap)
 
 
+def _is_pip_input(path: str) -> bool:
+    """A pip constraints file or a pip-tools ``requirements*.in`` input."""
+    name = _base(path)
+    if name.startswith("constraints") and name.endswith(".txt"):
+        return True
+    return name.endswith(".in") and (
+        name.startswith("requirements") or "/requirements/" in "/" + path
+    )
+
+
+def _locate_spec(lines: tuple[str, ...], name: str, spec: str, start: int) -> int | None:
+    """First line from ``start`` that holds ``"spec"`` (with ``"name"`` when there is one)."""
+    quoted, key = json.dumps(spec), json.dumps(name)
+    fallback = None
+    for number in range(max(start, 1), len(lines) + 1):
+        if quoted in lines[number - 1]:
+            if key in lines[number - 1]:
+                return number
+            fallback = fallback or number
+    return fallback
+
+
+def _walk_overrides(
+    out: list[Dep], lines: tuple[str, ...], node: object, at: tuple[str, str, int], depth: int
+) -> None:
+    """Git and URL specs of an npm override table; ``at`` is (section, parent, start line)."""
+    section, parent, start = at
+    for name, spec in _dict(node).items():
+        if len(out) > 5000:
+            return
+        if isinstance(spec, dict) and depth < 16:
+            _walk_overrides(out, lines, spec, (section, name, start), depth + 1)
+        elif isinstance(spec, str):
+            kind = _npm_kind(spec)
+            if kind in ("git", "url"):
+                line = _locate_spec(lines, name, spec, start)
+                dep_name = parent if name == "." else name
+                out.append(Dep("npm", section, dep_name, spec, "source-" + kind, line))
+
+
+def _npm_overrides(data: object, lines: tuple[str, ...]) -> list[Dep]:
+    root = _dict(data)
+    keys = json_key_lines(lines)
+    out: list[Dep] = []
+    tables = (
+        ("overrides", root.get("overrides")),
+        ("resolutions", root.get("resolutions")),
+        ("pnpm.overrides", _dict(root.get("pnpm")).get("overrides")),
+    )
+    for section, table in tables:
+        if isinstance(table, dict):
+            start = next((n for n, k, _ in keys if k == section.rsplit(".", 1)[-1]), 1)
+            _walk_overrides(out, lines, table, (section, "", start), 0)
+    return out
+
+
+def _pnpm_workspace_sources(result: yamlish.YamlResult | None) -> list[Dep]:
+    out: list[Dep] = []
+    for document in result.documents if result is not None else ():
+        root = document.root
+        if not isinstance(root, YamlMap):
+            continue
+        tables: list[tuple[str, YamlNode | None]] = [
+            ("overrides", root.get("overrides")),
+            ("catalog", root.get("catalog")),
+        ]
+        catalogs = root.get("catalogs")
+        if isinstance(catalogs, YamlMap):
+            tables.extend((f"catalogs.{e.key_text}", e.value) for e in catalogs.entries)
+        for section, table in tables:
+            if not isinstance(table, YamlMap):
+                continue
+            for entry in table.entries:
+                if isinstance(entry.value, YamlScalar):
+                    kind = _npm_kind(entry.value.value)
+                    if kind in ("git", "url"):
+                        out.append(
+                            Dep(
+                                "npm",
+                                section,
+                                entry.key_text,
+                                entry.value.value,
+                                "source-" + kind,
+                                entry.value.start_line,
+                            )
+                        )
+    return out
+
+
+def _cargo_patches(data: object, lines: tuple[str, ...]) -> list[Dep]:
+    root = _dict(data)
+    index = TomlLines(lines)
+    found: list[Dep] = []
+    for registry, table in _dict(root.get("patch")).items():
+        _named_tables(found, index, table, ("patch", registry), "cargo")
+    _named_tables(found, index, root.get("replace"), ("replace",), "cargo")
+    return [
+        dataclasses.replace(d, kind="source-" + d.kind) for d in found if d.kind in ("git", "url")
+    ]
+
+
+def _source_overrides(ctx: FileContext) -> list[Dep]:
+    """Git and URL sources a manifest forces outside its dependency tables."""
+    name = _base(ctx.path)
+    if ctx.new_text is None:
+        return []
+    if name == "package.json":
+        return _npm_overrides(ctx.json, ctx.lines)
+    if name in ("pnpm-workspace.yaml", "pnpm-workspace.yml"):
+        return _pnpm_workspace_sources(ctx.yaml)
+    if name == "Cargo.toml":
+        return _cargo_patches(ctx.toml, ctx.lines)
+    if _is_pip_input(ctx.path):
+        return _requirements_deps(ctx.lines)
+    return []
+
+
+# Files whose lines are commands: shell scripts, Dockerfiles and CI definitions.
+_CI_FILES = frozenset(
+    {
+        ".gitlab-ci.yml",
+        "bitbucket-pipelines.yml",
+        "azure-pipelines.yml",
+        ".travis.yml",
+        "Jenkinsfile",
+        "cloudbuild.yaml",
+        "cloudbuild.yml",
+    }
+)
+
+
+def _runs_commands(ctx: FileContext) -> bool:
+    if ctx.language in ("shell", "dockerfile") or ctx.file_class == "workflow":
+        return True
+    return _base(ctx.path) in _CI_FILES or ctx.path.endswith(".circleci/config.yml")
+
+
+def command_lines(lines: tuple[str, ...]) -> Iterator[tuple[str, list[tuple[int, int]]]]:
+    """Logical command lines (backslash continuations joined, at most 100 lines each):
+    the text and ``(offset, line)`` where each physical line starts in it."""
+    text = ""
+    starts: list[tuple[int, int]] = []
+    for number, raw in enumerate(lines, start=1):
+        starts.append((len(text), number))
+        body = raw.rstrip()
+        if body.endswith("\\") and len(starts) < 100:
+            text += body[:-1] + " "
+            continue
+        yield text + body, starts
+        text, starts = "", []
+    if starts:
+        yield text, starts
+
+
+def _offset_line(starts: list[tuple[int, int]], offset: int) -> tuple[int, int]:
+    """``(line, column)`` of ``offset`` in a logical line."""
+    k = bisect.bisect_right(starts, (offset, 1 << 62)) - 1
+    base, line = starts[max(k, 0)]
+    return line, offset - base + 1
+
+
+_PIP_INSTALL = re.compile(
+    r"\b(?:pip[0-9.]{0,5}|uv\s{1,10}pip)\s{1,10}(?:install|download|wheel)\b"
+    r"|\bpipx\s{1,10}(?:install|inject|run)\b"
+)
+_COMMAND_END = re.compile(r"&&|\|\||[;|)`]|\s#")
+_PIP_VALUE_FLAGS = frozenset(
+    {"-r", "--requirement", "-c", "--constraint", "-i", "--index-url", "--extra-index-url"}
+    | {"-f", "--find-links", "--trusted-host", "--cert", "--client-cert", "--proxy"}
+    | {"-t", "--target", "--prefix", "--root", "--src", "--cache-dir", "--log", "--report"}
+    | {"--python", "--platform", "--python-version", "--implementation", "--abi"}
+)
+_VCS_PREFIXES = frozenset({"git", "hg", "svn", "bzr"})
+_TOKEN = re.compile(r"\S{1,4000}")
+
+
+def _pip_commands(ctx: FileContext) -> Iterator[tuple[str, int, list[tuple[int, int]]]]:
+    """``(arguments, offset, starts)`` of each ``pip install`` in a command file."""
+    if not _runs_commands(ctx) or ctx.new_text is None or "pip" not in ctx.new_text:
+        return
+    for text, starts in command_lines(ctx.lines):
+        if "pip" not in text:
+            continue
+        for m in _PIP_INSTALL.finditer(text):
+            rest = text[m.end() : m.end() + 8000]
+            end = _COMMAND_END.search(rest)
+            yield (rest[: end.start()] if end else rest), m.end(), starts
+
+
+def _pip_command_sources(ctx: FileContext) -> Iterator[tuple[int, int, str]]:
+    """``(line, column, requirement)`` of VCS and URL requirements ``pip install`` gets."""
+    for args, offset, starts in _pip_commands(ctx):
+        previous = ""
+        for t in _TOKEN.finditer(args):
+            token = t.group(0).strip("\"'")
+            flag_value = previous in _PIP_VALUE_FLAGS
+            previous = token
+            if flag_value or token.startswith("-") or "$" in token:
+                continue
+            source = token.rsplit("@", 1)[-1] if "@" in token and "://" in token else token
+            vcs = source.split("+", 1)[0] in _VCS_PREFIXES and "+" in source
+            if vcs or source.startswith(("http://", "https://")):
+                line, column = _offset_line(starts, offset + t.start())
+                yield line, column, source
+
+
 @rule(
     id="deps/url-dependency",
     severity="warning",
@@ -2289,14 +2500,29 @@ def url_dependency(ctx: FileContext) -> Iterator[Hit]:
     ``develop``) counts as unpinned. SwiftPM ``from:``/``exact:`` and
     ``revision`` are fine. URL sources (a pod ``:podspec`` URL, a cpanfile
     ``url``, a Terraform archive, an R ``url::`` remote) are always reported.
+
+    Sources declared outside the dependency tables count too: npm
+    ``overrides``, Yarn ``resolutions`` and pnpm ``overrides`` (in
+    ``package.json`` or ``pnpm-workspace.yaml``, also pnpm catalogs), an npm
+    alias ``npm:name@<git or URL>``, Cargo ``[patch.*]`` and ``[replace]``,
+    pip constraints files and ``requirements*.in`` files, and ``pip install``
+    of a VCS or URL requirement in a Dockerfile, shell script or CI file.
     """
     before = _old_deps(ctx)
-    for dep in _ctx_deps(ctx):
+    for dep in [*_ctx_deps(ctx), *_source_overrides(ctx)]:
         if dep.kind in ("git", "url", "source-git", "source-url") and _dep_id(dep) not in before:
             what = "Git" if "git" in dep.kind else "URL"
             yield _spec_hit(
                 ctx, dep, f"{dep.key} {dep.spec}", f"{dep.name} comes from a {what} source"
             )
+    for line, column, token in _pip_command_sources(ctx):
+        what = "Git" if token.split("+", 1)[0] in _VCS_PREFIXES else "URL"
+        yield Hit(
+            line,
+            column=column,
+            evidence=f"pip install {token}",
+            message=f"pip installs {token} from a {what} source",
+        )
     gap = _xml_gap(ctx)
     if gap is not None:
         raise PartialCoverage(gap)
@@ -2329,6 +2555,146 @@ def _norm_space(text: str) -> str:
     return " ".join(_strip_hash_comment(text).split())
 
 
+# Files a package manager runs as code on install: pnpm's hook file, hatch and
+# pdm-backend build hooks, and scripts named after an npm install hook (the usual
+# target of a "postinstall": "node scripts/postinstall.js" that a change can edit
+# without touching package.json).
+_HOOK_CODE_FILES = frozenset(
+    {".pnpmfile.cjs", ".pnpmfile.mjs", ".pnpmfile.js", "hatch_build.py", "pdm_build.py"}
+)
+_HOOK_NAMED = re.compile(r"(?:pre|post)install\.(?:c?js|mjs|ts|sh|py)")
+# .npmrc keys that run code: node-options with a preload, the shell lifecycle
+# scripts run in, a pnpm hook file, npm 6 onload-script.
+_NPMRC_EXEC = re.compile(
+    r"\s{0,10}(node-options|script-shell|pnpmfile|global-pnpmfile|onload-script)"
+    r"\s{0,10}=\s{0,10}(\S.{0,4000})"
+)
+_NODE_PRELOAD = re.compile(
+    r"(?:^|\s|[\"'])(?:-r|--require|--import|--loader|--experimental-loader)\b"
+)
+_YARN_PATH = re.compile(
+    r"\s{0,10}(yarn-path|yarnPath)\s{0,10}[\s:=]\s{0,10}[\"']?([^\"'\s]{1,2000})"
+)
+# setup.py runs on every install from source: report what makes it run more than setup().
+_SETUP_EXEC = re.compile(
+    r"\b(?:os\.system|os\.popen|subprocess\.\w{1,20}|exec|eval|urlopen|urlretrieve|cmdclass)\s{0,5}[(=]"
+)
+_PTH_IMPORT = re.compile(r"import[\s;]")
+
+
+def _changed_line(f: FileContext) -> int | None:
+    if f.added_lines:
+        return min(f.added_lines)
+    points = [n for n in f.deletion_points if 1 <= n <= len(f.lines)]
+    return min(points) if points else None
+
+
+def _new_lines(ctx: FileContext, pattern: re.Pattern[str]) -> Iterator[tuple[int, re.Match[str]]]:
+    """Lines matching ``pattern`` (at their start, comments removed) that the old side lacks."""
+    old = {_norm_space(line) for line in ctx.old_lines}
+    for number, line in enumerate(ctx.lines, start=1):
+        m = pattern.match(_strip_hash_comment(line))
+        if m is not None and _norm_space(line) not in old:
+            yield number, m
+
+
+def _yarn_plugins(result: yamlish.YamlResult | None) -> dict[str, int]:
+    """``{path or spec: line}`` of ``.yarnrc.yml`` ``plugins`` and ``yarnPath``."""
+    out: dict[str, int] = {}
+    for document in result.documents if result is not None else ():
+        root = document.root
+        if not isinstance(root, YamlMap):
+            continue
+        path = root.get("yarnPath")
+        if isinstance(path, YamlScalar) and path.value.strip():
+            out.setdefault("yarnPath " + path.value.strip(), path.start_line)
+        plugins = root.get("plugins")
+        for item in plugins.items if isinstance(plugins, YamlSeq) else ():
+            if isinstance(item, YamlMap):
+                item = item.get("path") or item.get("spec")
+            if isinstance(item, YamlScalar) and item.value.strip():
+                out.setdefault("plugin " + item.value.strip(), item.start_line)
+    return out
+
+
+def _hatch_hooks(data: object) -> dict[tuple[str, ...], object]:
+    """pyproject build hooks: hatch ``build.hooks`` (also per target) and setuptools
+    ``cmdclass``, keyed by their table path."""
+    tool = _dict(_dict(data).get("tool"))
+    build = _dict(_dict(tool.get("hatch")).get("build"))
+    out: dict[tuple[str, ...], object] = {}
+    for name, value in _dict(build.get("hooks")).items():
+        out["tool", "hatch", "build", "hooks", name] = value
+    for target, body in _dict(build.get("targets")).items():
+        for name, value in _dict(_dict(body).get("hooks")).items():
+            out["tool", "hatch", "build", "targets", target, "hooks", name] = value
+    for name, value in _dict(_dict(tool.get("setuptools")).get("cmdclass")).items():
+        out["tool", "setuptools", "cmdclass", name] = value
+    return out
+
+
+def _install_code_hits(ctx: FileContext) -> Iterator[Hit]:
+    """Install-time code outside package.json scripts (see install_script_added)."""
+    name = _base(ctx.path)
+    status = ctx.change.status
+    if status is FileStatus.DELETED or ctx.new_text is None:
+        return
+    if name in _HOOK_CODE_FILES or _HOOK_NAMED.fullmatch(name):
+        line = _changed_line(ctx)
+        if line is not None or status is FileStatus.ADDED:
+            yield Hit(line, message=f"{name} runs on install and was added or changed")
+        return
+    if name == "setup.py":
+        if status is FileStatus.ADDED:
+            yield Hit(None, message="setup.py added; it runs on every install from source")
+            return
+        old = {_norm_space(line) for line in ctx.old_lines}
+        for number, line in enumerate(ctx.lines, start=1):
+            m = _SETUP_EXEC.search(_strip_hash_comment(line))
+            if m is not None and _norm_space(line) not in old:
+                yield Hit(
+                    number,
+                    column=m.start() + 1,
+                    message="setup.py now runs a command or custom step on install",
+                )
+        return
+    if name.endswith(".pth") and len(name) > len(".pth"):
+        for number, m in _new_lines(ctx, _PTH_IMPORT):
+            yield Hit(
+                number,
+                column=m.start() + 1,
+                message=f"{name} import line runs at every interpreter start once installed",
+            )
+        return
+    if name == ".npmrc":
+        for number, m in _new_lines(ctx, _NPMRC_EXEC):
+            if m.group(1) != "node-options" or _NODE_PRELOAD.search(m.group(2)):
+                yield Hit(
+                    number,
+                    column=m.start(1) + 1,
+                    message=f".npmrc {m.group(1)} runs code on every install",
+                )
+        return
+    if name == ".yarnrc":
+        for number, m in _new_lines(ctx, _YARN_PATH):
+            yield Hit(number, column=m.start(1) + 1, message="yarn-path runs another Yarn")
+        return
+    if name == ".yarnrc.yml":
+        before = _yarn_plugins(ctx.old_yaml)
+        for key, line in _yarn_plugins(ctx.yaml).items():
+            if key not in before:
+                yield Hit(line, message=f"Yarn {key} added or changed; it runs on every install")
+        return
+    if name == "pyproject.toml":
+        new, old = _hatch_hooks(ctx.toml), _hatch_hooks(ctx.old_toml)
+        index = TomlLines(ctx.lines)
+        for path, value in new.items():
+            if old.get(path) != value:
+                line = index.locate(path[:-1], path[-1])
+                if line is not None:
+                    yield Hit(line, message=f"{'.'.join(path)} build hook added or changed")
+
+
 @rule(
     id="deps/install-script-added",
     severity="warning",
@@ -2352,7 +2718,18 @@ def install_script_added(ctx: FileContext) -> Iterator[Hit]:
     ``extensions`` assignment (RubyGems runs each ``extconf.rb`` or
     ``Rakefile`` it names when the gem is installed), compared line by line
     with the old side.
+
+    Install-time code outside lifecycle scripts too: an added or changed
+    ``.pnpmfile.cjs``, ``hatch_build.py``, ``pdm_build.py`` or a script named
+    ``preinstall.*``/``postinstall.*`` (what an existing hook usually runs);
+    ``.npmrc`` ``node-options`` with ``--require``/``--import``/``--loader``,
+    ``script-shell``, ``pnpmfile`` and ``onload-script``; ``.yarnrc``
+    ``yarn-path`` and ``.yarnrc.yml`` ``yarnPath`` and ``plugins``; pyproject
+    hatch build hooks and setuptools ``cmdclass``; an added ``setup.py`` and
+    new ``os.system``/``subprocess``/``exec``/``eval``/download/``cmdclass``
+    lines in one; new ``import`` lines in a ``*.pth`` file.
     """
+    yield from _install_code_hits(ctx)
     name = _base(ctx.path)
     if name in _BUILD_FILES and ctx.change.status is FileStatus.ADDED:
         yield Hit(None, message=f"{name} added; it runs at build or install time")
@@ -2760,6 +3137,209 @@ def _cpanfile_settings(lines: tuple[str, ...]) -> Iterator[Setting]:
             yield Setting(number, "mirror", mirror, "url", scoped=True)
 
 
+def _bunfig_settings(ctx: FileContext) -> Iterator[Setting]:
+    """``bunfig.toml`` ``[install] registry`` (a URL or ``{ url = ... }``) and scoped
+    registries under ``[install.scopes]``."""
+    install = _dict(_dict(ctx.toml).get("install"))
+    index = TomlLines(ctx.lines)
+    entries = [(("install",), "registry", install.get("registry"), False)]
+    entries += [
+        (("install", "scopes"), name, value, True)
+        for name, value in _dict(install.get("scopes")).items()
+    ]
+    for path, key, value, scoped in entries:
+        url = value if isinstance(value, str) else _dict(value).get("url")
+        if isinstance(url, str) and url.strip() and not _placeholder(url):
+            line = index.locate(path, key)
+            if line is not None:
+                yield Setting(line, "registry", url.strip(), "url", scoped)
+
+
+_CONDA_HOSTS = frozenset(
+    {"conda.anaconda.org", "repo.anaconda.com", "anaconda.org", "conda.anaconda.com"}
+)
+
+
+def _conda_settings(ctx: FileContext) -> Iterator[Setting]:
+    """Conda ``channels`` given as URLs (other than anaconda.org), ``.condarc``
+    ``channel_alias`` and ``ssl_verify: false``."""
+    for document in ctx.yaml.documents if ctx.yaml is not None else ():
+        root = document.root
+        if not isinstance(root, YamlMap):
+            continue
+        for key in ("channels", "default_channels"):
+            channels = root.get(key)
+            for item in channels.items if isinstance(channels, YamlSeq) else ():
+                if isinstance(item, YamlScalar) and "://" in item.value:
+                    url = item.value.strip()
+                    if url_host(url) not in _CONDA_HOSTS and not _placeholder(url):
+                        yield Setting(item.start_line, "channel", url, "url")
+        alias = root.get("channel_alias")
+        if isinstance(alias, YamlScalar) and "://" in alias.value:
+            url = alias.value.strip()
+            if url_host(url) not in _CONDA_HOSTS and not _placeholder(url):
+                yield Setting(alias.start_line, "channel_alias", url, "url")
+        ssl = root.get("ssl_verify")
+        if isinstance(ssl, YamlScalar) and ssl.value.strip().lower() in ("false", "no"):
+            yield Setting(ssl.start_line, "ssl_verify", "false", "insecure")
+
+
+def _pre_commit_settings(ctx: FileContext) -> Iterator[Setting]:
+    """``.pre-commit-config.yaml`` hook repositories fetched over ``http://`` or ``git://``
+    (only the insecure ones: a hook repository is no package registry)."""
+    for document in ctx.yaml.documents if ctx.yaml is not None else ():
+        root = document.root
+        repos = root.get("repos") if isinstance(root, YamlMap) else None
+        for item in repos.items if isinstance(repos, YamlSeq) else ():
+            repo = item.get("repo") if isinstance(item, YamlMap) else None
+            if isinstance(repo, YamlScalar):
+                url = repo.value.strip()
+                if is_plain_http(url) or url.lower().startswith("git://"):
+                    yield Setting(repo.start_line, "repo", url, "insecure")
+
+
+# Environment variables that pick a registry or turn a check off, set in a CI file,
+# a Dockerfile (ENV, ARG) or a script.
+_ENV_URL = (
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+    "UV_INDEX_URL",
+    "UV_EXTRA_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX",
+    "UV_FIND_LINKS",
+    "NPM_CONFIG_REGISTRY",
+    "npm_config_registry",
+    "YARN_NPM_REGISTRY_SERVER",
+    "YARN_REGISTRY",
+    "BUN_CONFIG_REGISTRY",
+    "GOPROXY",
+)
+_ENV_INSECURE = (
+    "PIP_TRUSTED_HOST",
+    "UV_INSECURE_HOST",
+    "NPM_CONFIG_STRICT_SSL",
+    "npm_config_strict_ssl",
+    "YARN_ENABLE_STRICT_SSL",
+    "GOINSECURE",
+    "GOSUMDB",
+    "GONOSUMDB",
+    "GONOSUMCHECK",
+    "GOFLAGS",
+)
+_ENV_NAMES = "|".join(_ENV_URL + _ENV_INSECURE)
+_ENV_ASSIGN = re.compile(r"(?<![\w$.{-])(" + _ENV_NAMES + r")\s{0,10}[:=]\s{0,10}(.{0,2000})")
+_ENV_DOCKER = re.compile(r"\s{0,40}(?:ENV|ARG)\s{1,10}(" + _ENV_NAMES + r")\s{1,10}(.{1,2000})")
+_ENV_HINTS = ("PIP_", "UV_", "GOPROXY", "GOSUMDB", "GONOSUM", "GOINSECURE", "GOFLAGS", "BUN_")
+_ENV_HINTS_CI = ("npm_config", "NPM_CONFIG", "YARN_")
+_GO_DEFAULT_PROXY = frozenset({"proxy.golang.org"})
+_NPM_SET = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s{1,10}(?:config\s{1,10})?set\s{1,10}"
+    r"(?:-{1,2}[\w-]{1,40}\s{1,10}){0,3}"
+    r"([@\w./:-]{1,200}?)(?:\s{1,10}|=)[\"']?([^\s;&|\"']{1,2000})"
+)
+_PIP_CONFIG_SET = re.compile(
+    r"\bpip[0-9.]{0,5}\s{1,10}config\s{1,10}(?:-{1,2}[\w-]{1,40}\s{1,10}){0,3}set\s{1,10}"
+    r"([\w.-]{1,100})\s{1,10}[\"']?([^\s;&|\"']{1,2000})"
+)
+_REGISTRY_FLAG = re.compile(r"(?:^|\s)--registry(?:=|\s{1,10})[\"']?([^\s;&|\"']{1,2000})")
+_NPM_COMMAND = re.compile(r"\b(?:npm|npx|pnpm|pnpx|yarn|bun|bunx)\s")
+_PIP_FLAG = re.compile(
+    r"(?:^|\s)(-i|--index-url|--extra-index-url|-f|--find-links|--trusted-host)"
+    r"(?:\s{1,10}|=)[\"']?([^\s\"']{1,4000})"
+)
+
+
+def _env_value(raw: str) -> str:
+    """The value at the start of ``raw``: quoted, or up to whitespace or a shell separator."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        end = raw.find(raw[0], 1)
+        return raw[1:end] if end > 0 else raw[1:]
+    return re.split(r"[\s;&|]", raw, maxsplit=1)[0]
+
+
+def _env_settings(number: int, name: str, value: str) -> Iterator[Setting]:
+    value = value.strip()
+    if not value or _placeholder(value):
+        return
+    lower = value.lower()
+    if name == "GOPROXY":
+        for part in re.split(r"[,|]", value):
+            # the quote and bracket around a whole NAME=value entry ("['GOPROXY=...']")
+            part = part.strip().strip("'\"`[](){}")
+            if "://" in part and url_host(part) not in _GO_DEFAULT_PROXY:
+                # the checksum database still checks what a proxy serves: a warning
+                yield Setting(number, name, part, "url", level="warning")
+    elif name in _ENV_URL:
+        for part in value.split():
+            part = part.split("=", 1)[1] if name == "UV_INDEX" and "=" in part else part
+            if "://" in part and not _placeholder(part):
+                yield Setting(number, name, part, "url")
+    elif name in ("PIP_TRUSTED_HOST", "UV_INSECURE_HOST", "GOINSECURE"):
+        yield Setting(number, name, value, "insecure")
+    elif name in ("NPM_CONFIG_STRICT_SSL", "npm_config_strict_ssl", "YARN_ENABLE_STRICT_SSL"):
+        if lower in ("false", "0", "no"):
+            yield Setting(number, name, value, "insecure")
+    elif name == "GOSUMDB":
+        if lower == "off":
+            yield Setting(number, name, value, "insecure")
+    elif name == "GONOSUMDB":
+        if any(p.strip() == "*" or "/" not in p for p in value.split(",") if p.strip()):
+            yield Setting(number, name, value, "insecure")
+    elif name == "GONOSUMCHECK":
+        if lower in ("1", "true"):
+            yield Setting(number, name, value, "insecure")
+    elif name == "GOFLAGS" and re.search(r"(?:^|\s)-insecure\b", value):
+        yield Setting(number, name, value, "insecure")
+
+
+def _command_settings(ctx: FileContext) -> Iterator[Setting]:
+    """Registry environment variables and registry flags of package-manager commands in
+    a shell script, Dockerfile or CI file."""
+    docker = ctx.language == "dockerfile"
+    hints = _ENV_HINTS + _ENV_HINTS_CI
+    for number, line in enumerate(ctx.lines, start=1):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#") or len(line) > 8000:
+            continue
+        if any(h in line for h in hints):
+            matches = list(_ENV_ASSIGN.finditer(line))
+            if docker and not matches:
+                m = _ENV_DOCKER.match(line)
+                matches = [m] if m is not None else []
+            for m in matches:
+                yield from _env_settings(number, m.group(1), _env_value(m.group(2)))
+        if " set" in line:
+            for m in _NPM_SET.finditer(line):
+                key, value = m.group(1).lower(), m.group(2)
+                if key.endswith("registry") or key == "npmregistryserver":
+                    if "://" in value and not _placeholder(value):
+                        yield Setting(number, key, value, "url", scoped=key.startswith("@"))
+                elif key in ("strict-ssl", "enablestrictssl") and value.lower() == "false":
+                    yield Setting(number, key, value, "insecure")
+            for m in _PIP_CONFIG_SET.finditer(line):
+                key, value = m.group(1).rsplit(".", 1)[-1].lower(), m.group(2)
+                if key in ("index-url", "extra-index-url", "find-links"):
+                    if "://" in value and not _placeholder(value):
+                        yield Setting(number, key, value, "url")
+                elif key == "trusted-host":
+                    yield Setting(number, key, value, "insecure")
+        if "--registry" in line and _NPM_COMMAND.search(line):
+            for m in _REGISTRY_FLAG.finditer(line):
+                if "://" in m.group(1) and not _placeholder(m.group(1)):
+                    yield Setting(number, "--registry", m.group(1), "url")
+    for args, offset, starts in _pip_commands(ctx):
+        for m in _PIP_FLAG.finditer(args):
+            key, value = m.group(1), m.group(2)
+            line, _column = _offset_line(starts, offset + m.start(2))
+            if key == "--trusted-host":
+                yield Setting(line, key, value, "insecure")
+            elif "://" in value and not _placeholder(value):
+                yield Setting(line, key, value, "url")
+
+
 def registry_settings(ctx: FileContext) -> Iterator[Setting]:
     """Every registry or index setting of a registry config file or manifest."""
     path, name = ctx.path, _base(ctx.path)
@@ -2803,6 +3383,14 @@ def registry_settings(ctx: FileContext) -> Iterator[Setting]:
                 # source "..." do ... end serves only the gems inside the block
                 scoped = bool(re.search(r"\bdo\s{0,10}(?:\|[^|]{0,100}\|)?\s{0,10}\Z", raw))
                 yield Setting(number, "source", m.group(1), "url", scoped)
+    elif name == "bunfig.toml":
+        yield from _bunfig_settings(ctx)
+    elif name in ("environment.yml", "environment.yaml", ".condarc"):
+        yield from _conda_settings(ctx)
+    elif name in (".pre-commit-config.yaml", ".pre-commit-config.yml"):
+        yield from _pre_commit_settings(ctx)
+    elif _runs_commands(ctx):
+        yield from _command_settings(ctx)
 
 
 @rule(
@@ -2936,12 +3524,20 @@ def insecure_registry(ctx: FileContext) -> Iterator[Hit]:
 @dataclass(frozen=True, slots=True)
 class LockEntry:
     """One locked package: its key, raw source text and where that text is (``end``: the
-    last line of a source that spans lines)."""
+    last line of a source that spans lines).
+
+    npm-family lockfiles also record the package ``name`` the entry installs (an alias's
+    target), its ``version`` and its ``integrity`` (with the line that holds it).
+    """
 
     key: str
     raw: str
     line: int | None
     end: int | None = None
+    name: str = ""
+    version: str = ""
+    integrity: str = ""
+    integrity_line: int | None = None
 
 
 _NPM_HOST_ALIASES = {"registry.yarnpkg.com": "registry.npmjs.org", "pub.dartlang.org": "pub.dev"}
@@ -2980,6 +3576,17 @@ def normalize_source(raw: str) -> str:
 
 
 _RESOLVED = re.compile(r'\s{0,80}"resolved"\s{0,5}:\s{0,5}"([^"\n]{1,4000})"')
+_INTEGRITY = re.compile(r'\s{0,80}"integrity"\s{0,5}:\s{0,5}"([^"\n]{1,4000})"')
+
+
+def _alias_target(spec: str) -> str:
+    """The package name of an ``npm:name@version`` alias, else ``""``."""
+    if not spec.startswith("npm:"):
+        return ""
+    at = spec.find("@", 5)
+    return spec[4:at] if at > 0 else spec[4:]
+
+
 _JSON_URL = re.compile(r'\s{0,80}"url"\s{0,5}:\s{0,5}"([^"\n]{1,4000})"')
 
 
@@ -2994,13 +3601,31 @@ def _first_lines(lines: tuple[str, ...], pattern: re.Pattern[str]) -> dict[str, 
 
 def _npm_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
     where = _first_lines(lines, _RESOLVED)
+    sums = _first_lines(lines, _INTEGRITY)
+
+    def make(key: str, name: str, entry: dict[str, object], resolved: str) -> LockEntry:
+        version, integrity = _str(entry.get("version")), _str(entry.get("integrity"))
+        target = _alias_target(version)
+        if target:  # lockfile v1 alias: "version": "npm:name@1.2.3"
+            name, version = target, version.rsplit("@", 1)[-1]
+        return LockEntry(
+            key,
+            resolved,
+            where.get(resolved),
+            name=_str(entry.get("name")) or name,
+            version=version,
+            integrity=integrity,
+            integrity_line=sums.get(integrity),
+        )
+
     out: list[LockEntry] = []
     packages = _dict(data).get("packages")
     if isinstance(packages, dict):
         for key, entry in packages.items():
             resolved = _dict(entry).get("resolved")
             if key and isinstance(resolved, str):
-                out.append(LockEntry(key, resolved, where.get(resolved)))
+                name = key.rsplit("node_modules/", 1)[-1] if "node_modules/" in key else ""
+                out.append(make(key, name, _dict(entry), resolved))
         return out
 
     def walk(deps: object, prefix: str, depth: int) -> None:
@@ -3010,7 +3635,7 @@ def _npm_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
             resolved = _dict(entry).get("resolved")
             key = f"{prefix}{name}"
             if isinstance(resolved, str):
-                out.append(LockEntry(key, resolved, where.get(resolved)))
+                out.append(make(key, name, _dict(entry), resolved))
             walk(_dict(entry).get("dependencies"), key + ">", depth + 1)
 
     walk(_dict(data).get("dependencies"), "", 0)
@@ -3018,6 +3643,18 @@ def _npm_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
 
 
 _YARN_RESOLVED = re.compile(r"\s{2,8}resolved\s{1,5}\"?([^\"\s]{1,4000})\"?")
+_YARN_VERSION = re.compile(r"\s{2,8}version\s{1,5}\"?([^\"\s]{1,200})\"?")
+_YARN_INTEGRITY = re.compile(r"\s{2,8}integrity\s{1,5}\"?([^\"\s]{1,4000})\"?")
+
+
+def _yarn_name(key: str) -> str:
+    """The package a yarn.lock v1 entry installs: the name of its first descriptor, or
+    the target of an ``npm:`` alias."""
+    first = key.split(",", 1)[0].strip().strip('"')
+    at = first.find("@", 1)
+    if at <= 0:
+        return first
+    return _alias_target(first[at + 1 :]) or first[:at]
 
 
 def _yarn_lock(text: str, lines: tuple[str, ...]) -> list[LockEntry] | None:
@@ -3046,6 +3683,15 @@ def _yarn_lock(text: str, lines: tuple[str, ...]) -> list[LockEntry] | None:
         return out
     out = []
     key = ""
+    found: list[tuple[str, int]] = []
+    version = integrity = ""
+    integrity_line: int | None = None
+
+    def flush() -> None:
+        name = _yarn_name(key)
+        for raw, number in found:
+            out.append(LockEntry(key, raw, number, None, name, version, integrity, integrity_line))
+
     for number, line in enumerate(lines, start=1):
         if (
             line
@@ -3053,11 +3699,20 @@ def _yarn_lock(text: str, lines: tuple[str, ...]) -> list[LockEntry] | None:
             and not line.startswith("#")
             and line.rstrip().endswith(":")
         ):
+            flush()
             key = line.rstrip()[:-1].strip()
+            found, version, integrity, integrity_line = [], "", "", None
+            continue
+        if not key or not line[:1].isspace():
             continue
         m = _YARN_RESOLVED.match(line)
-        if m is not None and key:
-            out.append(LockEntry(key, m.group(1), number))
+        if m is not None:
+            found.append((m.group(1), number))
+        elif (v := _YARN_VERSION.match(line)) is not None:
+            version = v.group(1)
+        elif (i := _YARN_INTEGRITY.match(line)) is not None:
+            integrity, integrity_line = i.group(1), number
+    flush()
     return out
 
 
@@ -3421,6 +4076,44 @@ _SOURCE_CHECKED = frozenset(
 )
 
 
+_NPM_TARBALL = re.compile(r"/((?:@[^/\s]{1,214}/)?[^/@\s]{1,214})/-/([^/\s]{1,300})\.tgz")
+
+
+def npm_tarball_mismatch(entry: LockEntry) -> str | None:
+    """The package (and file) an npm registry tarball URL names when that is not the
+    entry's own package and version; ``None`` when it matches or cannot be judged."""
+    if not entry.name or normalize_source(entry.raw) != "registry.npmjs.org":
+        return None
+    m = _URL.match(entry.raw.strip())
+    path = m.group(3) if m is not None else ""
+    t = _NPM_TARBALL.fullmatch(path.replace("%2f", "/").replace("%2F", "/").replace("%40", "@"))
+    if t is None:
+        return None
+    package, filename = t.group(1), t.group(2)
+    if package != entry.name:
+        return package
+    version = entry.version
+    expected = f"{package.rsplit('/', 1)[-1]}-{version}"
+    if version and "+" not in version and filename != expected:
+        return f"{package} ({filename}.tgz)"
+    return None
+
+
+def _hashes(integrity: str) -> dict[str, str]:
+    return dict(p.split("-", 1) for p in integrity.split() if "-" in p)
+
+
+def _integrity_changed(old: LockEntry, new: LockEntry) -> bool:
+    """Same registry tarball and version, but another digest for a hash both sides use
+    (a move from sha1 to sha512 is not a change)."""
+    if not (old.integrity and new.integrity and old.version and old.version == new.version):
+        return False
+    if old.raw != new.raw or "/-/" not in new.raw or normalize_source(new.raw).startswith("git:"):
+        return False
+    a, b = _hashes(old.integrity), _hashes(new.integrity)
+    return any(a[k] != b[k] for k in a.keys() & b.keys())
+
+
 @rule(
     id="deps/lockfile-source-changed",
     severity="error",
@@ -3453,6 +4146,13 @@ def lockfile_source_changed(ctx: FileContext) -> Iterator[Hit]:
     a Terraform provider version its set of ``zh:`` checksums. Version bumps
     on the same source are not reported. A new side that cannot be read
     makes coverage partial.
+
+    npm-family lockfiles are checked further. A new or changed entry whose
+    npmjs tarball URL names another package or version than the entry
+    installs (``node_modules/lodash`` resolved to ``evil-lodash/-/...``) is
+    reported, and so is a new integrity hash for the same version and
+    tarball. A new entry from an ``http(s)`` source no old entry used and no
+    default registry is a ``warning``.
     """
     if _base(ctx.path) not in _SOURCE_CHECKED or ctx.old_text is None or ctx.new_text is None:
         return
@@ -3463,20 +4163,54 @@ def lockfile_source_changed(ctx: FileContext) -> Iterator[Hit]:
     if not old:
         return
     before: dict[str, str] = {}
+    prior: dict[str, LockEntry] = {}
     for entry in old:
         before.setdefault(entry.key, normalize_source(entry.raw))
+        prior.setdefault(entry.key, entry)
+    old_raw = {(e.key, e.raw) for e in old}
+    sources = set(before.values())
     for entry in new:
-        if entry.key not in before:
-            continue
-        was, now = before[entry.key], normalize_source(entry.raw)
-        if was != now:
-            line = entry.line or 1
-            end = entry.end if entry.line else max(len(ctx.lines), 1)
+        line = entry.line or 1
+        end = entry.end if entry.line else max(len(ctx.lines), 1)
+        now = normalize_source(entry.raw)
+        if entry.key in before and before[entry.key] != now:
+            was = before[entry.key]
             yield Hit(
                 line,
                 end_line=end,
                 evidence=f"{entry.key}: {was} -> {now}",
                 message=f"{entry.key} changed source from {was} to {now}",
+            )
+            continue
+        if (entry.key, entry.raw) not in old_raw:
+            other = npm_tarball_mismatch(entry)
+            if other is not None:
+                yield Hit(
+                    line,
+                    evidence=f"{entry.key}: {entry.raw}",
+                    message=f"{entry.key} is locked to the registry tarball of {other}",
+                )
+                continue
+        was_entry = prior.get(entry.key)
+        if was_entry is not None and _integrity_changed(was_entry, entry):
+            yield Hit(
+                entry.integrity_line or line,
+                evidence=f"{entry.key}: {was_entry.integrity} -> {entry.integrity}",
+                message=f"{entry.key} {entry.version} has a new integrity hash "
+                "for the same version and tarball",
+            )
+        elif (
+            was_entry is None
+            and entry.raw.startswith(("https://", "http://"))
+            and not now.startswith("git:")
+            and now not in sources
+            and not is_default_registry(entry.raw)
+        ):
+            yield Hit(
+                line,
+                evidence=f"{entry.key}: new from {now}",
+                message=f"New entry {entry.key} comes from {now}, a source no other entry uses",
+                severity="warning",
             )
 
 
@@ -3688,18 +4422,33 @@ def submodule_url_changed(ctx: FileContext) -> Iterator[Hit]:
 
     URLs are compared as host and path, so switching between HTTPS and SSH,
     adding ``.git`` or changing the host's case is not a change. New and
-    removed submodules are ``deps/submodule-changed``.
+    removed submodules are ``deps/submodule-changed``. A submodule renamed
+    and moved in the same change is paired with the one removed submodule
+    whose repository has the same name.
     """
     if _base(ctx.path) != ".gitmodules" or ctx.old_text is None or ctx.new_text is None:
         return
     old = gitmodules(ctx.old_lines)
+    new = gitmodules(ctx.lines)
     old_by_path = {v["path"][0]: v for v in old.values() if "path" in v}
-    for name, entry in gitmodules(ctx.lines).items():
+    new_paths = {v["path"][0] for v in new.values() if "path" in v}
+    # Old submodules with neither their name nor their path left, by repository name:
+    # a submodule renamed and moved in one change is paired with them.
+    gone: dict[str, list[dict[str, tuple[str, int]]]] = {}
+    for name, entry in old.items():
+        if name not in new and entry.get("path", ("",))[0] not in new_paths and "url" in entry:
+            repo = normalize_repo(entry["url"][0]).rsplit("/", 1)[-1].lower()
+            gone.setdefault(repo, []).append(entry)
+    for name, entry in new.items():
         if "url" not in entry:
             continue
         before = old.get(name)
         if before is None and "path" in entry:
             before = old_by_path.get(entry["path"][0])
+        if before is None:
+            repo = normalize_repo(entry["url"][0]).rsplit("/", 1)[-1].lower()
+            candidates = gone.get(repo, [])
+            before = candidates[0] if len(candidates) == 1 else None
         if before is None or "url" not in before:
             continue
         url, line = entry["url"]
@@ -3738,3 +4487,39 @@ def submodule_changed(ctx: FileContext) -> Iterator[Hit]:
     else:
         message = f"Submodule {ctx.path} {change.status.value}"
     yield Hit(None, message=message)
+
+
+# --- dependabot-code-execution ------------------------------------------------------------
+
+_DEPENDABOT_EXEC = re.compile(
+    r"\s{0,40}(?:-\s{1,10})?(insecure-external-code-execution)\s{0,10}:\s{0,10}"
+    r"([\"']?)allow\2\s{0,10}(?:#.{0,2000})?\Z"
+)
+
+
+@rule(
+    id="deps/dependabot-code-execution",
+    severity="warning",
+    title="Dependabot may run code from dependency manifests",
+    rationale=(
+        "insecure-external-code-execution: allow lets Dependabot execute code in manifests "
+        "(setup.py, gemspecs, mix.exs) while it updates them, with access to the registry "
+        "credentials configured for the update."
+    ),
+    hint="Remove the option (it defaults to deny) or limit the update's registries.",
+    tags={"deps", "supply-chain", "ci"},
+)
+def dependabot_code_execution(ctx: FileContext) -> Iterator[Hit]:
+    """``insecure-external-code-execution: allow`` in ``.github/dependabot.yml``."""
+    if ctx.path not in (".github/dependabot.yml", ".github/dependabot.yaml"):
+        return
+    for number, line in enumerate(ctx.lines, start=1):
+        if "insecure-external-code-execution" in line:
+            m = _DEPENDABOT_EXEC.match(line)
+            if m is not None:
+                yield Hit(
+                    number,
+                    column=m.start(1) + 1,
+                    evidence="insecure-external-code-execution: allow",
+                    message="Dependabot may execute code from manifests during updates",
+                )

@@ -56,7 +56,8 @@ def _steps(run: str, *, on: str = "push", env: str = "") -> str:
         (" contains(github.event.issue.title, 'bug') ", []),
         (" github.event.issue.number ", []),
         (" github.event.pull_request.head.sha ", []),
-        (" toJSON(github.event.issue) ", []),
+        (" toJSON(github.event.issue) ", ["github.event.issue"]),
+        (" toJSON(github.event.issue.labels) ", []),
     ],
 )
 def test_untrusted_refs(inner: str, refs: list[str] | None) -> None:
@@ -114,7 +115,8 @@ def test_curl_pipe_findings(text: str, strong: bool) -> None:
         "curl -fsS https://x.example/a.json | jq .\n",
         "echo 'curl https://x.example | sh'\n",
         "# curl https://x.example | sh\n",
-        "curl -o i.sh https://x.example/i.sh && sh i.sh\n",
+        "curl -o i.sh https://x.example/i.sh && sha256sum -c i.sh.sha256 && sh i.sh\n",
+        "curl -o data.json https://x.example/data.json && jq . data.json\n",
     ],
 )
 def test_curl_pipe_findings_ignore_data_and_text(text: str) -> None:

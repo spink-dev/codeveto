@@ -500,9 +500,31 @@ _DEBUG_MODULES = frozenset(
     {"pdb", "ipdb", "pudb", "bpdb", "remote_pdb", "web_pdb", "rpdb", "wdb", "pdbr"}
 )
 _DEBUG_FUNCS = frozenset({"set_trace", "sset_trace"})
+# Other modules' calls that stop for a debugger or open a REPL (module root -> functions).
+_DEBUG_ATTRS = {
+    "IPython": frozenset({"embed"}),
+    "code": frozenset({"interact"}),
+    "debugpy": frozenset({"listen", "wait_for_client", "breakpoint"}),
+    "pydevd_pycharm": frozenset({"settrace"}),
+    "pydevd": frozenset({"settrace"}),
+    "sys": frozenset({"breakpointhook"}),
+}
+_DEBUGGER_CLASSES = frozenset({"Pdb", "Pdb_", "Debugger"})
+
+
+def _always_true(test: ast.expr) -> bool:
+    """``x or True``: a condition that holds whatever it names."""
+    return any(
+        isinstance(n, ast.BoolOp)
+        and isinstance(n.op, ast.Or)
+        and any(isinstance(v, ast.Constant) and bool(v.value) for v in n.values)
+        for n in ast.walk(test)
+    )
 
 
 def _mentions_debug(test: ast.expr) -> bool:
+    if _always_true(test):
+        return False
     for node in ast.walk(test):
         text = None
         if isinstance(node, ast.Name):
@@ -541,6 +563,18 @@ def _bound_in_function(src: _Source, node: ast.AST, name: str) -> bool:
     return bound and not imported
 
 
+def _debugger_class(func: ast.expr, modules: set[str], classes: set[str]) -> bool:
+    """``pdb.Pdb`` or a ``Pdb`` imported from a debugger module."""
+    if isinstance(func, ast.Name):
+        return func.id in classes
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr in _DEBUGGER_CLASSES
+        and isinstance(func.value, ast.Name)
+        and func.value.id in modules
+    )
+
+
 def _debug_guarded(src: _Source, node: ast.AST) -> bool:
     """Is ``node`` inside the body of an ``if``/``while`` whose condition names debugging?"""
     current: ast.AST | None = node
@@ -564,7 +598,11 @@ def _debug_guarded(src: _Source, node: ast.AST) -> bool:
     classes={"source", "agent-config"},
     rationale=(
         "breakpoint() and pdb.set_trace() stop the program and wait for a debugger "
-        "session; in a server, worker or CI job that hangs it."
+        "session; in a server, worker or CI job that hangs it. IPython.embed(), "
+        "code.interact(), debugpy.listen()/wait_for_client(), pydevd settrace() and "
+        "sys.breakpointhook() do the same (debugpy.listen also opens a debug port). A "
+        "breakpoint inside `if settings.DEBUG:` is developer tooling and not reported, "
+        "unless the condition is forced true (`or True`)."
     ),
     hint="Remove the breakpoint before merging.",
     tags={"python", "debug"},
@@ -590,17 +628,29 @@ def debugger(ctx: FileContext) -> Iterator[Hit]:
     }
     modules = set(_DEBUG_MODULES - stored)  # ``pdb = Pdb()`` is a debugger object, not a call site
     funcs: set[str] = set()
+    others: dict[str, frozenset[str]] = {}  # local name of IPython, code, debugpy... -> calls
+    classes: set[str] = set()
     for node in ast.walk(src.tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
+                root = alias.name.split(".")[0]
                 if alias.name in _DEBUG_MODULES:
                     modules.add(alias.asname or alias.name)
+                elif root in _DEBUG_ATTRS and (alias.asname or "." not in alias.name):
+                    others[alias.asname or root] = _DEBUG_ATTRS[root]
         elif isinstance(node, ast.ImportFrom) and node.module:
             root = node.module.split(".")[0]
             if root in _DEBUG_MODULES or root == "IPython":
                 for alias in node.names:
                     if alias.name in _DEBUG_FUNCS:
                         funcs.add(alias.asname or alias.name)
+            for alias in node.names:
+                if alias.name in _DEBUG_ATTRS.get(root, ()):
+                    funcs.add(alias.asname or alias.name)
+                elif root in _DEBUG_MODULES and alias.name in _DEBUGGER_CLASSES:
+                    classes.add(alias.asname or alias.name)
+    others = {k: v for k, v in others.items() if k not in stored}
+    funcs -= stored
     own = _bound_names(src.tree)
     for node in ast.walk(src.tree):
         if not isinstance(node, ast.Call):
@@ -609,10 +659,18 @@ def debugger(ctx: FileContext) -> Iterator[Hit]:
         found = False
         if isinstance(func, ast.Name):
             found = (func.id == "breakpoint" and "breakpoint" not in own) or func.id in funcs
+        elif (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.attr in others.get(func.value.id, ())
+        ):
+            found = not _bound_in_function(src, node, func.value.id)
         elif isinstance(func, ast.Attribute) and func.attr in _DEBUG_FUNCS:
             base = func.value
             if isinstance(base, ast.Name):
                 found = base.id in modules and not _bound_in_function(src, node, base.id)
+            elif isinstance(base, ast.Call) and _debugger_class(base.func, modules, classes):
+                found = True  # pdb.Pdb().set_trace()
             else:
                 found = (
                     isinstance(base, ast.Call)
@@ -635,7 +693,43 @@ _BUILTIN_EXCEPTIONS = frozenset(
 )
 
 
+# Framework exceptions whose names do not end in Error/Exception (Django, Werkzeug/Flask,
+# Pyramid/WebOb, Starlette, DRF), reported only when imported by name or through a module.
+_FRAMEWORK_EXCEPTIONS = frozenset(
+    {
+        "PermissionDenied",
+        "Http404",
+        "SuspiciousOperation",
+        "DisallowedHost",
+        "ObjectDoesNotExist",
+        "MultipleObjectsReturned",
+        "ImproperlyConfigured",
+        "BadRequest",
+        "Unauthorized",
+        "Forbidden",
+        "NotFound",
+        "MethodNotAllowed",
+        "NotAcceptable",
+        "Conflict",
+        "Gone",
+        "TooManyRequests",
+        "UnprocessableEntity",
+        "ServiceUnavailable",
+        "HTTPNotFound",
+        "HTTPForbidden",
+        "HTTPBadRequest",
+        "HTTPUnauthorized",
+        "HTTPConflict",
+        "NotAuthenticated",
+        "AuthenticationFailed",
+        "Throttled",
+    }
+)
+
+
 def _exception_like(name: str) -> bool:
+    if name in _FRAMEWORK_EXCEPTIONS:
+        return True
     return name[:1].isupper() and name.endswith(("Error", "Exception")) and name != "Error"
 
 
@@ -676,7 +770,10 @@ def _expecting_bodies(tree: ast.AST) -> set[int]:
     languages={"python"},
     rationale=(
         "A statement that only constructs an exception (ValueError('bad input')) does "
-        "nothing: the 'raise' is missing, so the error case falls through."
+        "nothing: the 'raise' is missing, so the error case falls through. Builtin "
+        "exceptions, imported or local classes named *Error/*Exception and well-known "
+        "framework exceptions (Django PermissionDenied and Http404, Werkzeug Forbidden "
+        "and NotFound, ...) are recognised, also through a module alias."
     ),
     hint="Add 'raise' in front of the exception.",
     tags={"python", "correctness"},

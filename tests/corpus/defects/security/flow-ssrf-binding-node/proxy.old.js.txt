@@ -1,0 +1,12 @@
+const express = require('express');
+
+const router = express.Router();
+const STATUS_URL = 'https://status.example.com/api/v1/summary';
+
+router.get('/status', async (req, res) => {
+  const target = STATUS_URL;
+  const upstream = await fetch(target, { headers: { accept: 'application/json' } });
+  res.status(upstream.status).json(await upstream.json());
+});
+
+module.exports = router;

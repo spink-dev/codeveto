@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Literal, get_args
 
+from codeveto import languages
 from codeveto.model import AnchorSource, Changeset, FileChange, FileKind, FileStatus, Hunk
 
 __all__ = [
@@ -131,8 +132,10 @@ _LFS_POINTER = re.compile(
 _LFS_MAX_BYTES = 1024
 
 # Extensions and names reviewed as text even when they contain NUL bytes or
-# start with a binary magic number (SPEC 5.1). Kept local until the language
-# table (A3a) can supply it.
+# start with a binary magic number (SPEC 5.1): this list plus every extension
+# and name the language table knows (see ``_source_like``). Server-side script
+# and template extensions are here because servers run them whatever precedes
+# the code, which is how image-magic webshells (``GIF89a<?php ...``) work.
 _SOURCE_EXTENSIONS = frozenset(
     # A word list reads better than a 120-line literal.
     """
@@ -142,6 +145,10 @@ _SOURCE_EXTENSIONS = frozenset(
     sql html htm xhtml css scss sass less vue svelte astro json jsonc json5 yaml yml
     toml ini cfg conf properties env xml xsd xsl plist md markdown rst txt adoc tex
     tf tfvars hcl nix proto graphql gql mk cmake dockerfile csv tsv svg lock
+    php3 php4 php5 php7 php8 pht phar phps inc jsp jspx jspf asp aspx ascx ashx asmx
+    asax cshtml vbhtml razor cfm cfml cfc shtml erb rhtml ejs eex heex leex haml slim
+    hbs handlebars mustache twig jinja jinja2 j2 tpl liquid njk pug jade xslt cgi fcgi
+    vbs vbe wsf wsh hta jse command csh tcsh awk sed coffee
     """.split()  # noqa: SIM905
 )
 _SOURCE_NAMES = frozenset(
@@ -562,19 +569,23 @@ class Git:
         return contents
 
     def commit(self, oid: str) -> tuple[str, list[str]]:
-        """A hash-verified commit's (tree, parents)."""
+        """A hash-verified commit's (tree, parents), parsed as Git's commit parser does.
+
+        The first header must be ``tree``, and only the ``parent`` headers right
+        after it are parents: Git's fsck accepts a ``parent`` header after the
+        committer, but Git never follows it, so neither may a comparison.
+        """
         body = self.verified([oid], "commit", MAX_COMMIT_BYTES)[oid]
-        tree: str | None = None
-        parents: list[str] = []
-        for line in body.split(b"\n"):
-            if not line:
-                break
-            if line.startswith(b"tree ") and tree is None and not parents:
-                tree = self._oid(line[5:])
-            elif line.startswith(b"parent ") and tree is not None:
-                parents.append(self._oid(line[7:]))
-        if tree is None:
+        lines = iter(body.split(b"\n"))
+        first = next(lines)
+        if not first.startswith(b"tree "):
             raise GitError("Git commit has no tree", reason="bad-output")
+        tree = self._oid(first[5:])
+        parents: list[str] = []
+        for line in lines:
+            if not line.startswith(b"parent "):
+                break
+            parents.append(self._oid(line[7:]))
         return tree, parents
 
     def verify_trees(self, oids: Iterable[str]) -> None:
@@ -994,11 +1005,21 @@ def _line_count(raw: bytes) -> int:
     return raw.count(b"\n") + (1 if raw and not raw.endswith(b"\n") else 0)
 
 
+#: Every name and extension (without the dot) the language table maps to a
+#: language, lower-cased: a file the engine would review as code is never binary.
+_LANGUAGE_NAMES = frozenset(name.lower() for name in languages._NAMES)
+_LANGUAGE_EXTENSIONS = frozenset(ext.lower().lstrip(".") for ext in languages._EXTENSIONS)
+
+
 def _source_like(path: str) -> bool:
     name = path.rsplit("/", 1)[-1].lower()
-    if name in _SOURCE_NAMES or name.startswith(".env."):
+    if name in _SOURCE_NAMES or name in _LANGUAGE_NAMES or name.startswith(".env."):
         return True
-    return "." in name.lstrip(".") and name.rsplit(".", 1)[-1] in _SOURCE_EXTENSIONS
+    extension = name.rsplit(".", 1)[-1] if "." in name.lstrip(".") else None
+    if extension in _SOURCE_EXTENSIONS or extension in _LANGUAGE_EXTENSIONS:
+        return True
+    # Name rules beyond the tables (``Dockerfile.prod``, ``.vue``/``.svelte``).
+    return languages._path_language(path, None) is not None
 
 
 def _is_binary(raw: bytes, mode: str, path: str) -> bool:

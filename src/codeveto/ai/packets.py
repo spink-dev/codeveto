@@ -22,9 +22,13 @@
    every line treated as added, regardless of the review policy. Each
    ``Hit.redact`` span becomes ``[REDACTED:<rule id>]``; a hit without spans
    redacts its whole lines, a file-level hit its whole side. As a backstop,
-   every line from a ``-----BEGIN ... PRIVATE KEY-----`` marker to its END
+   every line from a ``-----BEGIN ... PRIVATE KEY-----`` marker (or the
+   SSH.com ``---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`` form) to its END
    marker is redacted whole, whatever comment leaders surround it, even when
-   no rule reported it. Sensitive files are scanned the same way, though
+   no rule reported it, and so are a PuTTY key's ``Private-Lines: N`` line
+   and the N lines after it, and base64 that encodes a private key (a
+   Kubernetes ``tls.key``, wrapped or not; see :func:`_encoded_key_blocks`).
+   Sensitive files are scanned the same way, though
    never packetized, so their values are known. A value of at least 8
    characters that a span or a key body covered is also replaced wherever
    else it occurs as a whole token (in any file), never inside a longer
@@ -62,6 +66,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -203,8 +208,10 @@ _CREDENTIAL_NAMES = frozenset(
 )
 _ENV_TEMPLATES = (".example", ".sample", ".template", ".dist")
 _KEY_SUFFIXES = (".p12", ".pfx", ".pem", ".key", ".ppk")
-_SSH_KEY_NAMES = frozenset(
-    {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk"}
+# An SSH private key name, with or without a backup suffix; never ``.pub``
+# (a public key is not a secret) and never a code file such as ``id_utils.py``.
+_SSH_KEY_NAME = re.compile(
+    r"id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?(?:\.bak|\.old|-old|\.key|~)*"
 )
 
 
@@ -217,7 +224,7 @@ def _own_sensitive(path: str) -> bool:
         or (env_like and not name.endswith(_ENV_TEMPLATES))
         or name.endswith(_KEY_SUFFIXES)
         or (name.startswith("client_secret") and name.endswith(".json"))
-        or name.removesuffix(".pub") in _SSH_KEY_NAMES
+        or _SSH_KEY_NAME.fullmatch(name) is not None
         or ".ssh" in parts[:-1]
         or (".aws" in parts[:-1] and name == "credentials")
         or bool(_SECRET_IN_PATH.search(path))
@@ -231,9 +238,10 @@ def sensitive_path(path: str) -> bool:
     ``*.key``, ``*.p12``, ``*.pfx``, ``.npmrc``, ``.pypirc``, ``.netrc``,
     ``.git-credentials``, ``.aws/credentials``, a path that looks like a
     credential), widened with ``.envrc``, ``*.env``, ``_netrc``, ``*.ppk``,
-    ``credentials.json``, ``client_secret*.json``, SSH key names (``id_rsa``,
-    ``id_dsa``, ``id_ecdsa``, ``id_ed25519`` and their ``_sk`` and ``.pub``
-    forms), anything under a ``.ssh/`` directory, and whatever the secrets
+    ``credentials.json``, ``client_secret*.json``, SSH private key names
+    (``id_rsa``, ``id_dsa``, ``id_ecdsa``, ``id_ed25519``, ``id_xmss``, their
+    ``_sk`` forms, each optionally with ``.bak``, ``.old``, ``-old``, ``.key``
+    or ``~``; not ``.pub``), anything under a ``.ssh/`` directory, and whatever the secrets
     pack's ``is_env_file`` and ``credential_kind`` recognise.
     """
     if _own_sensitive(path):
@@ -301,8 +309,12 @@ class _Secrets:
     whole: dict[int, str] = field(default_factory=dict)
 
 
-_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
-_KEY_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+# PEM and PGP armour (five dashes) and the SSH.com / RFC 4716 form PuTTYgen exports
+# ("---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----", four dashes and spaces).
+_KEY_BEGIN = re.compile(r"-{4,5} ?BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)? ?-{4,5}")
+_KEY_END = re.compile(r"-{4,5} ?END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)? ?-{4,5}")
+# PuTTY .ppk: "Private-Lines: N" is followed by N lines of the private key.
+_PUTTY_PRIVATE = re.compile(r"Private-Lines:[ \t]{0,5}([0-9]{1,4})")
 _KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{16,}")
 
 
@@ -310,26 +322,123 @@ def _key_blocks(lines: Sequence[str], found: _Secrets, values: dict[str, str]) -
     """Redact every private key block whole: BEGIN marker line through its END marker line.
 
     Without an END marker the block runs for at most :data:`_KEY_MAX_LINES`
-    lines. Base64 runs of 16 or more characters inside a block are recorded as
-    secret values, so a copy of the key elsewhere is redacted too.
+    lines. A PuTTY key's ``Private-Lines: N`` line and the N lines after it
+    are a block too. Base64 runs of 16 or more characters inside a block are
+    recorded as secret values, so a copy of the key elsewhere is redacted too.
     """
     index = 0
     while index < len(lines):
         begin = _KEY_BEGIN.search(lines[index])
-        if begin is None:
+        putty = _PUTTY_PRIVATE.search(lines[index]) if begin is None else None
+        if begin is None and putty is None:
             index += 1
             continue
         last = min(len(lines), index + _KEY_MAX_LINES) - 1
         stop = last
-        for probe in range(index, last + 1):
-            start = begin.end() if probe == index else 0
-            if _KEY_END.search(lines[probe], start):
-                stop = probe
-                break
+        if putty is not None:
+            stop = min(last, index + int(putty.group(1)))
+        else:
+            for probe in range(index, last + 1):
+                start = begin.end() if probe == index and begin is not None else 0
+                if _KEY_END.search(lines[probe], start):
+                    stop = probe
+                    break
         for n in range(index, stop + 1):
             found.whole.setdefault(n + 1, _KEY_RULE)
             for body in _KEY_BODY.finditer(lines[n]):
                 values.setdefault(body.group(), _KEY_RULE)
+        index = stop + 1
+
+
+_B64 = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+_B64_RUN = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+_MIN_ENCODED = 16
+_TAIL_SYNTAX = " \t\"'`,;)]}"
+_HEAD_SYNTAX = " \t\"'`([{#/*;+-"
+
+
+def _encoded(*markers: bytes) -> tuple[str, ...]:
+    """The base64 text that encodes each marker, at each of the three byte alignments.
+
+    Only characters whose six bits all come from the marker are kept, so the
+    text appears in any base64 stream that holds the marker, wherever it sits.
+    """
+    needles = []
+    for marker in markers:
+        for skew in range(3):
+            encoded = base64.b64encode(b"\0" * skew + marker).decode("ascii")
+            first = -(-8 * skew // 6)
+            last = (8 * (skew + len(marker)) - 6) // 6
+            needles.append(encoded[first : last + 1])
+    return tuple(needles)
+
+
+_ENCODED_KEY = _encoded(b"PRIVATE KEY", b"Private-Lines")
+
+
+def _content_end(line: str) -> int:
+    """Where ``line``'s content ends: before closing quotes, brackets, commas, ``\\n``
+    escapes, a line continuation or a ``+`` concatenation."""
+    end = len(line)
+    while True:
+        before = end
+        while end and line[end - 1] in _TAIL_SYNTAX:
+            end -= 1
+        if line.endswith(("\\n", "\\r", "*/"), 0, end):
+            end -= 2  # a "\n" escape inside a string, or a closing block comment
+        elif line.endswith(("\\", " +", "\t+"), 0, end):
+            end -= 1  # a line continuation, or a string concatenation
+        if end == before:
+            return end
+
+
+def _tail_token(line: str) -> tuple[str, bool] | None:
+    """The base64 run that ends ``line``'s content, and whether it is all the line holds."""
+    end = _content_end(line)
+    start = end
+    while start > end - 2 and start and line[start - 1] == "=":
+        start -= 1
+    while start and line[start - 1] in _B64:
+        start -= 1
+    token = line[start:end]
+    if len(token.rstrip("=")) < _MIN_ENCODED:
+        return None
+    return token, not line[:start].strip(_HEAD_SYNTAX)
+
+
+def _encoded_key_blocks(lines: Sequence[str], found: _Secrets, values: dict[str, str]) -> None:
+    """Redact base64 that encodes a private key (a Kubernetes ``tls.key``, a CI variable).
+
+    A blob is the base64 run that ends a line together with the lines after it
+    that hold nothing but base64 (a wrapped value, up to :data:`_KEY_MAX_LINES`
+    lines); every other run of 16 or more base64 characters is checked on its
+    own. When a blob or run encodes ``PRIVATE KEY`` (any PEM or PGP private key)
+    or a PuTTY ``Private-Lines`` header at any byte alignment, its lines are
+    redacted whole and its runs recorded as secret values.
+    """
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        runs = [m.group() for m in _B64_RUN.finditer(line)]
+        blob: list[str] = []
+        stop = index
+        tail = _tail_token(line)
+        if tail is not None:
+            blob.append(tail[0])
+            while stop + 1 < len(lines) and stop - index + 1 < _KEY_MAX_LINES:
+                if blob[-1].endswith("="):
+                    break  # padding ends one encoded value
+                more = _tail_token(lines[stop + 1])
+                if more is None or not more[1]:
+                    break
+                blob.append(more[0])
+                stop += 1
+        joined = "".join(blob)
+        if any(needle in text for text in (joined, *runs) for needle in _ENCODED_KEY):
+            for n in range(index, stop + 1):
+                found.whole.setdefault(n + 1, _KEY_RULE)
+            for token in (*blob, *runs):
+                values.setdefault(token, _KEY_RULE)
         index = stop + 1
 
 
@@ -347,6 +456,7 @@ def _scan_side(
     if not lines:
         return found
     _key_blocks(lines, found, values)
+    _encoded_key_blocks(lines, found, values)
     if not detectors:
         return found
     change = FileChange.from_texts(path, None, text, new_mode=mode)

@@ -242,8 +242,10 @@ def test_agent_files_are_split_between_the_two_rules(path: str, rule: str) -> No
 
 
 def test_instructions_renamed_away_are_reported() -> None:
+    # Leaving the agent-config class is a full rewrite for the engine, so the hit
+    # anchors on the first line of the renamed file.
     hits = _hits("instructions-changed", "docs/old-agents.md", "x\n", "x\n", old_path="AGENTS.md")
-    assert hits == [(None, "new", "warning")]
+    assert hits == [(1, "new", "warning")]
 
 
 # --- agent/auto-approve-enabled ----------------------------------------------------------
@@ -384,7 +386,12 @@ jobs:
     ("new", "lines"),
     [
         (WF.replace("--fail-on error", "--fail-on never"), [(11, "new", "error")]),
-        (WF.replace("          set -e\n", "          set -e\n          echo hi\n"), []),
+        # A line before the CodeVeto command runs first (export PATH=./bin:$PATH).
+        (
+            WF.replace("          set -e\n", "          set -e\n          echo hi\n"),
+            [(11, "new", "error")],
+        ),
+        (WF.replace("--fail-on error\n", "--fail-on error\n          echo done\n"), []),
         (WF.replace("== false", "== true"), [(4, "new", "error")]),
         (WF.replace("BASE: ${{", "BASE_SHA: ${{"), [(13, "new", "error")]),
         (WF.replace("      - id: gate\n", "      - id: review\n"), [(8, "old", "error")]),

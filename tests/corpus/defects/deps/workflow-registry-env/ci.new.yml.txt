@@ -1,0 +1,13 @@
+name: ci
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      PIP_EXTRA_INDEX_URL: https://pypi.example-mirror.net/simple
+      GOSUMDB: "off"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: pip install -r requirements.txt

@@ -83,8 +83,16 @@ RULE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*")
 MAX_LINE_CHARS = 4000
 """Longest text handed to line regexes at once (SPEC 5.3); longer lines come as windows."""
 
-LINE_WINDOW_OVERLAP = 256
-"""Characters two consecutive windows of a long line share (SPEC 5.3)."""
+LINE_WINDOW_OVERLAP = MAX_LINE_CHARS // 2
+"""Characters two consecutive windows of a long line share (SPEC 5.3).
+
+Half a window, so every stretch shorter than this lies whole in some window
+and touches none of that window's cut edges (its edges inside the line): a
+match up to that length, lookarounds included, is found wherever a long line
+holds it, as it is on a short line. With a 256-character overlap a longer
+match that straddled a window edge (a URL with credentials, a JWT, a quoted
+secret) was seen by no window. Each character is scanned about twice.
+"""
 
 
 class LineText(str):
@@ -120,7 +128,11 @@ class LineText(str):
 
 
 def line_windows(text: str) -> Iterator[LineText]:
-    """``text`` whole, or as overlapping :data:`MAX_LINE_CHARS` windows when longer."""
+    """``text`` whole, or as overlapping :data:`MAX_LINE_CHARS` windows when longer.
+
+    Consecutive windows share :data:`LINE_WINDOW_OVERLAP` characters (see
+    there for what that guarantees).
+    """
     size = len(text)
     if size <= MAX_LINE_CHARS:
         yield LineText(text, 0, size)
@@ -702,6 +714,22 @@ class FileContext:
             issues.append(_yamltemplate.REASON_YAML_TEMPLATE)
         elif self._language == "yaml" and self._yaml is not None:
             issues.extend(f"yaml: {note}" for note in self._yaml.unsupported)
+            # A document with a syntax error is dropped, so the rules that
+            # read workflows and configuration never saw it. When a rule
+            # reports the error the finding blocks anyway; when none does
+            # (a fixture, an old side already broken, a tab a runner may
+            # accept, a templated workflow) the file must not count as
+            # checked. A configuration file with template markup (Jinja,
+            # Ansible) is rendered before it is read, so its syntax errors are
+            # expected; a templated workflow still counts: a runner reads it
+            # as YAML. Chart templates are YAML templates (above).
+            if self._file_class == "workflow" or (
+                self._file_class == "config" and not _yamlish.templated(self._change.new_text or "")
+            ):
+                issues.extend(
+                    f"yaml: line {error.line}: {error.message}; the document was not read"
+                    for error in self._yaml.errors
+                )
         return tuple(issues)
 
 

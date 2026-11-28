@@ -1,0 +1,26 @@
+description = "A deploy change trusts any SSH host key, skips TLS checks in the image build and makes the CLI world-writable"
+
+[[files]]
+path = "tools/deploy.py"
+old = "deploy.old.py.txt"
+new = "deploy.new.py.txt"
+
+[[files]]
+path = "tools/Dockerfile"
+old = "Dockerfile.old.txt"
+new = "Dockerfile.new.txt"
+
+[[hits]]
+rule = "security/host-key-verification-disabled"
+path = "tools/deploy.py"
+line = 10
+
+[[hits]]
+rule = "security/tls-verification-disabled"
+path = "tools/Dockerfile"
+line = 5
+
+[[hits]]
+rule = "security/world-writable"
+path = "tools/Dockerfile"
+line = 6

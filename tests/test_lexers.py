@@ -349,7 +349,7 @@ def test_js_regex_versus_division() -> None:
 
 @pytest.mark.parametrize(
     "before",
-    ["return", "typeof", "(", ",", "=", ":", "[", "!", "&&", "||", "?", "{", "}", ";", "+"],
+    ["return", "typeof", "(", ",", "=", ":", "[", "!", "&&", "||", "?", "{", ";", "+"],
 )
 def test_js_regex_allowed_after(before: str) -> None:
     text = f"{before} /'/.test(s)\n"

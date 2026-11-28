@@ -114,8 +114,8 @@ def debugger(ctx: FileContext) -> Iterator[Hit]:
 # --- public-env-secret --------------------------------------------------------------
 
 _PUBLIC_NAME = re.compile(
-    r"(?<![\w$])((?:NEXT_PUBLIC|NUXT_PUBLIC|EXPO_PUBLIC|REACT_APP|VITE|GATSBY|PUBLIC)_"
-    r"([A-Z0-9_]{1,200}))(?![\w$])"
+    r"(?<![\w$])((?:NEXT_PUBLIC|NUXT_PUBLIC|EXPO_PUBLIC|REACT_APP|VITE|GATSBY|PUBLIC|VUE_APP|"
+    r"STORYBOOK|SANITY_STUDIO|REDWOOD_ENV|PLASMO_PUBLIC)_([A-Z0-9_]{1,200}))(?![\w$])"
 )
 _STRONG = re.compile(r"SECRET|PRIVATE|PASSWORD|PASSWD|SERVICE_ROLE")
 _SAFE = re.compile(r"PUBLISHABLE|ANON|PUBLIC|SITE_?KEY|DSN")
@@ -160,7 +160,11 @@ def public_name_severity(name: str) -> str | None:
     match = _PUBLIC_NAME.fullmatch(name)
     if match is None:
         return None
-    rest = match.group(2)
+    return credential_severity(match.group(2))
+
+
+def credential_severity(rest: str) -> str | None:
+    """:func:`public_name_severity` for a name without its prefix (``STRIPE_SECRET_KEY``)."""
     if _SAFE.search(rest):
         return None
     segments = [s for s in rest.split("_") if s]
@@ -191,8 +195,8 @@ def _env_file_hits(ctx: FileContext) -> Iterator[Hit]:
             yield hit
 
 
-def _env_hit(line: int, column: int, name: str) -> Hit | None:
-    severity = public_name_severity(name)
+def _env_hit(line: int, column: int, name: str, severity: str | None = None) -> Hit | None:
+    severity = severity or public_name_severity(name)
     if severity is None:
         return None
     if severity == "error":
@@ -220,10 +224,13 @@ def _env_hit(line: int, column: int, name: str) -> Hit | None:
     scope="line",
     rationale=(
         "Bundlers inline variables with a public prefix (NEXT_PUBLIC_, VITE_, PUBLIC_, "
-        "REACT_APP_, EXPO_PUBLIC_, NUXT_PUBLIC_, GATSBY_) into the client bundle, so a "
-        "secret, private key, password or service-role key named that way ships to every "
-        "visitor. A name that clearly holds a secret is an error; one that only ends like "
-        "a credential (API_KEY, TOKEN) is a warning, since some such keys are meant to be "
+        "REACT_APP_, EXPO_PUBLIC_, NUXT_PUBLIC_, GATSBY_, VUE_APP_, STORYBOOK_, "
+        "SANITY_STUDIO_, REDWOOD_ENV_, PLASMO_PUBLIC_) into the client bundle, and so do "
+        "the keys of a `next.config` `env` block and `'process.env.X'` keys of a "
+        "`define` map whatever their name, so a secret, private key, password or "
+        "service-role key named that way ships to every visitor. A name that clearly "
+        "holds a secret is an error; one that only ends like a credential (API_KEY, "
+        "TOKEN) is a warning, since some such keys are meant to be "
         "public; publishable, anon and site keys and DSNs are designed to be public and "
         "not reported."
     ),
@@ -268,14 +275,80 @@ def public_env_secret(ctx: FileContext) -> Iterator[Hit]:
         if line not in added:
             continue
         match = _ENV_STRING.search(source[span.content_start : span.content_end])
-        if match is None or public_name_severity(match.group(1)) is None:
+        if match is None:
+            continue
+        after = masked[span.end : span.end + 16].lstrip()
+        severity = public_name_severity(match.group(1))
+        if severity is None and match.start(1) > 0 and after.startswith(":"):
+            # A define key ('process.env.DB_PASSWORD': ...) inlines the value whatever its name.
+            severity = credential_severity(match.group(1))
+        if severity is None:
             continue
         if match.start(1) == 0:
             before = masked[max(0, span.start - 64) : span.start]
-            after = masked[span.end : span.end + 16].lstrip()
             if not (_MEMBER_BEFORE.search(before) or after.startswith(":")):
                 continue
-        hit = _env_hit(line, column + match.start(1), match.group(1))
+        hit = _env_hit(line, column + match.start(1), match.group(1), severity)
+        if hit is not None:
+            yield hit
+    if _NEXT_CONFIG.fullmatch(ctx.path.rsplit("/", 1)[-1]):
+        yield from _next_config_env(ctx, source, masked, added)
+
+
+_NEXT_CONFIG = re.compile(r"next\.config\.(?:js|mjs|cjs|ts|mts)")
+_ENV_BLOCK = re.compile(r"(?<![\w$.])env\s{0,16}:\s{0,16}\{")
+_KEY = re.compile(r"\s{0,64}([A-Za-z_$][\w$]{0,200}|'[^'\n]{1,200}'|\"[^\"\n]{1,200}\")\s{0,16}:")
+
+
+def _next_config_env(
+    ctx: FileContext, source: str, masked: str, added: frozenset[int]
+) -> Iterator[Hit]:
+    """Keys of a ``next.config`` ``env: {...}`` block: Next.js inlines each into the bundle."""
+    index = ctx.line_index
+    for number, line in enumerate(_masked_lines(ctx), start=1):
+        block = _ENV_BLOCK.search(line) if "env" in line else None
+        if block is None:
+            continue
+        yield from _env_block_keys(
+            ctx, source, masked, added, index.line_start(number) + block.end() - 1
+        )
+
+
+def _env_block_keys(
+    ctx: FileContext, source: str, masked: str, added: frozenset[int], start: int
+) -> Iterator[Hit]:
+    """Secret-named keys at the top level of the object opening at ``masked[start]``."""
+    end = _matching(masked, start, "{", "}")
+    if end is None:
+        return
+    depth = 0
+    expect_key = True
+    for i in range(start, end):
+        c = masked[i]
+        if c in "{[(":
+            depth += 1
+            expect_key = depth == 1
+            continue
+        if c in "}])":
+            depth -= 1
+            continue
+        if depth != 1:
+            continue
+        if c == ",":
+            expect_key = True
+            continue
+        if c in " \t\r\n" or not expect_key:
+            continue
+        expect_key = False
+        key = _KEY.match(source, i, end)
+        if key is None:
+            continue
+        name = key.group(1).strip("'\"")
+        severity = credential_severity(name.upper()) if name.isupper() or "_" in name else None
+        line, column = _position(ctx, key.start(1))
+        if severity is None or line not in added:
+            continue
+        hit = _env_hit(line, column, name, severity)
         if hit is not None:
             yield hit
 

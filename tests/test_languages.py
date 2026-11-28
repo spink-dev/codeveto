@@ -121,6 +121,11 @@ def test_extensions(path: str, language: str) -> None:
         ("docker/Dockerfile.prod", "dockerfile"),
         ("Dockerfile.dev", "dockerfile"),
         ("Containerfile.alpine", "dockerfile"),
+        ("Dockerfile-prod", "dockerfile"),  # docker build -f takes any name
+        ("docker/Dockerfile_api", "dockerfile"),
+        ("Containerfile-ubi", "dockerfile"),
+        ("dockerfile_dev", "dockerfile"),
+        ("Dockerfiles", "text"),
         ("api.Dockerfile", "dockerfile"),
         ("api.dockerfile", "dockerfile"),
         ("x.containerfile", "dockerfile"),
@@ -275,6 +280,43 @@ def _class(path: str, **kwargs: object) -> str:
         ".vscode/tasks.json",
         ".devcontainer/devcontainer.json",
         ".devcontainer/Dockerfile",
+        # The agent pack's other instruction files
+        "AGENT.md",
+        "pkg/CLAUDE.local.md",
+        ".github/instructions/python.instructions.md",
+        ".github/prompts/release.prompt.md",
+        ".github/chatmodes/review.chatmode.md",
+        ".github/agents/triage.md",
+        ".windsurf/rules/style.md",
+        ".kiro/steering/rules.md",
+        ".roo/rules-code/01.md",
+        ".roorules",
+        ".roorules-code",
+        ".roomodes",
+        ".rules",
+        "CONVENTIONS.md",
+        ".junie/guidelines.md",
+        ".continue/rules/style.md",
+        ".amazonq/rules/style.md",
+        ".augment-guidelines",
+        ".augment/rules/style.md",
+        "web/.goosehints",
+        # and its agent and editor tool config
+        ".cursor/mcp.json",
+        ".gemini/settings.json",
+        ".zed/settings.json",
+        ".opencode/plugin/notify.ts",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider.conf.yml",
+        ".aider.conf.yaml",
+        ".vscode/launch.json",
+        ".vscode/mcp.json",
+        ".devcontainer.json",
+        ".idea/runConfigurations/Server.xml",
+        ".run/App.run.xml",
+        ".envrc",
+        "web/.envrc",
     ],
 )
 def test_agent_config(path: str) -> None:
@@ -284,8 +326,13 @@ def test_agent_config(path: str) -> None:
 @pytest.mark.parametrize(
     ("path", "cls"),
     [
-        (".vscode/launch.json", "config"),
+        (".vscode/extensions.json", "config"),
         ("docs/copilot-instructions.md", "docs"),
+        # .rules and CONVENTIONS.md are read at the repository root only
+        ("docs/CONVENTIONS.md", "docs"),
+        ("src/.rules", "text"),
+        ("src/instructions/x.md", "docs"),
+        (".run/notes.md", "docs"),
         ("CLAUDE.md.bak", "text"),
     ],
 )
@@ -581,7 +628,23 @@ def test_go_test_function_regions() -> None:
         "// func TestComment() {}\n"  # 16
         "func helper() {}\n"  # 17
     )
-    assert find_test_regions("go", text) == ((2, 6), (8, 8), (9, 10), (11, 12), (13, 14), (15, 15))
+    assert find_test_regions("go", text) == ((2, 6), (8, 8), (9, 10), (11, 12), (15, 15))
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "func TestConnection(host string) {",  # not a test signature
+        "func (s *Server) TestConnection(t *testing.T) {",  # a method
+        "func ExampleRun(cmd string) {",  # an example takes no parameters
+        "func Testing(t *testing.T) {",  # "Testing" is not Test + upper case
+        "func TestX(t *testing.T, cmd string) {",
+    ],
+)
+def test_go_functions_named_like_tests_are_not_test_regions(header: str) -> None:
+    # go test never runs these, so findings inside them keep their severity.
+    text = f'package main\n{header}\n\texec.Command("sh", "-c", "ping "+host).Run()\n}}\n'
+    assert find_test_regions("go", text) == ()
 
 
 def test_test_regions_other_languages_and_empty() -> None:
@@ -1037,7 +1100,64 @@ def test_jenkinsfile_variants(path: str, language: str) -> None:
         ("lib/App/dockerfile.pm", "perl"),
         ("docs/Dockerfile.md", "markdown"),
         ("Dockerfile.dockerignore", "text"),
+        ("Dockerfile-prod", "dockerfile"),
+        ("docker/Dockerfile_api", "dockerfile"),
+        ("lib/App/dockerfile_util.pm", "perl"),
+        ("scripts/Dockerfile-lint.sh", "shell"),
     ],
 )
 def test_dockerfile_prefix_yields_to_known_extensions(path: str, language: str) -> None:
     assert language_of(path) == language
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "language"),
+    [
+        ("tools/build.command", "echo hi\n", "shell"),
+        (".envrc", "export A=1\n", "shell"),
+        ("web/.envrc", "use flake\n", "shell"),
+        ("SConstruct", "env = Environment()\n", "python"),
+        ("src/SConscript", "Import('env')\n", "python"),
+        ("bin/tool", "#!/usr/bin/env -S uv run --script\nimport os\n", "python"),
+        ("bin/tool", "#!/usr/bin/env zx\nawait $`ls`\n", "javascript"),
+    ],
+)
+def test_files_runtimes_execute_get_their_language(path: str, text: str, language: str) -> None:
+    # Code rules only run on code languages: these files are run as code.
+    assert language_of(path, text=text) == language
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "claude.md",
+        "pkg/Agents.md",
+        "gemini.MD",
+        ".Claude/settings.json",
+        "x/.CURSORRULES",
+        ".Kiro/steering/rules.md",
+        "conventions.md",
+        "OpenCode.json",
+    ],
+)
+def test_agent_config_names_match_whatever_their_case(path: str) -> None:
+    # macOS and Windows file systems ignore case: agents load claude.md as CLAUDE.md.
+    assert classify(path, text="x\n").file_class == "agent-config"
+
+
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        (".envrc", "shell"),
+        ("opencode.jsonc", "jsonc"),
+        ("opencode.json", "json"),
+        (".vscode/launch.json", "jsonc"),
+        (".aider.conf.yml", "yaml"),
+        (".opencode/plugin/notify.ts", "typescript"),
+        (".kiro/steering/rules.md", "markdown"),
+        (".roomodes", "text"),
+    ],
+)
+def test_agent_config_class_keeps_the_language(path: str, language: str) -> None:
+    # Class and language are independent: code rules still run on agent-config code.
+    assert classify(path, text="x\n") == FileInfo(language, "agent-config")

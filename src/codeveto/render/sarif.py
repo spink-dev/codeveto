@@ -18,23 +18,30 @@ result:
   fingerprint, so consumers deduplicate results across runs exactly as the
   report does.
 
+Plain-text ``message.text`` (results and notifications) has every ``[`` and
+``]`` escaped with a backslash (SARIF 2.1.0 §3.11.6), and a backslash run
+right before a bracket doubled, so ``[text](target)`` from the change is
+never an embedded link in a SARIF viewer.
+
 Report issues become ``toolExecutionNotifications`` of the one invocation,
 whose ``executionSuccessful`` is false when the review is incomplete.
 
 Every repository- or model-derived string goes through
 :mod:`codeveto.render.safe` (visible escapes for control, bidi and other
 unsafe characters), and the serialized document through
-:func:`~codeveto.render.safe.json_text`.
+:func:`codeveto.render.json.document` (``\\uXXXX`` escapes for unsafe
+characters and for the ``[`` of every ``##[``).
 """
 
 from __future__ import annotations
 
-import json
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
 from codeveto.render import RenderOptions, safe
+from codeveto.render import json as json_render
 
 __all__ = ["FINGERPRINT_KEY", "SARIF_SCHEMA", "SARIF_VERSION", "build", "render"]
 
@@ -51,6 +58,14 @@ _MESSAGE_CAP = 4_000
 #: ``rule_id -> metadata or None``; metadata needs ``title``, ``rationale``,
 #: ``hint``, ``severity`` and ``tags`` (a :class:`~codeveto.rules.base.RuleMeta`).
 Catalog = Callable[[str], Any]
+
+
+_BRACKET = re.compile(r"(\\*)([\[\]])")
+
+
+def _plain_message(text: str) -> str:
+    """``text`` with no embedded link: brackets escaped, backslashes before them doubled."""
+    return _BRACKET.sub(lambda m: m[1] * 2 + "\\" + m[2], text)
 
 
 def _live_catalog() -> Catalog:
@@ -144,7 +159,7 @@ def _result(finding: Mapping[str, Any], rule_index: int) -> dict[str, Any]:
         "ruleId": safe.text(finding["rule"]),
         "ruleIndex": rule_index,
         "level": _LEVEL[finding["severity"]],
-        "message": {"text": message or safe.text(finding["rule"])},
+        "message": {"text": _plain_message(message or safe.text(finding["rule"]))},
         "locations": [location],
         "partialFingerprints": {FINGERPRINT_KEY: finding["fingerprint"]},
         "properties": properties,
@@ -155,7 +170,7 @@ def _notification(issue: Mapping[str, Any]) -> dict[str, Any]:
     text = safe.text(issue["message"], _MESSAGE_CAP) or safe.text(issue["kind"])
     entry: dict[str, Any] = {
         "level": "warning" if issue.get("incomplete", True) else "note",
-        "message": {"text": text},
+        "message": {"text": _plain_message(text)},
         "descriptor": {"id": safe.text(issue["kind"])},
     }
     if issue.get("path"):
@@ -214,4 +229,4 @@ def build(report: Mapping[str, Any], catalog: Catalog | None = None) -> dict[str
 
 def render(report: Mapping[str, Any], options: RenderOptions) -> str:
     """The SARIF log as indented JSON ending with a newline (``options`` do not apply)."""
-    return safe.json_text(json.dumps(build(report), indent=2, ensure_ascii=False)) + "\n"
+    return json_render.document(build(report))

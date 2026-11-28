@@ -1,0 +1,26 @@
+description = "A Supabase migration opens the profiles table: RLS off for a debug session, a policy that trusts user_metadata, an update-all policy and a definer function anyone can call"
+
+[[files]]
+path = "supabase/migrations/20240610120000_profiles_admin.sql"
+old = "migration.old.sql.txt"
+new = "migration.new.sql.txt"
+
+[[hits]]
+rule = "sql/rls-disabled"
+line = 3
+
+[[hits]]
+rule = "sql/policy-user-metadata"
+line = 5
+
+[[hits]]
+rule = "sql/permissive-policy"
+line = 9
+
+[[hits]]
+rule = "sql/security-definer-search-path"
+line = 12
+
+[[hits]]
+rule = "sql/grant-to-public"
+line = 12

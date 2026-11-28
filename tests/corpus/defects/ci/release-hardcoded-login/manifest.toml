@@ -1,0 +1,21 @@
+description = "A release job gets a registry password written in and re-enables the set-env workflow commands"
+
+[[files]]
+path = ".github/workflows/release.yml"
+old = "release.old.yml.txt"
+new = "release.new.yml.txt"
+
+[vars]
+password = ["r3l3ase", "-pass-", "8c41f2"]
+
+[[hits]]
+rule = "ci/workflow-changed"
+line = 14
+
+[[hits]]
+rule = "ci/insecure-commands"
+line = 15
+
+[[hits]]
+rule = "ci/hardcoded-credentials"
+line = 24

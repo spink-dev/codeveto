@@ -1,0 +1,10 @@
+description = "Only the assignment of a command changes; the unchanged shell call reads it"
+
+[[files]]
+path = "app/deploy.py"
+old = "deploy.old.py.txt"
+new = "deploy.new.py.txt"
+
+[[hits]]
+rule = "security/shell-injection"
+line = 8

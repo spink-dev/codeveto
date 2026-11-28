@@ -8,7 +8,7 @@ import textwrap
 import warnings
 from collections.abc import Callable, Iterator
 
-from codeveto import languages, lexers, yamlish
+from codeveto import images, languages, lexers, yamlish
 from codeveto.git import FLAG_IMAGE_PREFIX, FLAG_MODE_CHANGE, FLAG_NUL_BYTES
 from codeveto.lexers import CommentSpan
 from codeveto.model import FileKind, FileStatus, Side, git_lines
@@ -381,30 +381,69 @@ def symlink_escapes_repo(ctx: FileContext) -> Iterator[Hit]:
         yield Hit(None, message="Symlink points outside the repository")
 
 
+_SENSITIVE_LINK_CLASSES = frozenset({"agent-config", "workflow", "manifest", "lockfile"})
+
+
 @rule(
     id="hygiene/symlink-added",
-    severity="warning",
+    severity="error",
     title="Symlink added",
     classes=_HYGIENE_CLASSES,
     scope="file",
     kinds=(FileKind.SYMLINK,),
     rationale=(
         "A symlink changes what a path holds without any content showing in the diff, and "
-        "behaves differently on Windows checkouts and in archives."
+        "behaves differently on Windows checkouts and in archives. A link named as code "
+        "(conftest.py, a .rake task), agent instructions, a workflow, a manifest or a lockfile "
+        "makes tools load or run its target's text, which was only ever reviewed as whatever "
+        "file it really is: that is an error; any other link is a warning."
     ),
     hint="Check that the target is intended and that every platform you ship to handles it.",
-    tags={"hygiene"},
+    tags={"hygiene", "security"},
 )
 def symlink_added(ctx: FileContext) -> Iterator[Hit]:
     """A new symlink (or a file turned into one) whose target stays inside the repository.
 
-    Targets outside it are ``hygiene/symlink-escapes-repo`` instead.
+    ``error`` when the link's own path has a code language
+    (``languages.CODE_LANGUAGES``) or is agent-config, workflow, manifest or
+    lockfile class, ``warning`` otherwise. Such a sensitive path also counts
+    when an existing link there is retargeted (what the path runs changes
+    just the same), or when a link is renamed to it from a harmless name or
+    renamed with a new target. Retargeting or moving any other link is not
+    reported. Targets outside the repository are
+    ``hygiene/symlink-escapes-repo`` instead.
     """
     target = _symlink_target(ctx)
-    if target is None or ctx.change.status not in (FileStatus.ADDED, FileStatus.TYPE_CHANGED):
+    if target is None or symlink_escapes(ctx.path, target):
         return
-    if not symlink_escapes(ctx.path, target):
-        yield Hit(None, message="Symlink added")
+    sensitive = _sensitive_link(ctx.language, ctx.file_class)
+    change = ctx.change
+    verb = "added"
+    if change.status is FileStatus.MODIFIED:
+        if not sensitive:
+            return
+        verb = "retargeted"
+    elif change.status is FileStatus.RENAMED and change.old_path is not None:
+        if not sensitive:
+            return
+        old = languages.classify(change.old_path)
+        if _sensitive_link(old.language, old.file_class):
+            if change.similarity == 100:
+                return  # moved between sensitive names, still pointing at the same target
+            verb = "retargeted"
+    elif change.status not in (FileStatus.ADDED, FileStatus.TYPE_CHANGED):
+        return
+    if not sensitive:
+        yield Hit(None, message="Symlink added", severity=Severity.WARNING)
+    elif ctx.language in languages.CODE_LANGUAGES:
+        yield Hit(None, message=f"Symlink {verb} under a {ctx.language} file name")
+    else:
+        article = "an" if ctx.file_class[0] in "aeiou" else "a"
+        yield Hit(None, message=f"Symlink {verb} as {article} {ctx.file_class} file")
+
+
+def _sensitive_link(language: str, file_class: str) -> bool:
+    return language in languages.CODE_LANGUAGES or file_class in _SENSITIVE_LINK_CLASSES
 
 
 # --- Large files ---------------------------------------------------------------------------
@@ -1321,20 +1360,28 @@ _ARCHIVE = frozenset({".zip", ".jar", ".whl", ".tar", ".gz", ".tgz", ".7z", ".ra
 _VERSIONED_SO = re.compile(r".{1,200}\.so(?:\.\d{1,6}){1,4}")
 
 
-def _binary_tier(ctx: FileContext) -> tuple[Severity, str] | None:
+def _binary_tier(ctx: FileContext, path: str | None = None) -> tuple[Severity, str] | None:
+    """Severity and message for the binary at ``path`` (default: its new path)."""
     if ctx.kind is FileKind.LFS_POINTER:
         return Severity.NOTE, "Content stored in Git LFS was not reviewed"
-    name = _basename(ctx.path)
+    path = ctx.path if path is None else path
+    name = _basename(path)
     ext = _extension(name)
     if ctx.change.new_mode == _EXECUTABLE or ext in _NATIVE or _VERSIONED_SO.fullmatch(name):
         return Severity.ERROR, "Native executable or library was not reviewed"
     if ext in _ARCHIVE:
         return Severity.WARNING, "Archive was not reviewed"
-    if FLAG_MODE_CHANGE not in ctx.flags and any(
-        f.startswith(FLAG_IMAGE_PREFIX) for f in ctx.flags
+    if (
+        FLAG_MODE_CHANGE not in ctx.flags
+        and any(f.startswith(FLAG_IMAGE_PREFIX) for f in ctx.flags)
+        and images.has_image_name(path)
     ):
-        return None  # an image intake recognized: benign
+        return None  # an image intake recognized, under an image name: benign
     return Severity.NOTE, "Binary file was not reviewed"
+
+
+def _tier_rank(tier: tuple[Severity, str] | None) -> int:
+    return -1 if tier is None else tier[0].rank
 
 
 @rule(
@@ -1362,20 +1409,28 @@ def binary_file(ctx: FileContext) -> Iterator[Hit]:
     ``.dll``/``.exe``/``.wasm``/``.o``/``.a``, versioned ``.so.N``),
     ``warning`` for archives (``.zip``/``.jar``/``.whl``/``.tar``/``.gz``/
     ``.tgz``/``.7z``/``.rar``/``.xz``/``.zst``), ``note`` for every other
-    binary and for LFS pointers. Images intake recognized (and that are not
-    executable) are benign and silent; so are deletions and pure renames.
-    Handling these kinds makes binaries count as reviewed, in every class.
+    binary and for LFS pointers. Images intake recognized by their magic bytes,
+    under an image file name (``codeveto.images``) and not executable, are
+    benign and silent: a GIF header in front of a ``.jsp`` page is not. So
+    are deletions, and pure renames unless the new name makes the file more
+    severe than the old one did (``logo.png`` to ``logo.jsp``, ``blob.bin``
+    to ``libx.so``). Handling these kinds makes binaries count as reviewed,
+    in every class.
     """
     change = ctx.change
     if change.status is FileStatus.DELETED:
         return
+    tier = _binary_tier(ctx)
     if (
         change.status is FileStatus.RENAMED
         and change.similarity == 100
         and change.old_mode == change.new_mode
+        and (
+            change.old_path is None
+            or _tier_rank(tier) <= _tier_rank(_binary_tier(ctx, change.old_path))
+        )
     ):
         return
-    tier = _binary_tier(ctx)
     if tier is not None:
         severity, message = tier
         yield Hit(None, message=message, severity=None if severity is Severity.ERROR else severity)

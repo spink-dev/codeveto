@@ -320,12 +320,27 @@ def test_sarif_escapes_hostile_fields() -> None:
     assert "region" not in old  # a removed line has no region in the head revision
     assert old["artifactLocation"]["uri"] == "a%2Cb%3Ac%25d%0AE.ts"
     assert second["message"]["text"].endswith("(removed line 9)")
-    assert "\\x1b[31m" in second["message"]["text"]
+    assert "\\x1b\\[31m" in second["message"]["text"]  # visible escape, bracket escaped
     notes = log["runs"][0]["invocations"][0]["toolExecutionNotifications"]
     assert notes[0]["message"]["text"] == "cannot read ::error::forged"
     rendered = render("sarif", data)
     assert not _raw_unsafe(rendered)
     assert json.loads(rendered)["runs"][0]["results"][0]["ruleId"] == "agent/reviewer-directive"
+
+
+def test_sarif_messages_carry_no_embedded_links() -> None:
+    data = spec_example_report()
+    data["findings"][0]["message"] = "Click [here](https://evil.example/x) or \\[0](1)"
+    data["issues"] = [
+        {"kind": "read", "message": "see [0](https://evil.example)", "incomplete": True}
+    ]
+    log = json.loads(render("sarif", data))
+    run = log["runs"][0]
+    message = run["results"][0]["message"]["text"]
+    # SARIF 2.1.0 §3.11.6: escaped brackets (and doubled backslashes before them) are literal.
+    assert message == "Click \\[here\\](https://evil.example/x) or \\\\\\[0\\](1)"
+    note = run["invocations"][0]["toolExecutionNotifications"][0]["message"]["text"]
+    assert note == "see \\[0\\](https://evil.example)"
 
 
 def _official_schema() -> dict[str, Any]:

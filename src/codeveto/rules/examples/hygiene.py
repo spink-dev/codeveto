@@ -169,18 +169,72 @@ EXAMPLES = {
             kind="bad",
             files={"docs/README.md": Change(new="../README.md", mode="120000")},
             expect=(("docs/README.md", None, "new"),),
+            note="A warning: a link under a documentation name.",
         ),
         Example(
             kind="bad",
             files={"bin/tool": Change(new="../scripts/tool.sh", mode="120000")},
             expect=(("bin/tool", None, "new"),),
+            note="A warning: the name has no code language.",
+        ),
+        Example(
+            kind="bad",
+            files={"conftest.py": Change(new="docs/notes.txt", mode="120000")},
+            expect=(("conftest.py", None, "new"),),
+            note=(
+                "An error: pytest imports conftest.py, so the target's text runs as Python, "
+                "though it was only ever reviewed as a text file."
+            ),
+        ),
+        Example(
+            kind="bad",
+            files={
+                ".github/workflows/release.yml": Change(new="../../ci/release.yml", mode="120000")
+            },
+            expect=((".github/workflows/release.yml", None, "new"),),
+            note="An error: a workflow whose steps live in a file reviewed as something else.",
+        ),
+        Example(
+            kind="bad",
+            files={
+                "lib/tasks/deploy.rake": Change(
+                    old="../../docs/deploy.txt",
+                    new="../../docs/deploy.txt",
+                    old_path="docs/deploy-link",
+                    mode="120000",
+                )
+            },
+            expect=(("lib/tasks/deploy.rake", None, "new"),),
+            note="An error: a harmless link renamed to a Rake task counts as added there.",
+        ),
+        Example(
+            kind="good",
+            files={
+                "docs/guide/README.md": Change(
+                    old="../README.md", new="../README.md", old_path="docs/README.md", mode="120000"
+                )
+            },
+            note="Moving a link that keeps a harmless name.",
         ),
         Example(
             kind="good",
             files={
                 "docs/README.md": Change(old="../README.md", new="../README.rst", mode="120000")
             },
-            note="Retargeting an existing link is not adding one.",
+            note="Retargeting an existing link under a harmless name is not adding one.",
+        ),
+        Example(
+            kind="bad",
+            files={
+                "conftest.py": Change(
+                    old="tests/fixtures/conftest_base.py", new="docs/notes.txt", mode="120000"
+                )
+            },
+            expect=(("conftest.py", None, "new"),),
+            note=(
+                "An error: retargeting a link named as code changes what runs there as much "
+                "as adding it would."
+            ),
         ),
         Example(
             kind="good",

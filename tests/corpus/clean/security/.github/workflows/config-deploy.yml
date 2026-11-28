@@ -1,0 +1,21 @@
+name: deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      NODE_EXTRA_CA_CERTS: /etc/ssl/private-ca.pem
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: |
+          curl -fsSL https://downloads.example.com/cli.tgz -o cli.tgz
+          mkdir -p "$HOME/.ssh"
+          echo "${{ vars.DEPLOY_KNOWN_HOSTS }}" >> "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          ssh deploy@app.example.com ./release.sh

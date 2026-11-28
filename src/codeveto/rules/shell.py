@@ -20,7 +20,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
-from codeveto import lexers
+from codeveto import jsonsafe, languages, lexers
 from codeveto.lexers import LexResult
 from codeveto.rules.base import FileContext, Hit, rule
 
@@ -80,6 +80,7 @@ class Command:
 
     words: list[Word]
     sep: str
+    herestrings: list[Word] = field(default_factory=list)  # ``<<< word`` operands
 
 
 def _skip_quoted(text: str, i: int, end: int) -> int:
@@ -294,6 +295,7 @@ def commands(text: str, start: int = 0, end: int | None = None) -> Iterator[Comm
     end = len(text) if end is None else end
     i = start
     words: list[Word] = []
+    here: list[Word] = []
     while i < end:
         c = text[i]
         if c in " \t\r":
@@ -309,8 +311,9 @@ def commands(text: str, start: int = 0, end: int | None = None) -> Iterator[Comm
         if c in "\n;&|()":
             sep = text[i : i + 2] if text[i : i + 2] in ("&&", "||", ";;", "|&") else c
             if words or sep in ("|", "|&"):
-                yield Command(words, sep)
+                yield Command(words, sep, here)
             words = []
+            here = []
             i += len(sep)
             continue
         if c in "<>" and not text.startswith("(", i + 1):
@@ -323,20 +326,41 @@ def commands(text: str, start: int = 0, end: int | None = None) -> Iterator[Comm
             while j < end and text[j] in " \t":
                 j += 1
             if j < end and text[j] not in _META:
-                _, j = _word(text, j, end)
+                target, j = _word(text, j, end)
+                if text.startswith("<<<", i):
+                    here.append(target)
             i = max(j, i + 1)
             continue
         word, i = _word(text, i, end)
         words.append(word)
     if words:
-        yield Command(words, "")
+        yield Command(words, "", here)
 
 
 # --- Command structure --------------------------------------------------------------
 
 _WRAPPERS = frozenset({"sudo", "doas", "command", "builtin", "exec", "nohup", "env", "nice"})
+_WRAPPERS |= frozenset({"timeout", "stdbuf", "xargs", "setsid", "ionice", "chrt", "time"})
 _WRAPPER_ARGS = frozenset({"-u", "-g", "-C", "-h", "-p", "-n"})
+# Options of wrappers that take a separate value (``xargs -n 1``, ``timeout -s KILL``).
+_VALUE_ARGS = {
+    "sudo": _WRAPPER_ARGS,
+    "doas": _WRAPPER_ARGS,
+    "nice": frozenset({"-n"}),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+    "xargs": frozenset({"-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a", "--delimiter"}),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "ionice": frozenset({"-c", "-n"}),
+}
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "mksh"})
+# Interpreters that run a script read from stdin (``curl ... | python3 -``).
+_INTERPRETERS = _SHELLS | frozenset({"python", "perl", "ruby", "node"})
+
+
+def _interpreter(name: str) -> bool:
+    return name in _SHELLS or name.rstrip("0123456789.") in _INTERPRETERS
+
+
 _DECLARE = frozenset({"local", "export", "readonly", "declare", "typeset"})
 
 
@@ -418,9 +442,11 @@ def unwrap(words: list[Word]) -> tuple[list[Word], bool]:
             if name == "env" and _is_assignment(words[i]):
                 i += 1
             elif lit.startswith("-") and lit != "-":
-                i += 2 if lit in _WRAPPER_ARGS and name in ("sudo", "doas") else 1
+                i += 2 if lit in _VALUE_ARGS.get(name, ()) else 1
             else:
                 break
+        if name in ("timeout", "chrt") and i < len(words):
+            i += 1  # the duration or priority before the command
     return words[i:], elevated
 
 
@@ -470,18 +496,119 @@ def _file_script(ctx: FileContext) -> Script | None:
     return Script(code, index.line_of, lambda offset: index.position(offset)[1])
 
 
-def scripts(ctx: FileContext) -> Iterator[Script]:
-    """The shell scripts of ``ctx``: the file itself, or a Dockerfile's ``RUN`` shell."""
+def scripts(ctx: FileContext, *, recipes: bool = False) -> Iterator[Script]:
+    """The shell scripts of ``ctx``: the file itself, or a Dockerfile's ``RUN`` shell.
+
+    With ``recipes``, also Makefile and justfile recipe lines and ``package.json``
+    ``scripts`` values, which ``make``, ``just`` and ``npm run`` hand to ``sh``.
+    """
     if ctx.language == "shell":
         script = _file_script(ctx)
         if script is not None:
             yield script
+        return
+    if recipes and ctx.language in ("text", "json"):
+        yield from _recipe_scripts(ctx)
         return
     for embedded in ctx.embedded_scripts():
         if embedded.language != "shell" or not embedded.text:
             continue
         result = lexers.lex(embedded.text, "shell")
         yield Script(code_view(embedded.text, result), embedded.line_of, None, embedded.start_line)
+
+
+_MAKEFILES = frozenset({"makefile", "gnumakefile"})
+_JUSTFILES = frozenset({"justfile", ".justfile"})
+_MAKE_VAR = re.compile(r"\$\(([A-Za-z_][A-Za-z0-9_]{0,100})\)")
+
+
+def _recipe_scripts(ctx: FileContext) -> Iterator[Script]:
+    text = ctx.new_text
+    if not text:
+        return
+    base = ctx.path.rsplit("/", 1)[-1].lower()
+    if ctx.language == "json":
+        if base == "package.json":
+            yield from _package_scripts(ctx, text)
+        return
+    if base in _MAKEFILES or base.endswith(".mk"):
+        code = _recipe_view(text, make=True)
+    elif base in _JUSTFILES:
+        code = _recipe_view(text, make=False)
+    else:
+        return
+    index = ctx.line_index
+    result = lexers.lex(code, "shell")
+    yield Script(code_view(code, result), index.line_of, lambda offset: index.position(offset)[1])
+
+
+def _recipe_view(text: str, *, make: bool) -> str:
+    """``text`` with only recipe command lines kept, as shell; same length.
+
+    A Makefile recipe line starts with a tab; a justfile recipe line is
+    indented under a recipe header, and a recipe with a non-shell shebang is
+    dropped. ``@``, ``-`` and ``+`` prefixes are blanked; in a Makefile
+    ``$$`` becomes `` $`` and ``$(NAME)`` becomes ``${NAME}``.
+    """
+    out: list[str] = []
+    skip = False  # inside a justfile recipe run by another interpreter
+    first_body = False
+    for line in text.split("\n"):
+        indented = line.startswith("\t") if make else line[:1] in (" ", "\t")
+        if not indented:
+            if not make and line.strip() and not line.lstrip().startswith("#"):
+                skip, first_body = False, True
+            out.append(" " * len(line))
+            continue
+        body = line.lstrip(" \t")
+        if not make and first_body and body:
+            first_body = False
+            if body.startswith("#!"):
+                skip = languages.shebang_language(body + "\n") != "shell"
+        if skip:
+            out.append(" " * len(line))
+            continue
+        lead = len(line) - len(body)
+        stripped = body.lstrip("@-+")
+        lead += len(body) - len(stripped)
+        if make:
+            stripped = stripped.replace("$$", " $")
+            stripped = _MAKE_VAR.sub(lambda m: "${" + m.group(1) + "}", stripped)
+        out.append(" " * lead + stripped)
+    return "\n".join(out)
+
+
+def _package_scripts(ctx: FileContext, text: str) -> Iterator[Script]:
+    """``package.json`` ``scripts`` values, each its own script on its line."""
+    data = ctx.json
+    if not isinstance(data, dict) or not isinstance(data.get("scripts"), dict):
+        return
+    wanted = [v for v in data["scripts"].values() if isinstance(v, str)]
+    if not wanted:
+        return
+    index = ctx.line_index
+    in_scripts = False
+    for span in ctx.strings():
+        raw = text[span.content_start : span.content_end]
+        before = text[max(0, span.start - 200) : span.start].rstrip()[-1:]
+        after = text[span.end : span.end + 200].lstrip()[:1]
+        if not in_scripts:
+            in_scripts = raw == "scripts" and after == ":"
+            continue
+        if before != ":":
+            continue
+        try:
+            value = jsonsafe.loads(text[span.start : span.end])
+        except ValueError:
+            continue
+        if value not in wanted:
+            continue
+        wanted.remove(value)
+        line = index.line_of(span.content_start)
+        result = lexers.lex(value, "shell")
+        yield Script(code_view(value, result), lambda _offset, n=line: n, None, line)
+        if not wanted:
+            return
 
 
 def _hit(
@@ -587,24 +714,66 @@ def _dangerous_start(word: Word, state: _ShellState) -> Part | None:
     after = parts[1]
     if after.kind not in ("lit", "sq") or not after.text.startswith("/"):
         return None
+    return var if _unchecked(var, state) else None
+
+
+def _unchecked(var: Part, state: _ShellState) -> bool:
+    """Can the expansion ``var`` be empty here (no default, check or ``set -u``)?"""
     if var.text in _ALWAYS_SET or var.op in (":?", "?", "#len", "!", "?unknown"):
-        return None
+        return False
     if var.op in (":-", "-", ":=", "="):
         if var.arg.strip("\"'"):
-            return None
+            return False
     elif var.op not in _UNSAFE_OPS:
-        return None
+        return False
     defaulted = var.op in (":-", "-", ":=", "=")
     if state.nounset and not defaulted and var.op not in (":+", "+"):
+        return False
+    return not (var.text in state.safe and not defaulted)
+
+
+# ``rm -rf *`` and friends: every entry of the current directory.
+_EVERYTHING_HERE = frozenset({"*", "./*", ".*", "./.*", "{,.}*", ".[!.]*", "..?*"})
+
+
+def _find_deletes(words: list[Word], state: _ShellState) -> Part | None:
+    """``find "$DIR/" ... -delete`` (or ``-exec rm -r``) rooted at an unchecked variable."""
+    roots: list[Word] = []
+    for word in words[1:]:
+        lit = word.literal
+        if lit is not None and (lit.startswith(("-", "(", "!")) or lit in ("(", "!")):
+            break
+        roots.append(word)
+    literals = [w.literal or "" for w in words[1 + len(roots) :]]
+    deletes = "-delete" in literals
+    for k, lit in enumerate(literals):
+        if lit in ("-exec", "-execdir") and k + 1 < len(literals):
+            tail = [Word(0, 0, x, [Part("lit", x, 0)]) for x in literals[k + 1 : k + 6]]
+            deletes = deletes or (command_name(tail) == "rm" and _recursive(tail))
+    if not deletes:
         return None
-    if var.text in state.safe and not defaulted:
+    for root in roots:
+        var = _dangerous_start(root, state)
+        if var is not None:
+            return var
+    return None
+
+
+def _cd_target(words: list[Word], state: _ShellState) -> Part | None:
+    """The unchecked variable a ``cd "$DIR"`` depends on (``None`` when it cannot be empty)."""
+    operands = list(_operands(words))
+    if len(operands) != 1 or not operands[0].parts:
         return None
-    return var
+    first = operands[0].parts[0]
+    if first.kind != "var" or not _unchecked(first, state):
+        return None
+    return first
 
 
 def _scan_rm(
     script: Script, state: _ShellState, depth: int, start: int = 0, end: int | None = None
 ) -> Iterator[Hit]:
+    cd_var: Part | None = None  # an unguarded cd to this variable came before
     for cmd in commands(script.code, start, end):
         assigns, words = split_command(cmd)
         for word in assigns:
@@ -612,6 +781,36 @@ def _scan_rm(
         words, _ = unwrap(words)
         name = command_name(words)
         state.note_guards(words)
+        if name in ("cd", "pushd"):
+            # cd "$EMPTY" stays put (and a bare cd goes home); `cd ... || exit` stops there.
+            cd_var = _cd_target(words, state) if cmd.sep != "||" else None
+        elif name == "find":
+            var = _find_deletes(words, state)
+            if var is not None:
+                yield _hit(
+                    script,
+                    words[0].start,
+                    message=(
+                        f"find deletes under ${var.text[:40]}: if it is empty or unset this "
+                        "deletes from /"
+                    ),
+                    evidence=" ".join(w.raw for w in words)[:200],
+                )
+        elif (
+            name == "rm"
+            and cd_var is not None
+            and _recursive(words)
+            and any(w.literal in _EVERYTHING_HERE for w in _operands(words))
+        ):
+            yield _hit(
+                script,
+                words[0].start,
+                message=(
+                    f"rm -r of everything after an unchecked cd ${cd_var.text[:40]}: if "
+                    "it is empty the cd does not move and this deletes the wrong directory"
+                ),
+                evidence=f"cd ${cd_var.text[:40]}; " + " ".join(w.raw for w in words)[:200],
+            )
         if name == "set":
             state.note_set(words)
         elif name in _DECLARE:
@@ -675,7 +874,9 @@ def _docker_defaults(ctx: FileContext) -> list[tuple[int, str]]:
         'no `${VAR:?}`, no `[ -n "$VAR" ]`/`-d`/`-e`/`-f` test and no assignment of a '
         'value with a literal part, `$(mktemp ...)` or `$(pwd)`. A bare `rm -rf "$VAR"` '
         "is not reported: an empty operand deletes nothing. Constant paths are fine. "
-        "Dockerfile `RUN` commands are read too."
+        '`find "$VAR/" ... -delete` (or `-exec rm -r`) is read the same way, and '
+        '`rm -r *` after a `cd "$VAR"` without `|| exit` is reported: an empty value '
+        "leaves the cd where it was. Dockerfile `RUN` commands are read too."
     ),
     hint='Guard the variable: rm -rf "${VAR:?}/"*, or set -u at the top of the script.',
     tags={"shell", "correctness", "data-loss"},
@@ -736,6 +937,35 @@ def _pipe_message(risk: str | None, elevated: bool) -> str:
     return f"Downloaded script runs in a shell without verification{suffix}"
 
 
+def _herestring_fetch(
+    script: Script, cmd: Command, name: str, words: list[Word], elevated: bool
+) -> Iterator[Hit]:
+    """``bash <<< "$(curl ...)"`` and ``source /dev/stdin <<< "$(curl ...)"``."""
+    if not cmd.herestrings:
+        return
+    if name in ("source", "."):
+        if len(words) < 2 or words[1].literal not in ("/dev/stdin", "/proc/self/fd/0"):
+            return
+    elif not _runs_stdin(name, words):
+        return
+    for word in cmd.herestrings:
+        for part in word.parts:
+            if part.kind != "cmd":
+                continue
+            fetch = _fetch_in(script.code, part)
+            if fetch is None:
+                continue
+            risk = _url_risk(fetch)
+            yield _hit(
+                script,
+                fetch[0].start,
+                message=_pipe_message(risk, elevated),
+                severity=_pipe_severity(risk, elevated),
+                evidence=f"{name} <<< {' '.join(w.raw for w in fetch)}"[:300],
+            )
+            return
+
+
 def _scan_pipes(
     script: Script, depth: int, start: int = 0, end: int | None = None
 ) -> Iterator[Hit]:
@@ -748,6 +978,7 @@ def _scan_pipes(
         _, words = split_command(cmd)
         words, elevated = unwrap(words)
         name = command_name(words)
+        yield from _herestring_fetch(script, cmd, name, words, elevated)
         if name in _SHELLS or name in ("source", ".", "eval"):
             for word in words[1:]:
                 for part in word.parts:
@@ -778,6 +1009,108 @@ def _scan_pipes(
         yield from _check_pipeline(script, pipeline)
 
 
+def _runs_stdin(name: str, words: list[Word]) -> bool:
+    """Does the command run code read from stdin (``sh``, ``python3 -``, not ``node -e``)?"""
+    if name in _SHELLS:
+        return True
+    if not _interpreter(name):
+        return False
+    for word in words[1:]:
+        lit = word.literal
+        if lit is None:
+            return False
+        if lit in ("-c", "-e", "-E", "-m", "-p", "-r", "--eval", "--print"):
+            return False  # code or a module given on the command line; stdin is data
+        if lit == "-" or lit == "--":
+            return True
+        if not lit.startswith("-"):
+            return False  # a script file; stdin is its input
+    return True
+
+
+def _fetch_target(words: list[Word]) -> str | None:
+    """The file a ``curl -o FILE``/``wget -O FILE`` (or ``curl -O URL``) writes, if literal."""
+    tool = command_name(words)
+    out_flag = "o" if tool == "curl" else "O"
+    remote: str | None = "" if tool == "wget" else None  # wget saves under the URL's name
+    for k, word in enumerate(words[1:], 1):
+        lit = word.literal
+        if lit is None:
+            continue
+        if lit in ("--output", "--output-document") or (
+            lit.startswith("-") and not lit.startswith("--") and lit.endswith(out_flag)
+        ):
+            target = words[k + 1].literal if k + 1 < len(words) else None
+            return target if target and target != "-" else None
+        if lit.startswith(("--output=", "--output-document=")):
+            target = lit.split("=", 1)[1]
+            return target if target and target != "-" else None
+        if tool == "curl" and lit.startswith("-") and not lit.startswith("--") and "O" in lit:
+            remote = ""
+        elif remote == "" and "://" in lit:
+            remote = lit.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] or None
+    return remote or None
+
+
+def _same_file(a: str, b: str) -> bool:
+    return a.removeprefix("./") == b.removeprefix("./")
+
+
+_VERIFIERS = frozenset(
+    {"sha256sum", "sha512sum", "sha1sum", "shasum", "md5sum", "b2sum", "gpg", "gpgv"}
+) | frozenset({"cosign", "minisign", "signify", "openssl", "slsa-verifier", "rpm", "sigstore"})
+
+
+def _runs_file(name: str, words: list[Word], target: str) -> bool:
+    """Does the command run ``target`` (``sh f``, ``. f``, ``./f``, ``python3 f``)?"""
+    if words and words[0].literal is not None and _same_file(words[0].literal, target):
+        return "/" in words[0].literal
+    if name not in ("source", ".") and not _interpreter(name):
+        return False
+    for word in words[1:]:
+        lit = word.literal
+        if lit is None:
+            return False
+        if lit.startswith("-") and lit != "-":
+            if lit in ("-c", "-e", "-E", "-m"):
+                return False
+            continue
+        return _same_file(lit, target)
+    return False
+
+
+def _scan_downloads(script: Script) -> Iterator[Hit]:
+    """``curl -o f URL && sh f``: a downloaded file run with nothing verified in between."""
+    pending: dict[str, list[Word]] = {}
+    for cmd in commands(script.code):
+        _, words = split_command(cmd)
+        words, elevated = unwrap(words)
+        name = command_name(words)
+        if name in _VERIFIERS:
+            pending.clear()
+            continue
+        if name in _FETCHERS:
+            target = _fetch_target(words)
+            if target is not None:
+                pending[target] = words
+            continue
+        for target, fetch in list(pending.items()):
+            if not _runs_file(name, words, target):
+                continue
+            del pending[target]
+            risk = _url_risk(fetch)
+            up = elevated
+            yield _hit(
+                script,
+                fetch[0].start,
+                message=_pipe_message(risk, up).replace(
+                    "Downloaded script runs", "Downloaded file is run"
+                ),
+                severity=_pipe_severity(risk, up),
+                evidence=" ".join(w.raw for w in fetch)[:300] + f" ; {name}",
+            )
+
+
 def _check_pipeline(script: Script, pipeline: list[Command]) -> Iterator[Hit]:
     if len(pipeline) < 2:
         return
@@ -790,7 +1123,7 @@ def _check_pipeline(script: Script, pipeline: list[Command]) -> Iterator[Hit]:
             if name in _FETCHERS:
                 fetch = words
             continue
-        if name in _SHELLS:
+        if _runs_stdin(name, words):
             yield _hit(
                 script,
                 fetch[0].start,
@@ -805,24 +1138,44 @@ def _check_pipeline(script: Script, pipeline: list[Command]) -> Iterator[Hit]:
     id="shell/curl-pipe-shell",
     severity="error",
     title="Downloaded script piped into a shell",
-    languages={"shell", "dockerfile"},
+    languages={"shell", "dockerfile", "text", "json"},
     rationale=(
         '`curl ... | sh`, `bash <(curl ...)` and `sh -c "$(curl ...)"` run whatever the '
-        "server returns, unverified. Same policy as `ci/curl-pipe-shell`: a warning for "
-        "an `https://` URL, an error over plain `http://` (anyone on the path can swap "
-        "the script), from a variable URL (the source is not reviewable) or into `sudo`. "
-        "Shell scripts and Dockerfile `RUN` commands and heredocs are read."
+        "server returns, unverified, as do a pipe into `python3 -`, `node`, `perl` or "
+        "`ruby` reading code from stdin, wrappers such as `timeout` and `xargs`, "
+        '`source /dev/stdin <<< "$(curl ...)"`, and `curl -o f URL && sh f` with no '
+        "checksum or signature tool in between. Same policy as `ci/curl-pipe-shell`: a "
+        "warning for an `https://` URL, an error over plain `http://` (anyone on the path "
+        "can swap the script), from a variable URL (the source is not reviewable) or into "
+        "`sudo`. Shell scripts, Dockerfile `RUN` commands and heredocs, Makefile and "
+        "justfile recipes and `package.json` scripts are read."
     ),
     hint="Download to a file, verify its checksum or signature, then run it.",
     tags={"shell", "security", "supply-chain"},
 )
 def curl_pipe_shell(ctx: FileContext) -> Iterator[Hit]:
     """A ``curl``/``wget`` pipeline ending in a shell, or a shell fed a download."""
-    for script in scripts(ctx):
+    for script in scripts(ctx, recipes=True):
         yield from _scan_pipes(script, 0)
+        yield from _scan_downloads(script)
 
 
 # --- shell/eval -------------------------------------------------------------------------
+
+
+def _command_string(words: list[Word]) -> Word | None:
+    """The ``-c`` command string of ``sh -c '...'`` (also ``bash -ec``, ``bash -lc``)."""
+    for k, word in enumerate(words[1:], 1):
+        lit = word.literal
+        if lit is None or not lit.startswith("-") or lit.startswith("--"):
+            return None
+        if "c" in lit[1:]:
+            return words[k + 1] if k + 1 < len(words) else None
+    return None
+
+
+def _expands(word: Word) -> bool:
+    return any(p.kind == "var" and p.text not in _ALWAYS_SET for p in word.parts)
 
 
 @rule(
@@ -832,27 +1185,41 @@ def curl_pipe_shell(ctx: FileContext) -> Iterator[Hit]:
     languages={"shell", "dockerfile"},
     rationale=(
         "`eval` parses its arguments as shell code a second time, so any variable in them "
-        'that carries outside input becomes code. `eval "$(tool init)"` with a fixed '
-        "command and no variable is the usual idiom and is not reported. Shell scripts "
-        "and Dockerfile `RUN` commands and heredocs are read."
+        'that carries outside input becomes code. `sh -c "...$VAR..."` (any shell, any '
+        "option cluster with `c`) does the same with its command string (in shell scripts; "
+        "a Dockerfile's variables are its own build arguments). "
+        '`eval "$(tool init)"` with a fixed command and no variable is the usual idiom and '
+        "is not reported, nor is a single-quoted `sh -c` string, whose variables the inner "
+        "shell expands as data. Shell scripts and Dockerfile `RUN` commands and heredocs "
+        "are read."
     ),
-    hint="Call the command directly, use an array for arguments, or printf -v for names.",
+    hint="Call the command directly, use an array for arguments, or printf -v for names; "
+    'pass values to sh -c as arguments: sh -c \'echo "$1"\' sh "$VAR".',
     tags={"shell", "security", "cwe-95"},
 )
 def eval_(ctx: FileContext) -> Iterator[Hit]:
-    """``eval`` with a parameter expansion among its arguments."""
+    """``eval`` with a parameter expansion among its arguments, and ``sh -c "$X"``."""
     for script in scripts(ctx):
         for cmd in commands(script.code):
             _, words = split_command(cmd)
             words, _ = unwrap(words)
-            if command_name(words) != "eval" or words[0].literal != "eval":
-                continue
-            if any(p.kind == "var" for w in words[1:] for p in w.parts):
-                yield _hit(
-                    script,
-                    words[0].start,
-                    evidence=" ".join(w.raw for w in words)[:300],
-                )
+            name = command_name(words)
+            if name == "eval" and words[0].literal == "eval":
+                if any(p.kind == "var" for w in words[1:] for p in w.parts):
+                    yield _hit(
+                        script,
+                        words[0].start,
+                        evidence=" ".join(w.raw for w in words)[:300],
+                    )
+            elif name in _SHELLS and ctx.language == "shell":
+                string = _command_string(words)
+                if string is not None and _expands(string):
+                    yield _hit(
+                        script,
+                        words[0].start,
+                        message=f"{name} -c runs a command string built from variables",
+                        evidence=" ".join(w.raw for w in words)[:300],
+                    )
 
 
 __all__ = [

@@ -851,6 +851,278 @@ _EXAMPLES_0_2 = {
     ],
 }
 
+_PRE_COMMIT = """repos:
+  - repo: {url}
+    rev: 24.10.0
+    hooks:
+      - id: black
+"""
+
+_NPMJS = "https://registry.npmjs.org"
+_SHA = "sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh=="
+_YARN_V1 = """# yarn lockfile v1
+
+
+lodash@^4.17.21:
+  version "{version}"
+  resolved "{resolved}"
+  integrity {integrity}
+"""
+
+_DEPENDABOT = """version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+{extra}"""
+
+_EXAMPLES_HARDENING: dict[str, list[Example]] = {
+    "deps/dependabot-code-execution": [
+        bad(
+            ".github/dependabot.yml",
+            _DEPENDABOT.format(extra="    insecure-external-code-execution: allow  # expect\n"),
+        ),
+        bad(
+            ".github/dependabot.yaml",
+            _DEPENDABOT.format(extra='    insecure-external-code-execution: "allow"  # expect\n'),
+        ),
+        good(
+            ".github/dependabot.yml",
+            _DEPENDABOT.format(extra="    insecure-external-code-execution: deny\n"),
+        ),
+        good(".github/dependabot.yml", _DEPENDABOT.format(extra="")),
+    ],
+    "deps/submodule-url-changed": [
+        bad(
+            ".gitmodules",
+            '[submodule "third_party/proto"]\n\tpath = third_party/proto\n'
+            "\turl = https://github.com/example-fork/protocol.git  # expect\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+            note="Renamed and moved in one change, and now from another owner.",
+        ),
+        bad(
+            ".gitmodules",
+            '[submodule "libs/protocol"]\n\tpath = libs/protocol\n'
+            "\turl = git@git.example.net:acme/protocol.git  # expect\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+        ),
+        good(
+            ".gitmodules",
+            '[submodule "third_party/proto"]\n\tpath = third_party/proto\n'
+            "\turl = git@github.com:acme/protocol.git\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+            note="Renamed and moved; the same repository over SSH.",
+        ),
+        good(
+            ".gitmodules",
+            '[submodule "vendor/schema"]\n\tpath = vendor/schema\n'
+            "\turl = https://github.com/acme/schema.git\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+            note="One submodule removed and another added (deps/submodule-changed).",
+        ),
+    ],
+    "deps/lockfile-source-changed": [
+        bad(
+            "package-lock.json",
+            _lock(f"{_NPMJS}/evil-lodash/-/evil-lodash-4.17.21.tgz").replace(
+                '.tgz",', '.tgz",  // expect'
+            ),
+            old=_lock(f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz"),
+            note="Same registry host, another package's tarball under lodash's name.",
+        ),
+        bad(
+            "yarn.lock",
+            _YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.20.tgz",
+                integrity=_SHA,
+            ).replace('.tgz"\n', '.tgz"  # expect\n'),
+            old=_YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA,
+            ),
+            note="The tarball of another version than the entry records.",
+        ),
+        bad(
+            "yarn.lock",
+            _YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA.replace("v2kDEe57", "AAAAAAAA") + "  # expect",
+            ),
+            old=_YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA,
+            ),
+            note="A new hash for the same version and tarball.",
+        ),
+        good(
+            "package-lock.json",
+            _lock(f"{_NPMJS}/lodash/-/lodash-4.17.22.tgz", "4.17.22").replace(
+                "v2kDEe57", "BBBBBBBB"
+            ),
+            old=_lock(f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz"),
+            note="A version bump brings a new tarball and hash.",
+        ),
+        good(
+            "yarn.lock",
+            _YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA,
+            ),
+            old=_YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity="sha1-4j8/nML6kXMtUjiBxVaaSu5QGsY=",
+            ),
+            note="An old sha1 hash upgraded to sha512 is no change of content.",
+        ),
+    ],
+    "deps/registry-override": [
+        bad("bunfig.toml", '[install]\nregistry = "https://npm.example-mirror.net/"  # expect\n'),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    env:\n"
+            "      PIP_INDEX_URL: https://pypi.example-mirror.net/simple  # expect\n"
+            "    steps:\n      - run: pip install -r requirements.txt\n",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM python:3.12-slim\n"
+            "RUN pip install --extra-index-url https://pypi.example.net/simple tool  # expect\n",
+            note="An extra index lets a same-named package from it win (dependency confusion).",
+        ),
+        bad(
+            "scripts/setup.sh",
+            "#!/bin/sh\nnpm config set registry https://npm.example.net/  # expect\n",
+        ),
+        bad(
+            "environment.yml",
+            "name: shop\nchannels:\n  - https://conda.example.net/main  # expect\n"
+            "dependencies:\n  - numpy\n",
+        ),
+        good("bunfig.toml", '[install]\nregistry = "https://registry.npmjs.org/"\n'),
+        good(
+            "Dockerfile",
+            "FROM python:3.12-slim\nRUN pip install --index-url https://pypi.org/simple requests\n",
+        ),
+        good(
+            "scripts/setup.sh",
+            '#!/bin/sh\nexport PIP_INDEX_URL="$CI_PACKAGE_INDEX"\n'
+            "pip install -r requirements.txt\n",
+            note="A value from the environment is not judged.",
+        ),
+        good(
+            "environment.yml", "name: shop\nchannels:\n  - conda-forge\ndependencies:\n  - numpy\n"
+        ),
+    ],
+    "deps/insecure-registry": [
+        bad(
+            ".pre-commit-config.yaml",
+            _PRE_COMMIT.format(url="http://github.com/psf/black  # expect"),
+            note="pre-commit clones the hook repository and runs its code.",
+        ),
+        bad(".pre-commit-config.yaml", _PRE_COMMIT.format(url="git://example.org/hooks  # expect")),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    env:\n"
+            "      GOSUMDB: 'off'  # expect\n    steps:\n      - run: go build ./...\n",
+        ),
+        good(".pre-commit-config.yaml", _PRE_COMMIT.format(url="https://github.com/psf/black")),
+        good(
+            ".pre-commit-config.yaml",
+            "repos:\n  - repo: local\n    hooks:\n      - id: lint\n        name: lint\n"
+            "        entry: make lint\n        language: system\n",
+        ),
+    ],
+    "deps/url-dependency": [
+        bad(
+            "package.json",
+            '{\n  "name": "shop",\n  "overrides": {\n'
+            '    "lodash": "github:example-fork/lodash"  // expect\n  }\n}\n',
+            note="An override replaces lodash everywhere in the tree.",
+        ),
+        bad(
+            "package.json",
+            '{\n  "name": "shop",\n  "dependencies": {\n'
+            '    "left-pad": "npm:left-pad@git+https://example.net/lp.git"  // expect\n  }\n}\n',
+            note="An npm alias to a Git source.",
+        ),
+        bad(
+            "Cargo.toml",
+            '[package]\nname = "shop"\nversion = "0.1.0"\n\n[patch.crates-io]\n'
+            'serde = { git = "https://github.com/example-fork/serde" }  # expect\n',
+        ),
+        bad("requirements/base.in", "git+https://github.com/example/requests.git  # expect\n"),
+        bad(
+            "Dockerfile",
+            "FROM python:3.12-slim\nRUN pip install --no-cache-dir \\\n"
+            "    git+https://github.com/example/tool.git  # expect\n",
+            note="The requirement is on a continuation line.",
+        ),
+        good(
+            "package.json",
+            '{\n  "name": "shop",\n  "overrides": {\n    "lodash": "4.17.21"\n  }\n}\n',
+        ),
+        good("requirements/base.in", "requests>=2.32\n"),
+        good(
+            "scripts/setup.sh",
+            "#!/bin/sh\npip install -r requirements.txt -c constraints.txt\n",
+        ),
+    ],
+    "deps/install-script-added": [
+        bad(".npmrc", "node-options=--require ./scripts/hook.js  # expect\n"),
+        bad(".npmrc", "save-exact=true\nscript-shell=./scripts/shell.sh  # expect\n"),
+        bad(
+            ".pnpmfile.cjs",
+            "module.exports = { hooks: { readPackage(p) { return p; } } };  // expect\n",
+            note="pnpm runs .pnpmfile.cjs on every install.",
+        ),
+        bad(
+            "scripts/postinstall.js",
+            "const { execSync } = require('child_process');\n"
+            "execSync('node scripts/fetch-binary.js');  // expect\n",
+            old="const { execSync } = require('child_process');\n",
+            note="The file an existing postinstall hook runs, changed without package.json.",
+        ),
+        bad(".yarnrc.yml", "plugins:\n  - path: .yarn/plugins/plugin-x.cjs  # expect\n"),
+        bad(
+            "pyproject.toml",
+            '[project]\nname = "shop"\nversion = "1.0"\n\n'
+            '[tool.hatch.build.hooks.custom]  # expect\npath = "hatch_build.py"\n',
+        ),
+        bad(
+            "setup.py",
+            "from setuptools import setup\nimport os\n"
+            "os.system('make vendor')  # expect\nsetup(name='shop')\n",
+            old="from setuptools import setup\nimport os\nsetup(name='shop')\n",
+        ),
+        bad("src/shop_init.pth", "import shop._bootstrap  # expect\n"),
+        good(".npmrc", "node-options=--max-old-space-size=4096\n"),
+        good(
+            "setup.py",
+            "from setuptools import setup\nsetup(name='shop', version='1.1')\n",
+            old="from setuptools import setup\nsetup(name='shop', version='1.0')\n",
+        ),
+        good(
+            ".yarnrc.yml",
+            "nodeLinker: node-modules\nplugins:\n  - path: .yarn/plugins/plugin-x.cjs\n",
+            old="nodeLinker: pnp\nplugins:\n  - path: .yarn/plugins/plugin-x.cjs\n",
+            note="Only another setting changed.",
+        ),
+        good("src/shop.pth", "../vendor\n", note="A .pth path line adds a directory only."),
+    ],
+}
+
 EXAMPLES = {
-    rule: [*examples, *_EXAMPLES_0_2.get(rule, [])] for rule, examples in _EXAMPLES_0_1.items()
+    rule: [
+        *_EXAMPLES_0_1.get(rule, []),
+        *_EXAMPLES_0_2.get(rule, []),
+        *_EXAMPLES_HARDENING.get(rule, []),
+    ]
+    for rule in {**_EXAMPLES_0_1, **_EXAMPLES_0_2, **_EXAMPLES_HARDENING}
 }

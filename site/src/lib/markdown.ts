@@ -1,13 +1,14 @@
 /**
  * Build-time Markdown for release notes (changelog page).
- * Raw HTML is disabled and bare URLs are not linkified; links to other sites get
+ * Raw HTML is disabled, bare URLs are not linkified and link targets are limited to
+ * http(s), mailto and relative URLs (markdown-core.mjs); links to other sites get
  * rel="noopener noreferrer". Headings are shifted so the highest one in a note becomes
  * `baseLevel`, keeping the page outline intact under each release's <h2>.
  */
-import MarkdownIt from 'markdown-it';
 import { SITE_URL } from '../config';
+import { createSafeMarkdown } from './markdown-core.mjs';
 
-const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
+const md = createSafeMarkdown();
 const siteOrigin = new URL(SITE_URL).origin;
 
 function isExternal(href: string): boolean {

@@ -20,7 +20,7 @@ more when an AI agent writes the change. CodeVeto is built so that neither works
 - The same diff gives the same verdict every time. Anything that could not be checked
   makes the review `incomplete`, never silently `clear`.
 
-It ships 225 rules in 29 packs: secrets, injection and unsafe calls, CI and supply chain,
+It ships 253 rules in 29 packs: secrets, injection and unsafe calls, CI and supply chain,
 agent and prompt safety, tests, hygiene, config syntax, Dockerfiles, Terraform and
 Kubernetes manifests, and bug patterns for Python, JavaScript and TypeScript, Java,
 Kotlin, Scala, Groovy and Jenkins pipelines, C#, C, C++ and Objective-C, Go, Rust, Swift,
