@@ -76,6 +76,86 @@ CASES = [
         r"#[ \t]*!?[ \t]*\[[ \t]*allow[ \t]*\(",
         ["#", "!", "[", " ", "\t", "allow", "("],
     ),
+    (
+        "security._C_DECL",
+        r"\A\s*(?:let|var|String|string)\s+([A-Za-z_$][\w$]{0,63})\s*;?\s*\Z",
+        ["let", " ", "x", ";", "\n", "$", "="],
+    ),
+    (
+        "security._FUNC_HEAD",
+        r"\b(?:function|func|fun)\b|=>\s*\{\s*\Z|\)\s*(?::\s*[\w$.<>\[\]?, ]{1,80})?\s*"
+        r"(?:throws\s+[\w$., ]{1,200})?\{\s*\Z",
+        [")", " ", ":", "T", ",", "throws E", "{", "\n"],
+    ),
+    (
+        "security._TLS_PATS[8].regex",
+        r"\b(?:setHostnameVerifier|setDefaultHostnameVerifier|hostnameVerifier)\s*(?:\(\s*)?"
+        r"(?:\(\s*\w+\s*,\s*\w+\s*\)\s*->|\{\s*_?\w*\s*,\s*_?\w*\s*->)\s*(?:\{\s*return\s+)?true\b",
+        ["hostnameVerifier", "{", "(", "_", "h", ",", " ", "->", "true"],
+    ),
+    (
+        "security._TLS_NEW[0].regex",
+        r"\b(?:ServerCertificateValidationCallback|ServerCertificateCustomValidationCallback|"
+        r"RemoteCertificateValidationCallback)\s*\+?=\s*(?:delegate\s*)?(?:\([^()]{0,300}\)|"
+        r"_|\w{1,32})?\s*(?:=>)?\s*(?:\{\s*)?(?:return\s+)?true\b",
+        ["ServerCertificateValidationCallback=", " ", "delegate", "(a)", "x", "=>", "{", "true"],
+    ),
+    (
+        "security._TLS_NEW[2].regex",
+        r"\b(?:setHostnameVerifier|setDefaultHostnameVerifier|hostnameVerifier)\s*\(\s*"
+        r"\(\s*_?\w*\s*(?::\s*\w{1,32}\s*)?,\s*_?\w*\s*(?::\s*\w{1,32}\s*)?\)\s*=>\s*true\b",
+        ["hostnameVerifier(", "(", "_", "h", ":", ",", " ", ")=>true"],
+    ),
+    (
+        "security._TLS_NEW[15].regex",
+        r"\b(?:badCertificateCallback\s*=|onBadCertificate\s*:)\s*\(?\s*\([^()]{0,200}\)\s*"
+        r"(?:=>\s*true\b|\{\s*return\s+true\s*;)",
+        ["badCertificateCallback=", "(", ")", "c", " ", "=>true", "{return true;"],
+    ),
+    (
+        "security._JWT_NEW[2].requires",
+        r"algorithms?[\"']?\s*(?::|=>|,|\()\s*\[?\s*[\"']none[\"']",
+        ["algorithms", '"', ":", "[", " ", "'none'", "=>", "NONE'"],
+    ),
+    (
+        "security._WW_NEW[0].regex",
+        r"(?<![\w$>:&])chmod\s*\(?\s*(0[0-7]{3,4}|0o[0-7]{3,4}|[1-9]\d{0,3})\b",
+        ["chmod", " ", "(", "0755", "7", "\t", "x"],
+    ),
+    (
+        "security._WW_NEW[4].regex",
+        r"\bicacls(?:\.exe)?\b[^|;\n]{0,300}?/grant(?::r)?\s+[\"']?(?:Everyone|\*S-1-1-0)\s*:"
+        r"\s*(?:\([A-Z]{1,4}\)){0,3}\(?(?:F|M|W)\b|\bFileSystemAccessRule\b\s*(?:\(|-ArgumentList)?"
+        r"\s*\(?\s*[\"']Everyone[\"']\s*,\s*[\"']?(?:FullControl|Modify|Write)\b",
+        ["FileSystemAccessRule", " ", "(", "-argumentlist", "'Everyone'", ",", "Write"],
+    ),
+    (
+        "security._CSRF_NEW[0].regex",
+        r"\bskip_(?:before|around)_action\s*\(?\s*:verify_authenticity_token\b|"
+        r"\bskip_forgery_protection\b",
+        ["skip_before_action", "(", " ", "\t", ":verify_authenticity_token", "x"],
+    ),
+    (
+        "security._CORS_PATS[4].requires",
+        r"\borigin\s*:\s*(?:true|[\"'`]\*[\"'`]|\(\s*\w{0,32}\s*,\s*(\w{1,32})\s*\)\s*=>\s*\1"
+        r"\s*\(\s*null\s*,\s*true\s*\))",
+        ["origin:", "(", " ", "a", ",", "cb", ")=>cb(null,true)"],
+    ),
+    (
+        "security._CORS_PATS[10].regex",
+        r"\baddAllowedOrigin(?:Pattern)?\s*\(\s*\"\*\"\s*\)|"
+        r"\bsetAllowedOrigin(?:Pattern)?s\s*\(\s*(?:List\s*\.\s*of|Arrays\s*\.\s*asList|listOf|"
+        r"mutableListOf|Collections\s*\.\s*singletonList|Seq|List)\s*\(\s*\"\*\"\s*\)\s*\)|"
+        r"\ballowedOrigin(?:Pattern)?s\s*=\s*(?:listOf|mutableListOf|List\s*\.\s*of|Seq|List|\[)"
+        r"\s*\(?\s*\"\*\"\s*[)\]]",
+        ["allowedOrigins=", "listOf", "[", "(", " ", '"*"', ")"],
+    ),
+    (
+        "security._CORS_NEW[1].regex",
+        r"\.\s*SetIsOriginAllowed\s*\(\s*(?:\(\s*\w{0,32}\s*\)|\w{1,32}|_)\s*=>\s*true\b|"
+        r"\.\s*AllowAnyOrigin\s*\(\s*\)",
+        [".SetIsOriginAllowed", "(", ")", "o", "_", " ", "=>true"],
+    ),
 ]
 
 
