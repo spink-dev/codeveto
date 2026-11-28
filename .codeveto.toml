@@ -1,0 +1,13 @@
+# CodeVeto's own review policy, read from the base revision of every pull request.
+# The paths below hold deliberate defects: rule examples, test corpora and website demo data.
+fail_on = "error"
+
+[[ignore]]
+paths = [
+  "tests/corpus/**",
+  "examples/demo/head/**",
+  "src/codeveto/rules/examples/**",
+  "site/src/data/*.json",
+]
+rules = ["*"]
+reason = "Deliberate defects used as fixtures, rule examples and website demo data"
