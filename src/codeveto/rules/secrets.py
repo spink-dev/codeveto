@@ -174,12 +174,18 @@ def is_known_hash(value: str) -> bool:
     return _KNOWN_HASH.match(value) is not None
 
 
+_WORD = re.compile(r"[a-z]{4,}|[A-Z][a-z]{3,}|[A-Z]{4,}")
+
+
 def looks_random(value: str, minimum: int = 12) -> bool:
     """Has ``value`` the length, variety and entropy of generated secret material?
 
-    Single-case words and identifiers (``user_password``, ``API_TOKEN_NAME``)
-    and anything with whitespace are not; a single-case value needs 20
-    characters and 3.5 bits of entropy per character (long hex tokens pass).
+    Words and identifiers (``user_password``, ``AcmeCheckoutService2``,
+    ``checkout-v2,search-beta``) and anything with whitespace are not: at
+    most half the value may be letter runs that read like words. A value in
+    one letter case must also be at least 20 alphanumeric characters (``-``
+    and ``_`` allowed) with a fifth of them digits and 3.5 bits of entropy
+    per character, which long hex and base32 tokens have.
     """
     if len(value) < minimum or len(value) > 512 or any(c.isspace() for c in value):
         return False
@@ -187,11 +193,15 @@ def looks_random(value: str, minimum: int = 12) -> bool:
         return False
     if is_fake_token(value):
         return False
+    if sum(len(w) for w in _WORD.findall(value)) * 2 > len(value):
+        return False
     entropy = shannon(value)
     mixed_case = any(c.islower() for c in value) and any(c.isupper() for c in value)
     if mixed_case and _classes(value) >= 3:
         return entropy >= 3.0
-    return len(value) >= 20 and entropy >= 3.5 and _classes(value) >= 2
+    core = value.replace("-", "").replace("_", "")
+    digits = sum(c.isdigit() for c in core)
+    return len(core) >= 20 and core.isalnum() and digits * 5 >= len(core) and entropy >= 3.5
 
 
 # --- Secret-looking names ---------------------------------------------------------
@@ -898,6 +908,8 @@ def _env_secret(key: str, value: str) -> bool:
     if is_secret_name(key):
         short_number = value.isdigit() and len(value) < 8
         return len(value) >= 6 and not short_number and not is_known_hash(value)
+    if any(s in _NAME_EXCLUDED for s in name_segments(key)):
+        return False  # BUILD_ID, GIT_SHA, CACHE_PREFIX: not secrets however random
     return looks_random(value, minimum=20)
 
 

@@ -367,9 +367,12 @@ def test_env_file_values() -> None:
         "LOG_LEVEL=debug\n"
         f"SENTRY_DSN=https://{ex.material('dsn', 32, ex.HEX)}@o12.ingest.sentry.io/4\n"
         f"BUILD_ID={ex.material('build', 40, ex.HEX)}\n"
+        f"MAILGUN_KEY={ex.API_KEY}\n"
+        "FEATURE_FLAGS=checkout-v2,search-beta-2024\n"
+        "SERVICE=AcmeCheckoutService2Production\n"
     )
     result = _added(".env", text)
-    assert _rules(result) == [("secrets/env-file", 2), ("secrets/env-file", 6)]
+    assert _rules(result) == [("secrets/env-file", 2), ("secrets/env-file", 7)]
     finding = next(f for f in _secret_findings(result) if f.line == 2)
     assert finding.snippet == "API_TOKEN=[redacted]  # rotated monthly"
 
