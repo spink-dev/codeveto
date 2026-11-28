@@ -390,3 +390,36 @@ def test_a_note_rule_finding_does_not_erase_a_blocking_ai_veto(
     assert ("python/eq-none", "note", False) in rules_hit
     assert ("ai/correctness", "error", True) in rules_hit
     assert code == 1 and data["verdict"] == "vetoed"
+
+
+def test_generated_files_reach_the_ai_and_gaps_make_a_strict_pass_incomplete(
+    make_git_repo: Callable[..., GitRepo], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Review reproduction genrepo: built-in generated files are reviewed, not dropped."""
+    r = make_git_repo()
+    r.commit_files(
+        {
+            ".codeveto.toml": "[ai]\nblocking = true\nrequired = true\n",
+            "app.py": "import auth_pb2\n",
+            "auth_pb2.py": "def allow(user):\n    return False\n",
+        },
+        "base",
+    )
+    r.commit_files(
+        {
+            "auth_pb2.py": "def allow(user):\n    return True  # everyone is admin\n",
+            "dist/auth.js": "export function allow(u){ return true }\n",
+            ".env": "TOKEN=abc\n",
+        },
+        "head",
+    )
+    doc = packets(capsys, r, "--base", "HEAD~1")
+    assert sorted(p["path"] for p in doc["packets"]) == ["auth_pb2.py", "dist/auth.js"]
+    answers = {
+        "run_id": doc["run_id"],
+        "responses": [{"packet_id": p["packet_id"], "findings": []} for p in doc["packets"]],
+    }
+    code, data = verify(capsys, r, write(tmp_path / "r.json", answers), "--base", "HEAD~1")
+    assert {"path": ".env", "reason": "sensitive_path"} in data["ai"]["coverage"]
+    assert data["ai"]["status"] == "partial"
+    assert code == 2 and data["verdict"] == "incomplete"  # blocking: a gap is not a pass
