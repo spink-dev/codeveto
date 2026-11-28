@@ -1681,11 +1681,11 @@ def _catch_all(pattern: str) -> bool:
 
 
 def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
-    """``(line, what)`` for every setting in a JSON settings file that drops human approval."""
-    parsed = _json_leaves(text)
-    if parsed is None:
-        return
-    leaves, starts = parsed
+    """``(line, what)`` for every setting in a JSON settings file that drops human approval.
+
+    Only the settings files named below are read; any other JSON file (data,
+    test vectors) is not walked at all.
+    """
     claude = _matches(_CLAUDE_SETTINGS, path)
     vscode = _matches(_VSCODE_SETTINGS, path)
     workspace = path.endswith(".code-workspace")
@@ -1695,6 +1695,12 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
     mcp = _matches(_MCP_FILES, path) or (
         path.endswith("/.vscode/mcp.json") or path == ".vscode/mcp.json"
     )
+    if not (claude or vscode or gemini or cursor or zed or mcp):
+        return
+    parsed = _json_leaves(text)
+    if parsed is None:
+        return
+    leaves, starts = parsed
     reported_lists: set[JsonPath] = set()
     for key, value, line in leaves:
         parts = [str(p) for p in key]
