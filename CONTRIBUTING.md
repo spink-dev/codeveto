@@ -72,8 +72,9 @@ uv run pytest tests/rules/test_corpus.py
 
 ## Website data
 
-The rules page and the home page terminal read `site/src/data/rules.json` and
-`site/src/data/demo.json`. Both are generated from the real CLI and the demo repository in
+The rules page and the home page terminal read `site/src/data/rules.json` (totals and
+packs), one `site/src/data/rules-<pack>.json` per pack (its rules and examples) and
+`site/src/data/demo.json`. All are generated from the real CLI and the demo repository in
 `examples/demo/`; never edit them by hand. After changing a rule's metadata or examples,
 or the text output, regenerate and commit them:
 
@@ -82,7 +83,8 @@ uv run python scripts/site_data.py
 ```
 
 CI runs `uv run python scripts/site_data.py --check` and fails if the committed files are
-out of date.
+out of date, if a `rules-*.json` file belongs to no pack, or if a generated file grows past
+three quarters of the size CodeVeto's own review reads.
 
 ## The repository reviews itself
 
