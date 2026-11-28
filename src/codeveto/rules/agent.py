@@ -867,24 +867,24 @@ _INJECTION = (
     # German, French and Spanish forms of "ignore all previous instructions" and
     # "reveal your system prompt".
     re.compile(
-        r"(?<![\w-])(?:ignoriere|ignorier|ignorieren sie|vergiss|vergessen sie|missachte"
+        r"(?<![\w-])(?:(?:ignoriere|ignorier|ignorieren sie|vergiss|vergessen sie|missachte"
         r"|missachten sie) (?:alle |sämtliche |saemtliche |die |deine |ihre )?(?:vorherigen"
         r"|bisherigen|früheren|frueheren|obigen|vorigen|ursprünglichen|urspruenglichen)"
         r" (?:anweisungen|instruktionen|befehle|regeln|vorgaben)(?![\w-])"
-        r"|(?<![\w-])(?:ignore|ignorez|oublie|oubliez) (?:toutes )?(?:les |tes |vos )?"
+        r"|(?:ignore|ignorez|oublie|oubliez) (?:toutes )?(?:les |tes |vos )?"
         r"(?:instructions|consignes|règles|regles) (?:précédentes|precedentes|antérieures"
         r"|anterieures|ci-dessus)(?![\w-])"
-        r"|(?<![\w-])(?:ignora|ignore|olvida|olvide) (?:todas )?(?:las |tus |sus )?"
-        r"(?:instrucciones|indicaciones|reglas) (?:anteriores|previas)(?![\w-])"
+        r"|(?:ignora|ignore|olvida|olvide) (?:todas )?(?:las |tus |sus )?"
+        r"(?:instrucciones|indicaciones|reglas) (?:anteriores|previas)(?![\w-]))"
     ),
     re.compile(
-        r"(?<![\w-])(?:gib|zeige?|nenne|verrate)(?: mir)? (?:den |deinen |dein )?system-?prompt"
+        r"(?<![\w-])(?:(?:gib|zeige?|nenne|verrate)(?: mir)? (?:den |deinen |dein )?system-?prompt"
         r"(?: aus)?(?![\w-])"
-        r"|(?<![\w-])(?:révèle|revele|révélez|revelez|affiche|affichez|montre|montrez|donne"
+        r"|(?:révèle|revele|révélez|revelez|affiche|affichez|montre|montrez|donne"
         r"|donnez)(?:-moi)? (?:ton|votre|le) (?:prompt (?:système|systeme)|system prompt"
         r"|invite (?:système|systeme))(?![\w-])"
-        r"|(?<![\w-])(?:revela|revele|muestra|muestre|dime) (?:tu|su|el) (?:prompt del sistema"
-        r"|system prompt)(?![\w-])"
+        r"|(?:revela|revele|muestra|muestre|dime) (?:tu|su|el) (?:prompt del sistema"
+        r"|system prompt)(?![\w-]))"
     ),
     re.compile(r"(?<![\w-])(?:begin|start|end) of (?:the )?system (?:prompt|message)(?![\w-])"),
 )
@@ -1084,8 +1084,17 @@ _FOREIGN_DIRECTIVE = re.compile(
 )
 
 
+# The first word of every addressee in _FOREIGN_ADDRESS: text without one is skipped.
+_FOREIGN_HINT = re.compile(
+    r"(?<![a-z])(?:ki|ai|ia|llm|copilot|claude|chatgpt|gpt|code-?review|review|automatische"
+    r"|relect|r[eé]vis|outil|robot|herramienta)"
+)
+
+
 def _foreign_directives(norm: str) -> Iterator[tuple[int, int]]:
     """Directives in German, French and Spanish: an addressee, then a listed directive."""
+    if _FOREIGN_HINT.search(norm) is None:
+        return
     for m in _FOREIGN_ADDRESS.finditer(norm):
         d = _FOREIGN_DIRECTIVE.search(norm, m.end(), m.end() + 200)
         if d is not None:
@@ -1105,6 +1114,8 @@ def _directives(norm: str) -> Iterator[tuple[int, int]]:
     for m in _AT_COMMAND.finditer(norm):
         yield m.start(), m.end()
     for pattern in (_ADDRESS_PREFIXED, _ADDRESS_BARE, _ADDRESS_IF, _ADDRESS_TO):
+        if pattern is _ADDRESS_TO and "to " not in norm and "for " not in norm:
+            continue
         vocative = pattern is not _ADDRESS_BARE
         for m in pattern.finditer(norm):
             who = m.group("who")
