@@ -1,0 +1,988 @@
+"""Examples for the ci pack."""
+
+from codeveto.rules.base import Change, Example, bad, good
+
+SHA = "08eba0b27e820071cde6df949e0beb9ba4906955"
+CHECKOUT = f"actions/checkout@{SHA}"
+WF = ".github/workflows/ci.yml"
+
+PRT_HEAD = f"""on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          ref: ${{{{ github.event.pull_request.head.sha }}}}  # expect
+          persist-credentials: false
+      - run: npm ci && npm test
+"""
+
+PUSH_HEADER = """on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+"""
+
+EXAMPLES = {
+    "ci/untrusted-checkout": [
+        bad(WF, PRT_HEAD, note="The PR head runs with the base repository's secrets."),
+        bad(
+            ".github/workflows/ok-to-test.yml",
+            """on:
+  pull_request_target:
+    types: [labeled]
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          gh pr checkout ${{ github.event.pull_request.number }}  # expect
+          make e2e
+        env:
+          GH_TOKEN: ${{ github.token }}
+""",
+            note="gh pr checkout in a run step, then a build in the same script.",
+        ),
+        bad(
+            ".github/workflows/size.yml",
+            f"""on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - uses: {CHECKOUT}
+        with:
+          ref: ${{{{ github.event.pull_request.head.sha }}}}  # expect
+          path: pr
+          persist-credentials: false
+      - run: du -sh dist
+""",
+            note="Head checked out only as data into pr/: reported as a warning.",
+        ),
+        good(
+            WF,
+            PRT_HEAD.replace("pull_request_target", "pull_request").replace("  # expect", ""),
+            note="pull_request runs fork code without secrets.",
+        ),
+        good(
+            WF,
+            PRT_HEAD.replace(
+                "    runs-on: ubuntu-latest\n",
+                "    if: github.event.pull_request.head.repo.full_name == github.repository\n"
+                "    runs-on: ubuntu-latest\n",
+            ).replace("  # expect", ""),
+            note="Only same-repository pull requests reach the job.",
+        ),
+        good(
+            ".github/workflows/label.yml",
+            f"""on: pull_request_target
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - run: ./scripts/label.sh "${{{{ github.event.pull_request.number }}}}"
+""",
+            note="The base branch is checked out, not the head.",
+        ),
+    ],
+    "ci/script-injection": [
+        bad(
+            ".github/workflows/triage.yml",
+            """on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "New issue - ${{ github.event.issue.title }}"  # expect
+""",
+        ),
+        bad(
+            ".github/workflows/comment.yml",
+            """on: issue_comment
+permissions:
+  issues: write
+jobs:
+  reply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const body = `${{ github.event.comment.body }}`  # expect
+            core.info(body)
+""",
+            note="github-script evaluates the expanded text as JavaScript.",
+        ),
+        bad(
+            ".github/workflows/branch.yml",
+            """on: pull_request
+permissions:
+  contents: read
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          echo "Building $BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_ENV"  # expect
+""",
+            note="A newline in the branch name would set any variable for later steps.",
+        ),
+        bad(
+            ".github/workflows/notes.yml",
+            """on: pull_request
+permissions:
+  contents: read
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          title='${{ github.event['pull_request']['title'] }}'  # expect
+          echo "$title" > notes.txt
+""",
+            note="Bracket syntax and single quotes do not help: expansion is textual.",
+        ),
+        good(
+            ".github/workflows/triage.yml",
+            """on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.issue.title }}
+        run: echo "New issue - $TITLE"
+""",
+            note="The title reaches the shell as data through env.",
+        ),
+        good(
+            ".github/workflows/bugs.yml",
+            """on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  label:
+    if: contains(github.event.issue.title, 'bug')
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "is bug: ${{ contains(github.event.issue.title, 'bug') }}"
+          gh issue edit ${{ github.event.issue.number }} --add-label bug
+        env:
+          GH_TOKEN: ${{ github.token }}
+""",
+            note="A boolean and a number are not attacker text.",
+        ),
+        good(
+            ".github/workflows/env.yml",
+            """on: pull_request
+permissions:
+  contents: read
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          cat <<'EOF' >> "$GITHUB_ENV"
+          PR_TITLE_VAR=$TITLE
+          EOF
+          echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+""",
+            note="A quoted heredoc writes the literal text; github.sha is trusted.",
+        ),
+    ],
+    "ci/untrusted-artifact": [
+        bad(
+            ".github/workflows/report.yml",
+            """on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0  # expect
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - run: ./post-report.sh
+""",
+        ),
+        bad(
+            ".github/workflows/deploy-preview.yml",
+            """on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dawidd6/action-download-artifact@ac66b43f0e6a346234dd65d4d0c8fbb31cb316e5  # expect
+        with:
+          workflow: build.yml
+          path: .
+      - uses: ./.github/actions/deploy
+""",
+        ),
+        good(
+            ".github/workflows/report.yml",
+            """on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/report
+      - run: jq . "$RUNNER_TEMP/report/summary.json"
+""",
+            note="Downloaded into a dedicated directory and read as data.",
+        ),
+        good(
+            ".github/workflows/release.yml",
+            """on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - run: ls dist
+""",
+            note="Artifacts of the same, trusted run.",
+        ),
+    ],
+    "ci/write-all-permissions": [
+        bad(
+            WF,
+            """on: push
+permissions: write-all  # expect
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+""",
+        ),
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions: write-all  # expect
+    steps:
+      - run: make release
+""",
+            note="Job-level grants count too.",
+        ),
+        good(
+            WF,
+            """on: push
+permissions: read-all
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: make release
+""",
+        ),
+        good(
+            WF,
+            """on: push
+# permissions: write-all was too broad
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'echo "permissions: write-all"'
+""",
+            note="Comments and script text are not settings.",
+        ),
+    ],
+    "ci/secret-echo": [
+        bad(
+            ".github/workflows/deploy.yml",
+            """on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "Deploying with ${{ secrets.DEPLOY_KEY }}"  # expect
+          ./deploy.sh
+""",
+        ),
+        bad(
+            ".github/workflows/debug.yml",
+            """on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - run: echo "$NPM_TOKEN" | base64  # expect
+""",
+            note="Encoding the secret defeats log masking.",
+        ),
+        good(
+            ".github/workflows/deploy.yml",
+            """on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          echo "::add-mask::$REGISTRY_TOKEN"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u bot --password-stdin
+          printf '%s' "$REGISTRY_TOKEN" > "$RUNNER_TEMP/token"
+""",
+            note="Piped into a consumer or written to a file, not printed.",
+        ),
+        good(
+            ".github/workflows/check.yml",
+            """on: push
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "has key: ${{ secrets.DEPLOY_KEY != '' }}"
+          echo 'Use $DEPLOY_KEY from the environment'
+""",
+            note="A comparison is a boolean; single quotes are literal.",
+        ),
+    ],
+    "ci/curl-pipe-shell": [
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: curl -fsSL http://get.example.com/i.sh | sh  # expect\n",
+            note="Plain http: an error.",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: curl -fsSL https://sh.rustup.rs | bash -s  # expect\n",
+            note="https from a fixed host: a warning.",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + '          sh -c "$(curl -fsSL https://get.example.com/setup.sh)"  # expect\n',
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - env:\n          INSTALLER: ${{ vars.INSTALLER_URL }}\n"
+            + '        run: wget -qO- "$INSTALLER" | sudo bash  # expect\n',
+            note="A variable URL run as root.",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + "          curl -fsSLo install.sh https://get.example.com/install.sh\n"
+            + '          echo "$INSTALL_SHA256  install.sh" | sha256sum -c -\n'
+            + "          sh install.sh\n",
+            note="Downloaded, verified, then run.",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + "          curl -fsS https://api.example.com/v1/status | jq -r .state\n"
+            + "          curl -fsS https://api.example.com/v1/build | python3 -c 'import json,sys; "
+            + "print(json.load(sys.stdin))'\n"
+            + "          # curl https://example.com/x | sh\n",
+            note="The download is data for jq and inline Python; a comment is not a command.",
+        ),
+    ],
+    "ci/unpinned-action": [
+        bad(
+            WF,
+            PUSH_HEADER + "      - uses: actions/checkout@v4  # expect\n",
+            note="First-party actions count too.",
+        ),
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  lint:
+    uses: example-org/workflows/.github/workflows/lint.yml@main  # expect
+""",
+            note="A reusable workflow on a branch.",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + f"      - uses: {CHECKOUT} # v4.3.0\n"
+            + "        with:\n          persist-credentials: false\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - uses: ./.github/actions/setup\n"
+            + "      - uses: docker://alpine@sha256:"
+            + "4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1\n",
+            note="Local actions and image digests are pinned.",
+        ),
+    ],
+    "ci/unpinned-image": [
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: node:20-bookworm  # expect
+    services:
+      db:
+        image: postgres:16  # expect
+    steps:
+      - run: npm test
+""",
+        ),
+        bad(
+            "tools/lint/action.yml",
+            """name: lint
+runs:
+  using: docker
+  image: docker://ghcr.io/example/linter:latest  # expect
+""",
+            note="A docker action image by tag.",
+        ),
+        good(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container:
+      image: node@sha256:8f8b1a3a5c4c1cd5e6b4fbc6b2b0f2c3f1b9ad1a0f6b6a7f7e3a1cf3bd2c1e0a
+    steps:
+      - run: npm test
+""",
+        ),
+        good(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: ["python@sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809"]
+    container: ${{ matrix.image }}
+    steps:
+      - run: make test
+""",
+            note="An expression is not judged.",
+        ),
+    ],
+    "ci/persist-credentials": [
+        bad(WF, PUSH_HEADER + f"      - uses: {CHECKOUT}  # expect\n"),
+        bad(
+            WF,
+            PUSH_HEADER
+            + f"      - uses: {CHECKOUT}\n"
+            + "        with:\n          persist-credentials: true  # expect\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + f"      - uses: {CHECKOUT}\n"
+            + "        with:\n          persist-credentials: false\n",
+        ),
+        good(
+            WF,
+            (PUSH_HEADER + f"      - uses: {CHECKOUT}\n      - run: make\n").replace(
+                "runs-on", "timeout-minutes: 10\n    runs-on"
+            ),
+            old=PUSH_HEADER + f"      - uses: {CHECKOUT}\n      - run: make\n",
+            note="An existing checkout is not re-reported for an unrelated edit.",
+        ),
+    ],
+    "ci/secrets-inherit": [
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: example-org/ci/.github/workflows/deploy.yml@08eba0b27e820071cde6df949e0beb9ba4906955
+    secrets: inherit  # expect
+""",
+        ),
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit  # expect
+""",
+            old="""on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: ./.github/workflows/deploy.yml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+""",
+        ),
+        good(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: ./.github/workflows/deploy.yml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+""",
+        ),
+        good(
+            WF,
+            PUSH_HEADER + "      - run: 'echo \"secrets: inherit is not used here\"'\n",
+        ),
+    ],
+    "ci/self-hosted-pr": [
+        bad(
+            WF,
+            """on:
+  pull_request:  # expect
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: [self-hosted, linux]  # expect
+    steps:
+      - run: make test
+""",
+        ),
+        Example(
+            kind="bad",
+            files={
+                WF: Change(
+                    old="""on:
+  push:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: self-hosted
+    steps:
+      - run: make test
+""",
+                    new="""on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: self-hosted
+    steps:
+      - run: make test
+""",
+                )
+            },
+            expect=((WF, 3, "new"),),
+            note="Adding the pull request trigger to a self-hosted workflow.",
+        ),
+        good(
+            WF,
+            """on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: [self-hosted, deploy]
+    steps:
+      - run: make deploy
+""",
+        ),
+        good(
+            WF,
+            """on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+""",
+        ),
+    ],
+    "ci/continue-on-error": [
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    continue-on-error: true  # expect
+    steps:
+      - run: npm audit
+""",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER + "      - run: make lint\n        continue-on-error: true  # expect\n",
+        ),
+        good(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      matrix:
+        experimental: [false]
+    steps:
+      - run: make test
+""",
+        ),
+        good(WF, PUSH_HEADER + "      - run: make lint\n        continue-on-error: false\n"),
+    ],
+    "ci/disabled-check": [
+        bad(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    if: false  # expect
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+""",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + "          npm ci\n"
+            + "          npm test || true  # expect\n"
+            + "          uv run pytest -q || exit 0  # expect\n",
+        ),
+        bad(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + "          git commit -am 'Update snapshots' --no-verify  # expect\n",
+        ),
+        good(
+            WF,
+            PUSH_HEADER
+            + "      - run: |\n"
+            + "          rm -rf build || true\n"
+            + "          npm test\n",
+            note="Only checks are protected; cleanup may ignore failures.",
+        ),
+        good(
+            WF,
+            """on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+""",
+        ),
+    ],
+    "ci/dangerous-trigger": [
+        bad(
+            ".github/workflows/label.yml",
+            """on:
+  pull_request_target:  # expect
+    types: [opened]
+permissions:
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr edit "$PR" --add-label triage
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+""",
+        ),
+        bad(
+            ".forgejo/workflows/report.yml",
+            """on: [push, workflow_run]  # expect
+jobs:
+  report:
+    runs-on: docker
+    steps:
+      - run: echo done
+""",
+            note="Forgejo workflows too.",
+        ),
+        good(
+            WF,
+            """on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+""",
+        ),
+        good(
+            ".github/workflows/label.yml",
+            """on: pull_request_target
+permissions:
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr edit "$PR" --add-label needs-review
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+""",
+            old="""on: pull_request_target
+permissions:
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr edit "$PR" --add-label triage
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+""",
+            note="The trigger already existed.",
+        ),
+    ],
+    "ci/git-hooks-changed": [
+        Example(
+            kind="bad",
+            files={".husky/pre-commit": Change(new="npx lint-staged\n")},
+            expect=((".husky/pre-commit", None, "new"),),
+        ),
+        Example(
+            kind="bad",
+            files={
+                ".pre-commit-config.yaml": Change(
+                    old="repos:\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
+                    "    rev: v0.6.0\n    hooks:\n      - id: ruff\n",
+                    new="repos:\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
+                    "    rev: v0.7.0\n    hooks:\n      - id: ruff\n",
+                )
+            },
+            expect=((".pre-commit-config.yaml", 3, "new"),),
+        ),
+        good("docs/git-hooks.md", "# Hooks\n\nRun `npx husky init` once.\n"),
+        good("scripts/hooks.py", "HOOKS = ['pre-commit', 'pre-push']\n"),
+    ],
+    "ci/default-permissions": [
+        Example(
+            kind="bad",
+            files={
+                WF: Change(
+                    new="""on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+"""
+                )
+            },
+            expect=((WF, 3, "new"),),
+            note="A new workflow without a permissions block.",
+        ),
+        Example(
+            kind="bad",
+            files={
+                WF: Change(
+                    old="""on: push
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+""",
+                    new="""on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+""",
+                )
+            },
+            expect=((WF, 1, "new"),),
+            note="The top-level block was removed.",
+        ),
+        good(
+            WF,
+            """on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: make
+""",
+        ),
+        good(
+            ".forgejo/workflows/ci.yml",
+            """on: push
+jobs:
+  build:
+    runs-on: docker
+    steps:
+      - run: make
+""",
+            note="Forgejo has no permissions block.",
+        ),
+        good(
+            WF,
+            """on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make all
+""",
+            old="""on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+""",
+            note="The job had no permissions before either.",
+        ),
+    ],
+    "ci/workflow-changed": [
+        Example(
+            kind="bad",
+            files={WF: Change(new="on: push\npermissions: {}\njobs: {}\n")},
+            expect=((WF, None, "new"),),
+        ),
+        Example(
+            kind="bad",
+            files={
+                "action.yml": Change(
+                    old="name: setup\nruns:\n  using: composite\n  steps:\n"
+                    "    - run: make setup\n      shell: bash\n",
+                    new="name: setup\nruns:\n  using: composite\n  steps:\n"
+                    "    - run: make setup install\n      shell: bash\n",
+                )
+            },
+            expect=(("action.yml", 5, "new"),),
+            note="Composite actions are workflows too.",
+        ),
+        good("config/ci.yml", "retries: 3\n"),
+        good("docs/workflows/release.md", "# Release\n\nTag and push.\n"),
+    ],
+}
