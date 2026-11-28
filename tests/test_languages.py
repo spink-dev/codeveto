@@ -658,7 +658,8 @@ def test_new_languages_are_code_languages() -> None:
 )
 def test_new_extensions(ext: str, language: str) -> None:
     assert language_of("src/file" + ext) == language
-    assert classify("src/file" + ext) == FileInfo(language, "source")
+    cls = "manifest" if ext == ".rockspec" else "source"  # every *.rockspec is a manifest
+    assert classify("src/file" + ext) == FileInfo(language, cls)
 
 
 @pytest.mark.parametrize(
@@ -772,3 +773,238 @@ def test_new_languages_have_no_lexer_yet(language: str) -> None:
     result = lexers.lex("x = 1 # comment\n", language)
     assert result.spans == ()
     assert not result.partial
+
+
+@pytest.mark.parametrize(
+    ("path", "test"),
+    [
+        # JUnit and Kotlin
+        ("core/src/main/java/a/FooTest.java", True),
+        ("app/FooTests.java", True),
+        ("app/FooIT.java", True),
+        ("app/FooTest.kt", True),
+        ("app/FooTests.kt", True),
+        ("app/src/main/java/a/Attest.java", False),
+        ("app/src/main/java/a/TestUtils.java", False),
+        ("app/src/main/java/a/Commit.java", False),
+        ("app/FooTesting.kt", False),
+        # Scala and Groovy
+        ("core/FooSpec.scala", True),
+        ("core/FooTest.scala", True),
+        ("core/FooSuite.scala", True),
+        ("core/Specs.scala", False),
+        ("core/FooSuites.scala", False),
+        ("src/FooSpec.groovy", True),
+        ("src/FooTest.groovy", True),
+        ("src/Specification.groovy", False),
+        # C#
+        ("src/FooTests.cs", True),
+        ("src/FooTest.cs", True),
+        ("Foo.Tests/Helpers.cs", True),
+        ("src/Foo.UnitTests/Fixtures/Data.cs", True),
+        ("src/Foo.Testing/Helpers.cs", False),
+        ("src/FooTests/Helpers.cs", False),
+        ("src/Contest.cs", False),
+        # Ruby
+        ("lib/foo_spec.rb", True),
+        ("lib/foo_test.rb", True),
+        ("lib/test_foo.rb", True),
+        ("spec/models/user.rb", True),
+        ("engines/billing/spec/support/helpers.rb", True),
+        ("lib/latest.rb", False),
+        ("lib/inspect.rb", False),
+        ("spec/openapi.yaml", False),
+        ("pkg/spec/types.go", False),
+        ("src/spec/parser.js", False),
+        # PHP
+        ("src/FooTest.php", True),
+        ("src/Attest.php", False),
+        ("src/TestCase.php", False),
+        # Swift
+        ("Sources/App/FooTests.swift", True),
+        ("Sources/App/FooTest.swift", True),
+        ("Tests/AppTests/Helpers.swift", True),
+        ("Sources/App/Testing.swift", False),
+        ("Sources/AppTests.json", False),
+        # Dart, Elixir, PowerShell, Perl, Lua, R
+        ("lib/foo_test.dart", True),
+        ("lib/foo_tests.dart", False),
+        ("lib/foo_test.exs", True),
+        ("lib/foo_test.ex", False),
+        ("Module/Foo.Tests.ps1", True),
+        ("Module/Foo.Test.ps1", False),
+        ("Module/Tests.ps1", False),
+        ("t/basic.t", True),
+        ("Foo-Bar/t/unit/basic.t", True),
+        ("t/lib/Helper.pm", False),
+        ("xt/author/pod.t", False),
+        ("lib/foo_spec.lua", True),
+        ("lib/spec.lua", False),
+        ("tests/testthat/test-model.R", True),
+        ("pkg/tests/testthat/helper.R", True),
+        ("R/testthat.R", False),
+        # C and C++
+        ("src/foo_test.c", True),
+        ("src/foo_test.cc", True),
+        ("src/foo_test.cpp", True),
+        ("src/foo_unittest.cc", True),
+        ("src/foo_test.h", False),
+        ("src/latest.c", False),
+        ("src/foo_unittest.cpp", False),
+        # HCL
+        ("modules/vpc/main.tftest.hcl", True),
+        ("modules/vpc/main.tf", False),
+        ("modules/vpc/tftest.hcl", False),
+    ],
+)
+def test_new_test_file_patterns(path: str, test: bool) -> None:
+    assert (_class(path) == "test") is test, _class(path)
+
+
+@pytest.mark.parametrize(
+    ("path", "cls"),
+    [
+        ("ios/Pods/AFNetworking/AFNetworking/AFURLSessionManager.m", "vendored"),
+        ("Pods/Alamofire/Source/Session.swift", "vendored"),
+        ("Pods/Manifest.lock", "vendored"),
+        ("Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig", "vendored"),
+        ("Pods/Pods.xcodeproj/project.pbxproj", "vendored"),
+        ("Pods/Headers/Public/X/X.h", "vendored"),
+        ("web/src/components/Pods/PodList.tsx", "source"),
+        ("internal/Pods/watch.go", "source"),
+        ("Carthage/Checkouts/Nimble/Sources/Nimble/Expectation.swift", "vendored"),
+        ("Carthage/Build/iOS/X.framework/Headers/X.h", "vendored"),
+        ("Carthage/README.md", "docs"),
+        (".terraform/modules/vpc/main.tf", "vendored"),
+        ("infra/.terraform/providers/x/y.hcl", "vendored"),
+        ("infra/terraform/main.tf", "source"),
+        (".build/checkouts/swift-nio/Sources/NIO/Channel.swift", "generated"),
+        ("build/x.swift", "source"),
+        ("src/App/obj/Debug/net8.0/App.AssemblyInfo.cs", "generated"),
+        ("src/App/obj/Release/net8.0/App.GlobalUsings.g.cs", "generated"),
+        ("src/App/obj/project.assets.json", "generated"),
+        ("src/App/obj/project.nuget.cache", "generated"),
+        ("src/App/obj/App.csproj.nuget.g.props", "generated"),
+        ("src/App/obj/App.csproj.nuget.dgspec.json", "generated"),
+        ("src/obj/clone.js", "source"),
+        ("pkg/obj/object.go", "source"),
+        ("src/obj/Debugger.cs", "source"),
+        ("lib/models/user.g.dart", "generated"),
+        ("lib/models/user.freezed.dart", "generated"),
+        ("lib/models/user.dart", "source"),
+        ("lib/models/g.dart", "source"),
+        ("Forms/Main.Designer.cs", "generated"),
+        ("Forms/Main.designer.cs", "source"),
+        ("Forms/Main.cs", "source"),
+        ("Generated/Api.g.cs", "generated"),
+        ("src/Config.cs", "source"),
+        ("proto/api.pb.cc", "generated"),
+        ("proto/api.pb.h", "generated"),
+        ("proto/api.grpc.pb.cc", "generated"),
+        ("proto/api.cc", "source"),
+        ("proto/pb.h", "source"),
+        ("target/classes/A.java", "source"),
+        ("bin/deploy.rb", "source"),
+    ],
+)
+def test_new_generated_and_vendored(path: str, cls: str) -> None:
+    assert _class(path) == cls
+
+
+@pytest.mark.parametrize(
+    ("path", "cls"),
+    [
+        ("pom.xml", "manifest"),
+        ("module/pom.xml", "manifest"),
+        ("build.gradle", "manifest"),
+        ("app/build.gradle.kts", "manifest"),
+        ("src/App/App.csproj", "manifest"),
+        ("packages.config", "manifest"),
+        ("Directory.Packages.props", "manifest"),
+        ("Package.swift", "manifest"),
+        ("ios/Podfile", "manifest"),
+        ("pubspec.yaml", "manifest"),
+        ("mix.exs", "manifest"),
+        ("cpanfile", "manifest"),
+        ("DESCRIPTION", "manifest"),
+        ("luasocket-3.1.0-1.rockspec", "manifest"),
+        ("build.sbt", "manifest"),
+        ("tests/fixtures/pom.xml", "manifest"),
+        # Near misses.
+        ("pom.xml.orig", "text"),
+        ("settings.gradle", "source"),
+        ("gradle/wrapper.gradle", "source"),
+        ("Directory.Build.props", "text"),
+        ("Sources/Package.swift.bak", "text"),
+        ("pubspec_overrides.yaml", "config"),
+        ("lib/mix.ex", "source"),
+        ("DESCRIPTION.md", "docs"),
+        ("project/plugins.sbt", "source"),
+        ("App.csproj.user", "text"),
+    ],
+)
+def test_new_manifests(path: str, cls: str) -> None:
+    assert _class(path) == cls
+
+
+@pytest.mark.parametrize(
+    ("path", "cls"),
+    [
+        ("gradle.lockfile", "lockfile"),
+        ("app/gradle.lockfile", "lockfile"),
+        ("src/App/packages.lock.json", "lockfile"),
+        ("Package.resolved", "lockfile"),
+        ("App.xcworkspace/xcshareddata/swiftpm/Package.resolved", "lockfile"),
+        ("ios/Podfile.lock", "lockfile"),
+        ("pubspec.lock", "lockfile"),
+        ("mix.lock", "lockfile"),
+        ("cpanfile.snapshot", "lockfile"),
+        ("renv.lock", "lockfile"),
+        (".terraform.lock.hcl", "lockfile"),
+        ("infra/.terraform.lock.hcl", "lockfile"),
+        ("tests/fixtures/mix.lock", "lockfile"),
+        # Near misses.
+        ("buildscript-gradle.lockfile.txt", "docs"),
+        ("packages.json", "config"),
+        ("terraform.lock.hcl", "source"),
+        ("renv.lock.bak", "text"),
+    ],
+)
+def test_new_lockfiles(path: str, cls: str) -> None:
+    assert _class(path) == cls
+
+
+@pytest.mark.parametrize(
+    ("path", "info"),
+    [
+        ("Gemfile", FileInfo("ruby", "manifest")),
+        ("Podfile", FileInfo("ruby", "manifest")),
+        ("build.gradle.kts", FileInfo("kotlin", "manifest")),
+        ("mix.exs", FileInfo("elixir", "manifest")),
+        (".terraform.lock.hcl", FileInfo("hcl", "lockfile")),
+        ("main.tftest.hcl", FileInfo("hcl", "test")),
+        ("Jenkinsfile", FileInfo("groovy", "source")),
+        ("vars.tfvars", FileInfo("hcl", "source")),
+        ("Module.psd1", FileInfo("powershell", "source")),
+    ],
+)
+def test_new_language_and_class_together(path: str, info: FileInfo) -> None:
+    assert classify(path) == info
+
+
+@pytest.mark.parametrize(
+    ("path", "cls", "why"),
+    [
+        ("Pods/Manifest.lock", "vendored", "not a lockfile name: only Podfile.lock is"),
+        ("tests/Podfile", "manifest", "manifest beats test"),
+        ("Pods/Nimble/Tests/NimbleTests.swift", "vendored", "vendored beats test"),
+        ("Carthage/Checkouts/x/Package.swift", "manifest", "manifest beats vendored"),
+        (".terraform/x/.terraform.lock.hcl", "lockfile", "lockfile beats vendored"),
+        ("obj/Debug/FooTests.cs", "generated", "generated beats test"),
+        ("dist/Foo-Bar/t/basic.t", "generated", "generated beats test"),
+        ("docs/examples/FooTest.java", "test", "test beats docs"),
+        ("spec/README.md", "docs", "spec/ is a test directory for Ruby files only"),
+    ],
+)
+def test_new_class_precedence(path: str, cls: str, why: str) -> None:
+    assert _class(path) == cls, why
