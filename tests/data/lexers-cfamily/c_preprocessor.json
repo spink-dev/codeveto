@@ -1,0 +1,102 @@
+{
+ "input": "#include <stdio.h> // io\n#define Q(x) #x /* str */\nint main(void) { char c = 'q'; int n = 1'000; /* it's */\n  printf(\"%d %s\\n\", n, u8\"x\"); // done \\\n  continued\n}\n#if 0\nIt's prose\n#endif\n",
+ "issues": [],
+ "language": "c",
+ "masked": "#include <stdio.h> //   \n#define Q(x) #x /*     */\nint main(void) { char c = ' '; int n = 1'000; /*      */\n  printf(\"       \", n, u8\" \"); //       \n           \n}\n#if 0\nIt's prose\n#endif\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    19,
+    24
+   ],
+   "content": [
+    21,
+    24
+   ],
+   "kind": "line",
+   "text": "// io",
+   "type": "comment"
+  },
+  {
+   "at": [
+    41,
+    50
+   ],
+   "content": [
+    43,
+    48
+   ],
+   "kind": "block",
+   "text": "/* str */",
+   "type": "comment"
+  },
+  {
+   "at": [
+    77,
+    80
+   ],
+   "content": [
+    78,
+    79
+   ],
+   "kind": "char",
+   "text": "'q'",
+   "type": "string"
+  },
+  {
+   "at": [
+    97,
+    107
+   ],
+   "content": [
+    99,
+    105
+   ],
+   "kind": "block",
+   "text": "/* it's */",
+   "type": "comment"
+  },
+  {
+   "at": [
+    117,
+    126
+   ],
+   "content": [
+    118,
+    125
+   ],
+   "kind": "plain",
+   "text": "\"%d %s\\n\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    131,
+    136
+   ],
+   "content": [
+    134,
+    135
+   ],
+   "kind": "plain",
+   "text": "u8\"x\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    139,
+    160
+   ],
+   "content": [
+    141,
+    160
+   ],
+   "kind": "line",
+   "text": "// done \\\n  continued",
+   "type": "comment"
+  }
+ ]
+}

@@ -1,0 +1,109 @@
+{
+ "input": "var a = $\"{b:F2} {{c}}\" + @\"d\"\"e\" + \"\"\"f \"g\" h\"\"\";\nvar i = $$\"\"\"{{j}} {k}\"\"\"; char l = '\\'';\n#region it's\n/// <summary>doc</summary>\n",
+ "issues": [],
+ "language": "csharp",
+ "masked": "var a = $\" b          \" + @\"    \" + \"\"\"       \"\"\";\nvar i = $$\"\"\"  j      \"\"\"; char l = '  ';\n#region it's\n///                       \n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    8,
+    23
+   ],
+   "content": [
+    10,
+    22
+   ],
+   "interpolations": [
+    {
+     "at": [
+      11,
+      12
+     ],
+     "spans": [],
+     "text": "b"
+    }
+   ],
+   "kind": "template",
+   "text": "$\"{b:F2} {{c}}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    26,
+    33
+   ],
+   "content": [
+    28,
+    32
+   ],
+   "kind": "raw",
+   "text": "@\"d\"\"e\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    36,
+    49
+   ],
+   "content": [
+    39,
+    46
+   ],
+   "kind": "raw",
+   "text": "\"\"\"f \"g\" h\"\"\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    59,
+    76
+   ],
+   "content": [
+    64,
+    73
+   ],
+   "interpolations": [
+    {
+     "at": [
+      66,
+      67
+     ],
+     "spans": [],
+     "text": "j"
+    }
+   ],
+   "kind": "template",
+   "text": "$$\"\"\"{{j}} {k}\"\"\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    87,
+    91
+   ],
+   "content": [
+    88,
+    90
+   ],
+   "kind": "char",
+   "text": "'\\''",
+   "type": "string"
+  },
+  {
+   "at": [
+    106,
+    132
+   ],
+   "content": [
+    109,
+    132
+   ],
+   "kind": "doc",
+   "text": "/// <summary>doc</summary>",
+   "type": "comment"
+  }
+ ]
+}

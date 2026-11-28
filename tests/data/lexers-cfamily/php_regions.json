@@ -1,0 +1,114 @@
+{
+ "input": "<p>it's</p><?php\n$a = \"b $c {$d['e']}\" . 'f'; // g ?>\n<b>x</b><?= <<<EOT\n  h $i\n  EOT ?>",
+ "issues": [],
+ "language": "php",
+ "masked": "                \n$a = \"  $c  $d[' '] \" . ' '; //     \n            <<<EOT\n    $i\n  EOT   ",
+ "partial": false,
+ "path": null,
+ "regions": [
+  [
+   16,
+   51
+  ],
+  [
+   65,
+   86
+  ]
+ ],
+ "spans": [
+  {
+   "at": [
+    22,
+    38
+   ],
+   "content": [
+    23,
+    37
+   ],
+   "interpolations": [
+    {
+     "at": [
+      25,
+      27
+     ],
+     "spans": [],
+     "text": "$c"
+    },
+    {
+     "at": [
+      29,
+      36
+     ],
+     "spans": [
+      {
+       "at": [
+        32,
+        35
+       ],
+       "content": [
+        33,
+        34
+       ],
+       "kind": "plain",
+       "text": "'e'",
+       "type": "string"
+      }
+     ],
+     "text": "$d['e']"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"b $c {$d['e']}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    41,
+    44
+   ],
+   "content": [
+    42,
+    43
+   ],
+   "kind": "plain",
+   "text": "'f'",
+   "type": "string"
+  },
+  {
+   "at": [
+    46,
+    51
+   ],
+   "content": [
+    48,
+    51
+   ],
+   "kind": "line",
+   "text": "// g ",
+   "type": "comment"
+  },
+  {
+   "at": [
+    73,
+    85
+   ],
+   "content": [
+    73,
+    80
+   ],
+   "interpolations": [
+    {
+     "at": [
+      77,
+      79
+     ],
+     "spans": [],
+     "text": "$i"
+    }
+   ],
+   "kind": "heredoc",
+   "text": "  h $i\n  EOT",
+   "type": "string"
+  }
+ ]
+}

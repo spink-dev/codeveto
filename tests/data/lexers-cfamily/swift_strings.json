@@ -1,0 +1,120 @@
+{
+ "input": "let a = \"b \\(c + \"d\") e\" + #\"f \\#(g)\"#\nlet r = /h+/ /* i /* j */ k */\nlet m = \"\"\"\n  n \\(o)\n  \"\"\"\n",
+ "issues": [],
+ "language": "swift",
+ "masked": "let a = \"    c + \" \"   \" + #\"     g \"#\nlet r = /  / /*             */\nlet m = \"\"\"\n      o \n  \"\"\"\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    8,
+    24
+   ],
+   "content": [
+    9,
+    23
+   ],
+   "interpolations": [
+    {
+     "at": [
+      13,
+      20
+     ],
+     "spans": [
+      {
+       "at": [
+        17,
+        20
+       ],
+       "content": [
+        18,
+        19
+       ],
+       "kind": "plain",
+       "text": "\"d\"",
+       "type": "string"
+      }
+     ],
+     "text": "c + \"d\""
+    }
+   ],
+   "kind": "plain",
+   "text": "\"b \\(c + \"d\") e\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    27,
+    38
+   ],
+   "content": [
+    29,
+    36
+   ],
+   "interpolations": [
+    {
+     "at": [
+      34,
+      35
+     ],
+     "spans": [],
+     "text": "g"
+    }
+   ],
+   "kind": "raw",
+   "text": "#\"f \\#(g)\"#",
+   "type": "string"
+  },
+  {
+   "at": [
+    47,
+    51
+   ],
+   "content": [
+    48,
+    50
+   ],
+   "kind": "regex",
+   "text": "/h+/",
+   "type": "string"
+  },
+  {
+   "at": [
+    52,
+    69
+   ],
+   "content": [
+    54,
+    67
+   ],
+   "kind": "block",
+   "text": "/* i /* j */ k */",
+   "type": "comment"
+  },
+  {
+   "at": [
+    78,
+    96
+   ],
+   "content": [
+    81,
+    93
+   ],
+   "interpolations": [
+    {
+     "at": [
+      88,
+      89
+     ],
+     "spans": [],
+     "text": "o"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"\"\"\n  n \\(o)\n  \"\"\"",
+   "type": "string"
+  }
+ ]
+}
