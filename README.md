@@ -93,7 +93,7 @@ Output formats are `text`, `json` (a versioned report schema), `sarif`, `markdow
 ## Three ways to run it
 
 **Locally and in agent hooks.** `codeveto hook install --pre-commit` (or `--pre-push`)
-installs a Git hook. For coding agents, [docs/agents.md](docs/agents.md) has recipes for
+installs a Git hook. For coding agents, [the agents guide](site/src/content/docs/local-and-agents.md) has recipes for
 Claude Code and Codex hooks, which capture a trust anchor at session start, and for
 `codeveto mcp`, a stdio MCP server whose repository, revisions and anchor are fixed at
 launch. Local hooks can always be skipped (`--no-verify`); they catch problems early, and
@@ -200,7 +200,7 @@ on Windows) and is unrestricted; `--config FILE` adds another trusted file, and
 ## More
 
 - [Documentation][site-docs] and the [rule catalogue][site-rules] on the website
-- [docs/agents.md](docs/agents.md): Git hooks, Claude Code and Codex hooks, the MCP server
+- [the agents guide](site/src/content/docs/local-and-agents.md): Git hooks, Claude Code and Codex hooks, the MCP server
 - [docs/RULES-GUIDE.md](docs/RULES-GUIDE.md): writing rules
 - [docs/SPEC.md](docs/SPEC.md): the full specification
 - [SECURITY.md](SECURITY.md): reporting a vulnerability, threat model
