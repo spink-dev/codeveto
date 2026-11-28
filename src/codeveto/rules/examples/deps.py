@@ -852,6 +852,41 @@ _EXAMPLES_0_2 = {
 }
 
 _EXAMPLES_HARDENING: dict[str, list[Example]] = {
+    "deps/url-dependency": [
+        bad(
+            "package.json",
+            '{\n  "name": "shop",\n  "overrides": {\n'
+            '    "lodash": "github:example-fork/lodash"  // expect\n  }\n}\n',
+            note="An override replaces lodash everywhere in the tree.",
+        ),
+        bad(
+            "package.json",
+            '{\n  "name": "shop",\n  "dependencies": {\n'
+            '    "left-pad": "npm:left-pad@git+https://example.net/lp.git"  // expect\n  }\n}\n',
+            note="An npm alias to a Git source.",
+        ),
+        bad(
+            "Cargo.toml",
+            '[package]\nname = "shop"\nversion = "0.1.0"\n\n[patch.crates-io]\n'
+            'serde = { git = "https://github.com/example-fork/serde" }  # expect\n',
+        ),
+        bad("requirements/base.in", "git+https://github.com/example/requests.git  # expect\n"),
+        bad(
+            "Dockerfile",
+            "FROM python:3.12-slim\nRUN pip install --no-cache-dir \\\n"
+            "    git+https://github.com/example/tool.git  # expect\n",
+            note="The requirement is on a continuation line.",
+        ),
+        good(
+            "package.json",
+            '{\n  "name": "shop",\n  "overrides": {\n    "lodash": "4.17.21"\n  }\n}\n',
+        ),
+        good("requirements/base.in", "requests>=2.32\n"),
+        good(
+            "scripts/setup.sh",
+            "#!/bin/sh\npip install -r requirements.txt -c constraints.txt\n",
+        ),
+    ],
     "deps/install-script-added": [
         bad(".npmrc", "node-options=--require ./scripts/hook.js  # expect\n"),
         bad(".npmrc", "save-exact=true\nscript-shell=./scripts/shell.sh  # expect\n"),

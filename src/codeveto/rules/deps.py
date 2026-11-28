@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from codeveto import jsonsafe, yamlish
 from codeveto.model import FileKind, FileStatus, git_lines
 from codeveto.rules.base import ChangeContext, FileContext, Hit, PartialCoverage, rule
-from codeveto.yamlish import YamlMap, YamlScalar, YamlSeq
+from codeveto.yamlish import YamlMap, YamlNode, YamlScalar, YamlSeq
 
 # --- Paths --------------------------------------------------------------------------
 
@@ -729,6 +729,11 @@ _NPM_SHORTHAND = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}(?:#\S{
 
 def _npm_kind(spec: str) -> str:
     s = spec.strip()
+    if s.startswith("npm:"):
+        # an alias, npm:name@spec: only its spec can name a source
+        at = s.find("@", 5)
+        inner = s[at + 1 :].strip() if at > 0 else ""
+        return _npm_kind(inner) if _NPM_URL.match(inner) else "version"
     if s.startswith(_NPM_LOCAL):
         return "path"
     if _NPM_URL.match(s):
@@ -2260,6 +2265,212 @@ def unpinned_version(ctx: FileContext) -> Iterator[Hit]:
         raise PartialCoverage(gap)
 
 
+def _is_pip_input(path: str) -> bool:
+    """A pip constraints file or a pip-tools ``requirements*.in`` input."""
+    name = _base(path)
+    if name.startswith("constraints") and name.endswith(".txt"):
+        return True
+    return name.endswith(".in") and (
+        name.startswith("requirements") or "/requirements/" in "/" + path
+    )
+
+
+def _locate_spec(lines: tuple[str, ...], name: str, spec: str, start: int) -> int | None:
+    """First line from ``start`` that holds ``"spec"`` (with ``"name"`` when there is one)."""
+    quoted, key = json.dumps(spec), json.dumps(name)
+    fallback = None
+    for number in range(max(start, 1), len(lines) + 1):
+        if quoted in lines[number - 1]:
+            if key in lines[number - 1]:
+                return number
+            fallback = fallback or number
+    return fallback
+
+
+def _walk_overrides(
+    out: list[Dep], lines: tuple[str, ...], node: object, at: tuple[str, str, int], depth: int
+) -> None:
+    """Git and URL specs of an npm override table; ``at`` is (section, parent, start line)."""
+    section, parent, start = at
+    for name, spec in _dict(node).items():
+        if len(out) > 5000:
+            return
+        if isinstance(spec, dict) and depth < 16:
+            _walk_overrides(out, lines, spec, (section, name, start), depth + 1)
+        elif isinstance(spec, str):
+            kind = _npm_kind(spec)
+            if kind in ("git", "url"):
+                line = _locate_spec(lines, name, spec, start)
+                dep_name = parent if name == "." else name
+                out.append(Dep("npm", section, dep_name, spec, "source-" + kind, line))
+
+
+def _npm_overrides(data: object, lines: tuple[str, ...]) -> list[Dep]:
+    root = _dict(data)
+    keys = json_key_lines(lines)
+    out: list[Dep] = []
+    tables = (
+        ("overrides", root.get("overrides")),
+        ("resolutions", root.get("resolutions")),
+        ("pnpm.overrides", _dict(root.get("pnpm")).get("overrides")),
+    )
+    for section, table in tables:
+        if isinstance(table, dict):
+            start = next((n for n, k, _ in keys if k == section.rsplit(".", 1)[-1]), 1)
+            _walk_overrides(out, lines, table, (section, "", start), 0)
+    return out
+
+
+def _pnpm_workspace_sources(result: yamlish.YamlResult | None) -> list[Dep]:
+    out: list[Dep] = []
+    for document in result.documents if result is not None else ():
+        root = document.root
+        if not isinstance(root, YamlMap):
+            continue
+        tables: list[tuple[str, YamlNode | None]] = [
+            ("overrides", root.get("overrides")),
+            ("catalog", root.get("catalog")),
+        ]
+        catalogs = root.get("catalogs")
+        if isinstance(catalogs, YamlMap):
+            tables.extend((f"catalogs.{e.key_text}", e.value) for e in catalogs.entries)
+        for section, table in tables:
+            if not isinstance(table, YamlMap):
+                continue
+            for entry in table.entries:
+                if isinstance(entry.value, YamlScalar):
+                    kind = _npm_kind(entry.value.value)
+                    if kind in ("git", "url"):
+                        out.append(
+                            Dep(
+                                "npm",
+                                section,
+                                entry.key_text,
+                                entry.value.value,
+                                "source-" + kind,
+                                entry.value.start_line,
+                            )
+                        )
+    return out
+
+
+def _cargo_patches(data: object, lines: tuple[str, ...]) -> list[Dep]:
+    root = _dict(data)
+    index = TomlLines(lines)
+    found: list[Dep] = []
+    for registry, table in _dict(root.get("patch")).items():
+        _named_tables(found, index, table, ("patch", registry), "cargo")
+    _named_tables(found, index, root.get("replace"), ("replace",), "cargo")
+    return [
+        dataclasses.replace(d, kind="source-" + d.kind) for d in found if d.kind in ("git", "url")
+    ]
+
+
+def _source_overrides(ctx: FileContext) -> list[Dep]:
+    """Git and URL sources a manifest forces outside its dependency tables."""
+    name = _base(ctx.path)
+    if ctx.new_text is None:
+        return []
+    if name == "package.json":
+        return _npm_overrides(ctx.json, ctx.lines)
+    if name in ("pnpm-workspace.yaml", "pnpm-workspace.yml"):
+        return _pnpm_workspace_sources(ctx.yaml)
+    if name == "Cargo.toml":
+        return _cargo_patches(ctx.toml, ctx.lines)
+    if _is_pip_input(ctx.path):
+        return _requirements_deps(ctx.lines)
+    return []
+
+
+# Files whose lines are commands: shell scripts, Dockerfiles and CI definitions.
+_CI_FILES = frozenset(
+    {
+        ".gitlab-ci.yml",
+        "bitbucket-pipelines.yml",
+        "azure-pipelines.yml",
+        ".travis.yml",
+        "Jenkinsfile",
+        "cloudbuild.yaml",
+        "cloudbuild.yml",
+    }
+)
+
+
+def _runs_commands(ctx: FileContext) -> bool:
+    if ctx.language in ("shell", "dockerfile") or ctx.file_class == "workflow":
+        return True
+    return _base(ctx.path) in _CI_FILES or ctx.path.endswith(".circleci/config.yml")
+
+
+def command_lines(lines: tuple[str, ...]) -> Iterator[tuple[str, list[tuple[int, int]]]]:
+    """Logical command lines (backslash continuations joined, at most 100 lines each):
+    the text and ``(offset, line)`` where each physical line starts in it."""
+    text = ""
+    starts: list[tuple[int, int]] = []
+    for number, raw in enumerate(lines, start=1):
+        starts.append((len(text), number))
+        body = raw.rstrip()
+        if body.endswith("\\") and len(starts) < 100:
+            text += body[:-1] + " "
+            continue
+        yield text + body, starts
+        text, starts = "", []
+    if starts:
+        yield text, starts
+
+
+def _offset_line(starts: list[tuple[int, int]], offset: int) -> tuple[int, int]:
+    """``(line, column)`` of ``offset`` in a logical line."""
+    k = bisect.bisect_right(starts, (offset, 1 << 62)) - 1
+    base, line = starts[max(k, 0)]
+    return line, offset - base + 1
+
+
+_PIP_INSTALL = re.compile(
+    r"\b(?:pip[0-9.]{0,5}|uv\s{1,10}pip)\s{1,10}(?:install|download|wheel)\b"
+    r"|\bpipx\s{1,10}(?:install|inject|run)\b"
+)
+_COMMAND_END = re.compile(r"&&|\|\||[;|)`]|\s#")
+_PIP_VALUE_FLAGS = frozenset(
+    {"-r", "--requirement", "-c", "--constraint", "-i", "--index-url", "--extra-index-url"}
+    | {"-f", "--find-links", "--trusted-host", "--cert", "--client-cert", "--proxy"}
+    | {"-t", "--target", "--prefix", "--root", "--src", "--cache-dir", "--log", "--report"}
+    | {"--python", "--platform", "--python-version", "--implementation", "--abi"}
+)
+_VCS_PREFIXES = frozenset({"git", "hg", "svn", "bzr"})
+_TOKEN = re.compile(r"\S{1,4000}")
+
+
+def _pip_commands(ctx: FileContext) -> Iterator[tuple[str, int, list[tuple[int, int]]]]:
+    """``(arguments, offset, starts)`` of each ``pip install`` in a command file."""
+    if not _runs_commands(ctx) or ctx.new_text is None or "pip" not in ctx.new_text:
+        return
+    for text, starts in command_lines(ctx.lines):
+        if "pip" not in text:
+            continue
+        for m in _PIP_INSTALL.finditer(text):
+            rest = text[m.end() : m.end() + 8000]
+            end = _COMMAND_END.search(rest)
+            yield (rest[: end.start()] if end else rest), m.end(), starts
+
+
+def _pip_command_sources(ctx: FileContext) -> Iterator[tuple[int, int, str]]:
+    """``(line, column, requirement)`` of VCS and URL requirements ``pip install`` gets."""
+    for args, offset, starts in _pip_commands(ctx):
+        previous = ""
+        for t in _TOKEN.finditer(args):
+            token = t.group(0).strip("\"'")
+            flag_value = previous in _PIP_VALUE_FLAGS
+            previous = token
+            if flag_value or token.startswith("-") or "$" in token:
+                continue
+            source = token.rsplit("@", 1)[-1] if "@" in token and "://" in token else token
+            vcs = source.split("+", 1)[0] in _VCS_PREFIXES and "+" in source
+            if vcs or source.startswith(("http://", "https://")):
+                line, column = _offset_line(starts, offset + t.start())
+                yield line, column, source
+
+
 @rule(
     id="deps/url-dependency",
     severity="warning",
@@ -2289,14 +2500,29 @@ def url_dependency(ctx: FileContext) -> Iterator[Hit]:
     ``develop``) counts as unpinned. SwiftPM ``from:``/``exact:`` and
     ``revision`` are fine. URL sources (a pod ``:podspec`` URL, a cpanfile
     ``url``, a Terraform archive, an R ``url::`` remote) are always reported.
+
+    Sources declared outside the dependency tables count too: npm
+    ``overrides``, Yarn ``resolutions`` and pnpm ``overrides`` (in
+    ``package.json`` or ``pnpm-workspace.yaml``, also pnpm catalogs), an npm
+    alias ``npm:name@<git or URL>``, Cargo ``[patch.*]`` and ``[replace]``,
+    pip constraints files and ``requirements*.in`` files, and ``pip install``
+    of a VCS or URL requirement in a Dockerfile, shell script or CI file.
     """
     before = _old_deps(ctx)
-    for dep in _ctx_deps(ctx):
+    for dep in [*_ctx_deps(ctx), *_source_overrides(ctx)]:
         if dep.kind in ("git", "url", "source-git", "source-url") and _dep_id(dep) not in before:
             what = "Git" if "git" in dep.kind else "URL"
             yield _spec_hit(
                 ctx, dep, f"{dep.key} {dep.spec}", f"{dep.name} comes from a {what} source"
             )
+    for line, column, token in _pip_command_sources(ctx):
+        what = "Git" if token.split("+", 1)[0] in _VCS_PREFIXES else "URL"
+        yield Hit(
+            line,
+            column=column,
+            evidence=f"pip install {token}",
+            message=f"pip installs {token} from a {what} source",
+        )
     gap = _xml_gap(ctx)
     if gap is not None:
         raise PartialCoverage(gap)
