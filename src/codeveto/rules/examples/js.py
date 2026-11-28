@@ -93,6 +93,17 @@ EXAMPLES = {
             "});\n",
             note="A define key in a framework config.",
         ),
+        bad(
+            "src/lib/maps.ts",
+            "export const mapsKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;  // expect\n"
+            "export const apiUrl = import.meta.env.VITE_API_URL;\n",
+            note="Warning tier: named like a credential; restrict the key or proxy it.",
+        ),
+        bad(
+            "apps/web/.env",
+            "REACT_APP_API_URL=http://localhost:8080\nREACT_APP_GITHUB_TOKEN=  # expect\n",
+            note="Warning tier in a .env file: a token without a secret's name.",
+        ),
         good(
             "src/lib/supabase.ts",
             "import { createClient } from '@supabase/supabase-js';\n"

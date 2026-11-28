@@ -136,36 +136,41 @@ _CREDENTIAL_TAILS = frozenset(
         "PEM",
     }
 )
+_CREDENTIAL_ENDINGS = ("KEY", "SECRET", "TOKEN", "PASSWORD")
 _VERSION = re.compile(r"V?[0-9]{1,6}")
 _ENV_LINE = re.compile(r"\s{0,64}(?:export\s{1,16})?([A-Z][A-Z0-9_]{0,250})\s{0,16}=")
 _ENV_STRING = re.compile(r"(?:^|\benv\.)([A-Z][A-Z0-9_]{0,250})$")
 _MEMBER_BEFORE = re.compile(r"[\w$)\]]\s{0,16}(?:\?\.)?\s{0,16}\[\s{0,16}$")
 
 
-def secret_public_name(name: str) -> bool:
-    """Is ``name`` a browser-exposed variable whose name says it holds a secret?
+def public_name_severity(name: str) -> str | None:
+    """``"error"``, ``"warning"`` or ``None`` for a browser-exposed variable ``name``.
 
     The prefix (``NEXT_PUBLIC_``, ``VITE_``, ...) is cut off first, so the
-    ``PUBLIC`` in it does not count as a safe word. The rest must contain a
-    strong word (SECRET, PRIVATE, PASSWORD, SERVICE_ROLE), no safe word
-    (PUBLISHABLE, ANON, PUBLIC, SITE_KEY, DSN), and end in a credential word
-    (KEY, SECRET, TOKEN, PASSWORD, ...; a trailing version segment such as
-    ``_V2`` is skipped), so ``NEXT_PUBLIC_PASSWORD_RESET_URL`` and
-    ``VITE_PRIVATE_BETA_ENABLED`` are not secrets.
+    ``PUBLIC`` in it does not count as a safe word. A rest with a safe word
+    (PUBLISHABLE, ANON, PUBLIC, SITE_KEY, DSN) is public by design: ``None``.
+    Otherwise the name must end in a credential word (KEY, SECRET, TOKEN,
+    PASSWORD, ...; a trailing version segment such as ``_V2`` is skipped) to
+    count at all, so ``NEXT_PUBLIC_PASSWORD_RESET_URL`` and
+    ``VITE_PRIVATE_BETA_ENABLED`` are not reported. Such a name is an
+    ``error`` when it also contains a strong word (SECRET, PRIVATE, PASSWORD,
+    PASSWD, SERVICE_ROLE), else a ``warning`` (``NEXT_PUBLIC_API_KEY``).
     """
     match = _PUBLIC_NAME.fullmatch(name)
     if match is None:
-        return False
+        return None
     rest = match.group(2)
-    if not _STRONG.search(rest) or _SAFE.search(rest):
-        return False
+    if _SAFE.search(rest):
+        return None
     segments = [s for s in rest.split("_") if s]
     while segments and _VERSION.fullmatch(segments[-1]):
         segments.pop()
     if not segments:
-        return False
+        return None
     last = segments[-1]
-    return last in _CREDENTIAL_TAILS or last.endswith(("KEY", "SECRET", "TOKEN", "PASSWORD"))
+    if last not in _CREDENTIAL_TAILS and not last.endswith(_CREDENTIAL_ENDINGS):
+        return None
+    return "error" if _STRONG.search(rest) else "warning"
 
 
 def _is_env_file(path: str) -> bool:
@@ -178,17 +183,30 @@ def _env_file_hits(ctx: FileContext) -> Iterator[Hit]:
         if not text.at_line_start:
             continue
         match = _ENV_LINE.match(text)
-        if match is None or not secret_public_name(match.group(1)):
+        if match is None:
             continue
-        yield _env_hit(number, text.column(match.start(1)), match.group(1))
+        hit = _env_hit(number, text.column(match.start(1)), match.group(1))
+        if hit is not None:
+            yield hit
 
 
-def _env_hit(line: int, column: int, name: str) -> Hit:
+def _env_hit(line: int, column: int, name: str) -> Hit | None:
+    severity = public_name_severity(name)
+    if severity is None:
+        return None
+    if severity == "error":
+        return Hit(
+            line,
+            column=column,
+            evidence=name,
+            message=f"{name} is exposed to the browser but named like a secret",
+        )
     return Hit(
         line,
         column=column,
         evidence=name,
-        message=f"{name} is exposed to the browser but named like a secret",
+        message=f"{name} is exposed to the browser and named like a credential",
+        severity="warning",
     )
 
 
@@ -203,8 +221,10 @@ def _env_hit(line: int, column: int, name: str) -> Hit:
         "Bundlers inline variables with a public prefix (NEXT_PUBLIC_, VITE_, PUBLIC_, "
         "REACT_APP_, EXPO_PUBLIC_, NUXT_PUBLIC_, GATSBY_) into the client bundle, so a "
         "secret, private key, password or service-role key named that way ships to every "
-        "visitor. Only names that clearly hold a secret are reported; publishable, anon, "
-        "site keys and DSNs are designed to be public."
+        "visitor. A name that clearly holds a secret is an error; one that only ends like "
+        "a credential (API_KEY, TOKEN) is a warning, since some such keys are meant to be "
+        "public; publishable, anon and site keys and DSNs are designed to be public and "
+        "not reported."
     ),
     hint=(
         "Rename the variable without the public prefix and read it only in server code; "
@@ -213,7 +233,10 @@ def _env_hit(line: int, column: int, name: str) -> Hit:
     tags={"js", "security", "secrets"},
 )
 def public_env_secret(ctx: FileContext) -> Iterator[Hit]:
-    """A public-prefixed variable with a secret's name, read or defined.
+    """A public-prefixed variable with a secret's or credential's name, read or defined.
+
+    Severity per hit comes from :func:`public_name_severity`: ``error`` for a
+    secret's name, ``warning`` for a name that only ends in a credential word.
 
     In JavaScript and TypeScript: any such name in code (``process.env.X``,
     ``import.meta.env.X``, destructuring from ``process.env``, imports from
@@ -231,8 +254,9 @@ def public_env_secret(ctx: FileContext) -> Iterator[Hit]:
         return
     for number, text in _changed_masked(ctx):
         for match in _PUBLIC_NAME.finditer(text):
-            if secret_public_name(match.group(1)):
-                yield _env_hit(number, text.column(match.start(1)), match.group(1))
+            hit = _env_hit(number, text.column(match.start(1)), match.group(1))
+            if hit is not None:
+                yield hit
     source = ctx.new_text or ""
     masked = ctx.masked_code
     added = ctx.added_lines
@@ -243,14 +267,16 @@ def public_env_secret(ctx: FileContext) -> Iterator[Hit]:
         if line not in added:
             continue
         match = _ENV_STRING.search(source[span.content_start : span.content_end])
-        if match is None or not secret_public_name(match.group(1)):
+        if match is None or public_name_severity(match.group(1)) is None:
             continue
         if match.start(1) == 0:
             before = masked[max(0, span.start - 64) : span.start]
             after = masked[span.end : span.end + 16].lstrip()
             if not (_MEMBER_BEFORE.search(before) or after.startswith(":")):
                 continue
-        yield _env_hit(line, column + match.start(1), match.group(1))
+        hit = _env_hit(line, column + match.start(1), match.group(1))
+        if hit is not None:
+            yield hit
 
 
 # --- empty-catch ----------------------------------------------------------------------

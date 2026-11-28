@@ -8,7 +8,7 @@ from codeveto.engine import DefaultPolicy, review
 from codeveto.rules import load_rules
 from codeveto.rules.base import good
 from codeveto.rules.examples import example_changeset
-from codeveto.rules.js import secret_public_name
+from codeveto.rules.js import public_name_severity
 
 REGISTRY = load_rules()
 
@@ -21,28 +21,47 @@ def _hits(path: str, text: str, rule: str, old: str | None = None) -> list[int |
 
 
 @pytest.mark.parametrize(
-    ("name", "secret"),
+    ("name", "severity"),
     [
-        ("NEXT_PUBLIC_STRIPE_SECRET_KEY", True),
-        ("VITE_SUPABASE_SERVICE_ROLE_KEY", True),
-        ("REACT_APP_DB_PASSWORD", True),
-        ("EXPO_PUBLIC_PRIVATE_KEY", True),
-        ("NUXT_PUBLIC_API_SECRET", True),
-        ("GATSBY_JWT_SECRET_V2", True),
-        ("PUBLIC_ADMIN_PASSWORD", True),
-        ("NEXT_PUBLIC_SUPABASE_ANON_KEY", False),
-        ("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", False),
-        ("VITE_RECAPTCHA_SITE_KEY", False),
-        ("NEXT_PUBLIC_SENTRY_DSN", False),
-        ("NEXT_PUBLIC_PASSWORD_RESET_URL", False),
-        ("VITE_PRIVATE_BETA_ENABLED", False),
-        ("NEXT_PUBLIC_API_KEY", False),
-        ("STRIPE_SECRET_KEY", False),
-        ("MY_VITE_SECRET_KEY", False),
+        ("NEXT_PUBLIC_STRIPE_SECRET_KEY", "error"),
+        ("VITE_SUPABASE_SERVICE_ROLE_KEY", "error"),
+        ("REACT_APP_DB_PASSWORD", "error"),
+        ("EXPO_PUBLIC_PRIVATE_KEY", "error"),
+        ("NUXT_PUBLIC_API_SECRET", "error"),
+        ("GATSBY_JWT_SECRET_V2", "error"),
+        ("PUBLIC_ADMIN_PASSWD", "error"),
+        ("NEXT_PUBLIC_API_KEY", "warning"),
+        ("VITE_STRIPE_KEY", "warning"),
+        ("REACT_APP_GITHUB_TOKEN", "warning"),
+        ("EXPO_PUBLIC_APIKEY", "warning"),
+        ("NEXT_PUBLIC_SUPABASE_ANON_KEY", None),
+        ("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", None),
+        ("VITE_RECAPTCHA_SITE_KEY", None),
+        ("VITE_RECAPTCHA_SECRET_SITE_KEY", None),
+        ("NEXT_PUBLIC_SENTRY_DSN", None),
+        ("NEXT_PUBLIC_PASSWORD_RESET_URL", None),
+        ("VITE_PRIVATE_BETA_ENABLED", None),
+        ("NEXT_PUBLIC_API_URL", None),
+        ("STRIPE_SECRET_KEY", None),
+        ("MY_VITE_SECRET_KEY", None),
     ],
 )
-def test_secret_public_name(name: str, secret: bool) -> None:
-    assert secret_public_name(name) is secret
+def test_public_name_severity(name: str, severity: str | None) -> None:
+    assert public_name_severity(name) == severity
+
+
+def test_public_env_secret_reports_both_tiers() -> None:
+    changeset = example_changeset(
+        good(
+            "src/config.ts",
+            "export const a = process.env.NEXT_PUBLIC_API_KEY;\n"
+            "export const b = process.env.NEXT_PUBLIC_API_SECRET;\n"
+            "export const c = process.env.NEXT_PUBLIC_API_URL;\n",
+        )
+    )
+    result = review(changeset, registry=REGISTRY, policy=DefaultPolicy(all_rules=True))
+    got = [(f.line, str(f.severity)) for f in result.findings if f.rule == "js/public-env-secret"]
+    assert got == [(1, "warning"), (2, "error")]
 
 
 def test_public_env_secret_forms_in_code() -> None:
