@@ -140,3 +140,54 @@ def test_python_escaped_quote_and_named_escape_in_fstrings_still_work() -> None:
     exact("python", 'x = f"\\"{y}\\N{DASH}"\n', " y ")
     text = 'x = f"\\N{DASH}{y}"\n'
     assert mask(text, lex(text, "python")) == 'x = f"         y "\n'
+
+
+# --- JavaScript and TypeScript ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("language", "path"),
+    [
+        ("javascript", "a.js"),
+        ("javascript", "a.cjs"),
+        ("javascript", "a.mjs"),
+        ("typescript", "a.ts"),
+        ("typescript", "a.cts"),
+    ],
+)
+def test_js_html_close_comment_at_line_start(language: str, path: str) -> None:
+    # node runs line 2: lines 1 and 3 are Annex B "-->" comments, not a template.
+    text = "--> `\nconsole.log(evil)\n--> `\n"
+    exact(language, text, "console.log(evil)", path)
+    text = "x = 1\n  /* a\n */ --> `\nrun(evil)\n/* b */ --> `\n"
+    exact(language, text, "run(evil)", path)
+
+
+def test_js_decrement_then_greater_is_not_a_comment() -> None:
+    text = "while (x --> 0) { s = `a` }\nx /* c */ --> 0\n"
+    result = lex(text, "javascript", path="a.js")
+    assert not result.partial
+    assert mask(text, result) == "while (x --> 0) { s = ` ` }\nx /*   */ --> 0\n"
+
+
+def test_js_html_open_comment_in_scripts_and_modules() -> None:
+    script = "var x = 1 <!-- `\nconsole.log(evil)\n// `\n"
+    exact("javascript", script, "console.log(evil)", "a.cjs")
+    # A module reads "a <!--b" as "a < !(--b)": the rest of the line is code.
+    exact("javascript", "x = a <!--b, eval(evil)\n", "eval(evil)", "a.mjs")
+    exact("typescript", "x = a <!--b, eval(evil)\n", "eval(evil)", "a.mts")
+    # node reads a .js or .ts file as either one.
+    unsure("javascript", script, "a.js")
+    unsure("typescript", script, "a.ts")
+    unsure("javascript", "x = a <!--b, eval(evil)\n", "a.jsx")
+
+
+def test_vue_script_is_a_module() -> None:
+    text = "<script>\nx = a <!--b, eval(evil)\n</script>\n"
+    exact("javascript", text, "eval(evil)", "a.vue")
+
+
+def test_js_regex_ends_at_any_line_terminator() -> None:
+    for brk in ("\r", "\u2028", "\u2029"):
+        text = f"x = 1\n/ a{brk}eval(evil) /\n"
+        visible("javascript", text, "eval(evil)")

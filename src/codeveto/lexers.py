@@ -594,9 +594,10 @@ _REGEX_KEYWORDS = frozenset(
         "await",
     }
 )
+_JS_LINE_BREAK = re.compile("[\r\n\u2028\u2029]")
 _JSX_NAME = re.compile(r"[A-Za-z0-9_$.:\-\x80-\U0010ffff]+")
 _NESTED_COMMENT = re.compile(r"/\*|\*/")
-_REGEX_BODY = re.compile(r"[\\/\[\]\n]")
+_REGEX_BODY = re.compile("[\\\\/\\[\\]\n\r\u2028\u2029]")
 _KOTLIN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX = frozenset("0123456789abcdefABCDEF")
 
@@ -694,9 +695,13 @@ class _CLexer(_Base):
         lang: str,
         *,
         jsx: bool = False,
+        module: bool | None = None,
     ) -> None:
         super().__init__(text, start, end, index)
         self.lang = lang
+        # A script (not a module) reads "<!--" as a line comment (ECMAScript
+        # Annex B); None: either one (.js files run as both).
+        self.module = module
         self.breaks = _COMMENT_BREAKS.get(lang, "")
         self.unsure_breaks = _UNSURE_BREAKS.get(lang, "")
         self.js = lang in ("javascript", "typescript")
@@ -708,9 +713,7 @@ class _CLexer(_Base):
         if lang in ("javascript", "typescript", "go"):
             code += "`"
         if self.js:
-            code += "()"
-        if self.jsx:
-            code += "<"
+            code += "()<-"
         self.code_rx = _rx(code)
 
     def run(self) -> LexResult:
@@ -866,8 +869,44 @@ class _CLexer(_Base):
                 owner = cast("_CStr", stack[-1])
                 owner.interps.append(Interp(fr.interp_start or 0, pos, tuple(fr.spans)))
             return pos + 1
-        # "<": JSX at expression start.
+        if c == "-":
+            if text.startswith("-->", pos) and self._html_close(fr, pos):
+                # Annex B: "-->" at the start of a line is a line comment
+                # (in a module it is a syntax error).
+                return self._comment(fr, self.line_comment(pos, 3))
+            return pos + 1
+        # "<": an Annex B "<!--" comment, or JSX at expression start.
+        if text.startswith("<!--", pos) and self.module is not True:
+            if self.module is None:
+                self.issue(pos, "<!-- is a comment in a script and code in a module")
+            return self._comment(fr, self.line_comment(pos, 4))
+        if not self.jsx:
+            return pos + 1
         return self._jsx_open(stack, fr, pos)
+
+    def _html_close(self, fr: _CCode, pos: int) -> bool:
+        """Does only blank space or comments come before ``pos`` on its line?"""
+        text = self.text
+        spans = fr.spans
+        si = len(spans) - 1
+        k = pos - 1
+        while k >= self.start:
+            c = text[k]
+            if c in "\n\r\u2028\u2029":
+                return True
+            if c in " \t\f\v\xa0\ufeff":
+                k -= 1
+                continue
+            while si >= 0 and spans[si].end > k + 1:
+                si -= 1
+            span = spans[si] if si >= 0 else None
+            if not (isinstance(span, CommentSpan) and span.end == k + 1 and span.kind != "line"):
+                return False
+            if _JS_LINE_BREAK.search(text, span.start, span.end):
+                return True  # a comment holding a line break counts as one
+            k = span.start - 1
+            si -= 1
+        return True
 
     def _slash(self, fr: _CCode, pos: int) -> int:
         text, end = self.text, self.end
@@ -954,11 +993,11 @@ class _CLexer(_Base):
             j = m.start()
             c = text[j]
             if c == "\\":
-                if text[j + 1 : j + 2] in ("\n", "\r", ""):
+                if text[j + 1 : j + 2] in ("\n", "\r", "\u2028", "\u2029", ""):
                     return None
                 i = j + 2
-            elif c == "\n":
-                return None
+            elif c in "\n\r\u2028\u2029":
+                return None  # a regex never holds a line terminator
             elif c == "[":
                 in_class = True
                 i = j + 1
@@ -3875,7 +3914,8 @@ def _lex_sfc(text: str, index: LineIndex) -> LexResult:
             continue
         language = "typescript" if lang in _TS_LANGS else "javascript"
         jsx = flavour in ("jsx", "tsx") or language == "javascript"
-        sub = _CLexer(text, start, end, index, language, jsx=jsx).run()
+        # Vue and Svelte compile their scripts as ES modules.
+        sub = _CLexer(text, start, end, index, language, jsx=jsx, module=True).run()
         spans.extend(sub.spans)
         issues.extend(sub.issues)
         partial = partial or sub.partial
@@ -5534,7 +5574,12 @@ def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
             return _PhpLexer(text, begin, end, index).run()
         if fam == "c":
             jsx = language == "javascript" or bool(path and path.endswith(".tsx"))
-            return _CLexer(text, begin, end, index, language, jsx=jsx).run()
+            module = None
+            if path and path.endswith((".mjs", ".mts")):
+                module = True
+            elif path and path.endswith((".cjs", ".cts")):
+                module = False
+            return _CLexer(text, begin, end, index, language, jsx=jsx, module=module).run()
         if fam == "shell":
             return _ShellLexer(text, begin, end, index).run()
         if fam == "dockerfile":
