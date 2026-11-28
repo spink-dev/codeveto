@@ -3010,7 +3010,12 @@ def _world_writable(mode: int) -> bool:
     return bool(mode & 0o002) and not mode & 0o1000
 
 
-def _py_mode(node: ast.AST | None, depth: int = 0) -> int | None:
+def _py_mode(
+    node: ast.AST | None,
+    depth: int = 0,
+    env: _PyEnv | None = None,
+    module: dict[str, ast.expr] | None = None,
+) -> int | None:
     if node is None or depth > 8:
         return None
     if (
@@ -3020,10 +3025,22 @@ def _py_mode(node: ast.AST | None, depth: int = 0) -> int | None:
     ):
         return node.value
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitOr, ast.Add)):
-        left, right = _py_mode(node.left, depth + 1), _py_mode(node.right, depth + 1)
+        left = _py_mode(node.left, depth + 1, env, module)
+        right = _py_mode(node.right, depth + 1, env, module)
         if left is None or right is None:
             return None
         return left | right
+    if (
+        isinstance(node, ast.Call)
+        and _py_dotted(node.func) == "int"
+        and len(node.args) == 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value == 8
+    ):
+        text = _py_str(node.args[0])
+        if text is not None and re.fullmatch(r"0?[0-7]{1,4}", text.strip()):
+            return int(text.strip(), 8)
+        return None
     name = (
         node.attr
         if isinstance(node, ast.Attribute)
@@ -3031,22 +3048,86 @@ def _py_mode(node: ast.AST | None, depth: int = 0) -> int | None:
         if isinstance(node, ast.Name)
         else None
     )
-    return _STAT_BITS.get(name) if name else None
+    if name in _STAT_BITS:
+        return _STAT_BITS[name]
+    if isinstance(node, ast.Name) and module is not None:
+        values = _py_values(node, env, module)
+        if values != [node]:
+            modes = [_py_mode(v, depth + 1, None, module) for v in values]
+            ww = [m for m in modes if m is not None and _world_writable(m)]
+            return ww[0] if ww else next((m for m in modes if m is not None), None)
+    return None
+
+
+_PY_RUNNERS = frozenset({"run", "call", "check_call", "check_output", "Popen", "spawnv", "execv"})
+
+
+def _py_argv_chmod(call: ast.Call, imports: dict[str, str]) -> str | None:
+    """The world-writable mode of ``subprocess.run(["chmod", mode, path])``-style argv."""
+    qual = _py_qual(call.func, imports) or ""
+    if not (
+        qual.startswith(("subprocess.", "os.spawn", "os.exec", "asyncio.create_subprocess_exec"))
+        or (isinstance(call.func, ast.Attribute) and call.func.attr in _PY_RUNNERS)
+    ):
+        return None
+    if qual.startswith("asyncio.create_subprocess_exec"):
+        items: list[ast.expr] = list(call.args)
+    elif call.args and isinstance(call.args[0], (ast.List, ast.Tuple)):
+        items = list(call.args[0].elts)
+    elif len(call.args) > 1 and isinstance(call.args[1], (ast.List, ast.Tuple)):
+        items = list(call.args[1].elts)  # os.spawnv(mode, path, args) / os.execv(path, args)
+    else:
+        return None
+    words = [_py_str(i) for i in items[:16]]
+    if not words or words[0] is None or words[0].rsplit("/", 1)[-1] != "chmod":
+        return None
+    for word in words[1:]:
+        if word is None:
+            return None
+        if word.startswith("--") or re.fullmatch(r"-[Rvfch]{1,5}", word):
+            continue
+        return word if _shell_mode_ww(word) else None
+    return None
+
+
+def _umask_open(mask: int) -> bool:
+    """A umask that leaves new files writable by others (the others-write bit is cleared)."""
+    return not mask & 0o002
 
 
 def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+    module = _py_module_values(tree)
+    for node, env in _py_scoped_calls(tree):
+        if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
+        if qual == "os.umask":
+            mask = _py_mode(_py_arg(node, 0, "mask"), 0, env, module)
+            if mask is not None and _umask_open(mask):
+                hit = _py_hit(
+                    f,
+                    node,
+                    f"umask {mask:03o} lets files created later be world-writable",
+                    f"umask {mask:o}",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+            continue
+        argv_mode = _py_argv_chmod(node, imports)
+        if argv_mode is not None:
+            hit = _py_hit(f, node, f"chmod {argv_mode} lets every user write", f"chmod {argv_mode}")
+            if hit is not None:
+                yield hit
+            continue
         if qual in ("os.chmod", "os.lchmod", "os.fchmod"):
             mode_node = _py_arg(node, 1, "mode")
         elif isinstance(node.func, ast.Attribute) and node.func.attr in ("chmod", "lchmod"):
             mode_node = _py_kw(node, "mode") or (node.args[-1] if node.args else None)
         else:
             continue
-        mode = _py_mode(mode_node)
+        mode = _py_mode(mode_node, 0, env, module)
         if mode is None or not _world_writable(mode):
             continue
         hit = _py_hit(
@@ -3064,16 +3145,40 @@ _WW_SINKS = {
     "go": re.compile(r"\bos\.Chmod\s*\(|\.\s*Chmod\s*\("),
 }
 _WW_SINKS["typescript"] = _WW_SINKS["javascript"]
-_MODE_NUMBER = re.compile(r"\A\s*(?:0[oO]([0-7]{1,6})|0([0-7]{1,6})|([1-9]\d{0,5}))\s*\Z")
+_UMASK_SINKS = {
+    "javascript": re.compile(r"\bprocess\s*\.\s*umask\s*\("),
+    "go": re.compile(r"\b(?:syscall|unix)\s*\.\s*Umask\s*\("),
+}
+_UMASK_SINKS["typescript"] = _UMASK_SINKS["javascript"]
+_MODE_NUMBER = re.compile(r"\A\s*(?:0[oO]([0-7]{1,6})|0([0-7]{1,6})|([1-9]\d{0,5}|0))\s*\Z")
+_MODE_WRAP = re.compile(r"\A\s*(?:(?:os|fs)\s*\.\s*)?FileMode\s*\((.{1,80})\)\s*\Z", re.S)
+_MODE_NAME = re.compile(r"\A\s*([A-Za-z_$][\w$]{0,63})\s*\Z")
+_PARSE_OCTAL = re.compile(r"\A\s*(?:Number\s*\.\s*)?parseInt\s*\(\s*\x01\s*,\s*8\s*\)\s*\Z")
 
 
-def _text_mode(f: _File, view: _View, a: int, b: int) -> int | None:
+def _text_mode(
+    f: _File, view: _View, a: int, b: int, env: _Env | None = None, depth: int = 0
+) -> int | None:
     code = view.code[a:b]
+    wrap = _MODE_WRAP.match(code)
+    if wrap and depth < 4:
+        return _text_mode(f, view, a + wrap.start(1), a + wrap.end(1), env, depth + 1)
     e = _expr(f, view, a, b)
     if e.strings:
-        if e.rest.strip() == _S and re.fullmatch(r"0?[0-7]{3,4}", e.literal.strip()):
-            return int(e.literal.strip(), 8)
+        literal = e.literal.strip()
+        if re.fullmatch(r"0?[0-7]{3,4}", literal) and (
+            e.rest.strip() == _S or _PARSE_OCTAL.match(e.rest)
+        ):
+            return int(literal, 8)
         return None
+    name = _MODE_NAME.match(code)
+    if name and env is not None and depth < 3 and name.group(1) not in _STAT_BITS:
+        pieces = env.lookup(name.group(1))
+        if not pieces:
+            return None
+        modes = [_text_mode(f, f.view(p.stmt), p.start, p.end, None, depth + 1) for p in pieces]
+        ww = [m for m in modes if m is not None and _world_writable(m)]
+        return ww[0] if ww else next((m for m in modes if m is not None), None)
     total = 0
     for part in code.split("|"):
         part = part.strip()
@@ -3084,9 +3189,9 @@ def _text_mode(f: _File, view: _View, a: int, b: int) -> int | None:
             else:
                 total |= int(m.group(3))
             continue
-        name = re.split(r"[.\s]", part)[-1] if part else ""
-        if name in _STAT_BITS and re.fullmatch(r"[\w.]{1,64}", part):
-            total |= _STAT_BITS[name]
+        name_part = re.split(r"[.\s]", part)[-1] if part else ""
+        if name_part in _STAT_BITS and re.fullmatch(r"[\w.]{1,64}", part):
+            total |= _STAT_BITS[name_part]
             continue
         return None
     return total
@@ -3136,59 +3241,90 @@ def _shell_mode_ww(tok: str) -> bool:
     return writable and not sticky
 
 
-def _ww_shell(f: _File) -> Iterator[Hit]:
-    for stmt in f.statements():
-        view = f.view(stmt)
-        for c in _SHELL_COMMAND.finditer(view.code):
-            command = c.group(1)
-            if command == "curl":
-                continue
-            tokens = _shell_tokens(view.code, c.end())
-            found: tuple[int, str] | None = None
-            if command == "chmod":
-                for pos, tok in tokens:
-                    if tok.startswith("--") or re.fullmatch(r"-[Rvfch]{1,5}", tok):
-                        continue
-                    if _shell_mode_ww(tok):
-                        found = (pos, tok)
-                    break
-            else:
-                for i, (pos, tok) in enumerate(tokens):
-                    value = None
-                    if tok in ("-m", "-pm", "-mp", "-Dm") and i + 1 < len(tokens):
-                        pos, value = tokens[i + 1]
-                    elif tok.startswith("--mode="):
-                        value = tok[7:]
-                    elif re.fullmatch(r"-m[0-7]{3,4}", tok):
-                        value = tok[2:]
-                    if value is not None:
-                        if _shell_mode_ww(value):
-                            found = (pos, value)
-                        break
-            if found is not None:
-                hit = f.stmt_hit(
-                    view,
-                    found[0],
-                    f"{command} mode {found[1]} lets every user write",
-                    f"{command} {found[1]}",
-                )
-                if hit is not None:
-                    yield hit
+def _umask_word_open(word: str) -> bool:
+    if re.fullmatch(r"[0-7]{1,4}", word):
+        return _umask_open(int(word, 8))
+    return _shell_mode_ww(word)
+
+
+def _ww_unit(f: _File, u: _ShUnit) -> Iterator[Hit]:
+    for c in _SHELL_COMMAND.finditer(u.code):
+        command = c.group(1)
+        if command == "curl":
+            continue
+        words = u.words(c.end())
+        found: tuple[int, str] | None = None
+        weak = False
+        if command == "umask":
+            args = [(pos, w) for pos, w in words if not w.startswith("-")]
+            if args and _umask_word_open(args[0][1]):
+                found, weak = args[0], True
+        elif command == "chmod":
+            for pos, word in words:
+                if word.startswith("--") or re.fullmatch(r"-[Rvfch]{1,5}", word):
+                    continue
+                if _shell_mode_ww(word):
+                    found = (pos, word)
                 break
+        else:
+            for i, (pos, word) in enumerate(words):
+                value = None
+                if word in ("-m", "-pm", "-mp", "-Dm") and i + 1 < len(words):
+                    pos, value = words[i + 1]
+                elif word.startswith("--mode="):
+                    value = word[7:]
+                elif re.fullmatch(r"-m[0-7]{3,4}", word):
+                    value = word[2:]
+                if value is not None:
+                    if _shell_mode_ww(value):
+                        found = (pos, value)
+                    break
+        if found is not None:
+            message = (
+                f"umask {found[1]} lets files created later be world-writable"
+                if command == "umask"
+                else f"{command} mode {found[1]} lets every user write"
+            )
+            hit = _sh_hit(f, u, found[0], message, f"{command} {found[1]}", weak=weak)
+            if hit is not None:
+                yield hit
+            return
 
 
 def _ww_text(f: _File) -> Iterator[Hit]:
     sink = _WW_SINKS.get(f.lang)
-    if sink is None:
+    umask = _UMASK_SINKS.get(f.lang)
+    if sink is None and umask is None:
         return
-    for stmt in f.statements():
+    for stmt, env in _walk(f):
+        if not f.touched(stmt):
+            continue
         view = f.view(stmt)
+        if umask is not None:
+            for m in umask.finditer(view.code):
+                parsed = _call_args(f, view, m.end() - 1)
+                if parsed is None or len(parsed[1]) != 1:
+                    continue
+                a, b = parsed[1][0]
+                mask = _text_mode(f, view, a, b, env)
+                if mask is not None and _umask_open(mask):
+                    hit = f.stmt_hit(
+                        view,
+                        m.start(),
+                        f"umask {mask:03o} lets files created later be world-writable",
+                        f"umask {mask:o}",
+                        weak=True,
+                    )
+                    if hit is not None:
+                        yield hit
+        if sink is None:
+            continue
         for m in sink.finditer(view.code):
             parsed = _call_args(f, view, m.end() - 1)
             if parsed is None:
                 continue
             for a, b in reversed(parsed[1]):
-                mode = _text_mode(f, view, a, b)
+                mode = _text_mode(f, view, a, b, env)
                 if mode is None:
                     continue
                 if _world_writable(mode):
@@ -3207,7 +3343,7 @@ def _ww_text(f: _File) -> Iterator[Hit]:
     id="security/world-writable",
     severity="error",
     title="File or directory made world-writable",
-    languages=_CODE | _SHELL,
+    languages=_CODE | _SHELL | {"dockerfile", "yaml"},
     rationale=(
         "Any local user or process can replace or change a world-writable file, which turns a "
         "config, script or binary into a way to run code as its owner."
@@ -3221,21 +3357,28 @@ def world_writable(ctx: FileContext) -> Iterator[Hit]:
     ``os.chmod``/``Path.chmod`` (Python), ``fs.chmod*`` (JS/TS), ``os.Chmod``
     and ``File.Chmod`` (Go) with a mode whose others-write bit is set (octal,
     decimal, ``stat`` constants combined with ``|``, ``os.ModePerm``, string
-    modes); ``setWritable(true, false)``, ``PosixFilePermissions.fromString``
-    with others-write and ``OTHERS_WRITE`` added to a set (Java/Kotlin); shell
-    ``chmod`` with an octal or symbolic mode (``o+w``, ``a+w``, ``a=rwx``) and
-    ``mkdir -m``/``install -m``.
+    modes, ``int('777', 8)``, ``parseInt('777', 8)``, ``os.FileMode(0777)``,
+    or a variable or module constant holding one); ``chmod`` run through
+    ``subprocess`` with an argv list; ``setWritable(true, false)``,
+    ``PosixFilePermissions.fromString`` with others-write and
+    ``OTHERS_WRITE`` added to a set (Java/Kotlin); shell ``chmod`` (any path
+    to it) with an octal or symbolic mode, quoted or not (``o+w``, ``a+w``,
+    ``a=rwx``), and ``mkdir -m``/``install -m``, in shell files, Dockerfile
+    ``RUN`` and workflow ``run:`` scripts. Warning: a umask that clears the
+    others-write bit (``umask 000``, ``os.umask(0)``, ``process.umask(0)``,
+    ``syscall.Umask(0)``).
 
     Ignores: modes with the sticky bit (``1777``: a shared ``/tmp``-style
     directory), creation modes the umask still applies to (``os.makedirs``,
     ``os.open``, ``os.WriteFile``, ``fs.mkdir``), ``chmod +w`` without a
-    who-part (umask applies), quoted or variable modes, ``OTHERS_WRITE`` being
-    removed or checked, and chmod inside workflow or Dockerfile scripts (the
-    ``ci`` and ``docker`` packs).
+    who-part (umask applies), modes held in variables it cannot resolve, and
+    ``OTHERS_WRITE`` being removed or checked.
     """
     f = _File(ctx)
-    if f.lang == "shell":
-        yield from _ww_shell(f)
+    if f.lang in ("shell", "dockerfile", "yaml"):
+        if f.lang != "yaml" or ctx.file_class == "workflow":
+            for u in _sh_units(f):
+                yield from _ww_unit(f, u)
         return
     if f.lang == "python":
         tree = _py_tree(f)

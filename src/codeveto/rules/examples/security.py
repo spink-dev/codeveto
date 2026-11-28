@@ -579,6 +579,15 @@ EXAMPLES = {
             "/srv/shared/tmp\nchmod g+w /srv/app\n",
             note="A sticky shared directory, and group write only.",
         ),
+        bad(
+            "Dockerfile",
+            "FROM python:3.12-slim\nCOPY . /app\nRUN chmod -R 777 /app  # expect\n",
+        ),
+        bad(
+            "app/server.py",
+            "import os\n\nos.umask(0)  # expect\n",
+            note="A umask of 0 lets later files be created world-writable: a warning.",
+        ),
     ],
     "security/insecure-tempfile": [
         bad(
