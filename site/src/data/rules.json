@@ -2413,7 +2413,7 @@
       "pack": "secrets",
       "severity": "error",
       "title": "Credentials in a URL",
-      "rationale": "A password or token in a URL's user-info part travels into logs, shell history and error reports. Placeholders, references (${VAR}, $VAR, {password}, %s), a password equal to the user name, anonymous logins, documentation defaults and loopback or example hosts are not reported; on a single-label service host (a compose or cluster name) only a strong password is. In test and documentation files, where URL fixtures and samples are common, a hit is a warning.",
+      "rationale": "A password or token in a URL's user-info part travels into logs, shell history and error reports. Placeholders, references (${VAR}, $VAR, {password}, %s), a password equal to the user name, anonymous logins, documentation defaults and loopback or example hosts are not reported; on a single-label service host (a compose or cluster name) only a strong password is. In test and documentation files and in documentation comments (Javadoc, Perl POD), where URL fixtures and samples are common, a hit is a warning.",
       "hint": "Pass the password separately (an environment variable, a secret store, a .netrc).",
       "languages": null,
       "classes": null,
@@ -2493,6 +2493,32 @@
               "file_hit": false,
               "lines": [
                 {"op": "+", "old": null, "new": 1, "text": "REMOTE = \"https://ci:[redacted]@git.acme.io/platform/api.git\"", "hit": true}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
+          "note": "In a documentation comment (Perl POD, Javadoc) a hit is only a warning.",
+          "files": [
+            {
+              "path": "lib/Acme/Mirror.pm",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "package Acme::Mirror;", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "=head1 SYNOPSIS", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "  Acme::Mirror->new('https://deploy:[redacted]@git.acme.io/api.git');", "hit": true},
+                {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 7, "text": "=cut", "hit": false},
+                {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 9, "text": "1;", "hit": false}
               ]
             }
           ]
@@ -7294,6 +7320,28 @@
                 {"op": "+", "old": null, "new": 2, "text": "  system(\"tar\", \"czf\", \"backup.tgz\", dir)", "hit": false},
                 {"op": "+", "old": null, "new": 3, "text": "  `du -sh #{Shellwords.escape(dir)}`", "hit": false},
                 {"op": "+", "old": null, "new": 4, "text": "end", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "Ruby: a %W word array is an argument vector, also through a variable.",
+          "files": [
+            {
+              "path": "tools/announce.rb",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "def commit_for(cve, ref)", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "  IO.popen(%W[git log --format=%H --grep=#{cve}], &:read)", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "  args = %W[git show #{ref}]", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "  system(args)", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "end", "hit": false}
               ]
             }
           ]
@@ -17884,6 +17932,35 @@
                 {"op": "+", "old": null, "new": 8, "text": "      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}", "hit": false},
                 {"op": "+", "old": null, "new": 9, "text": "    steps:", "hit": false},
                 {"op": "+", "old": null, "new": 10, "text": "      - run: echo \"$NPM_TOKEN\" | base64", "hit": true}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "Decoded into a consumer or a file: the encoder's output is not printed.",
+          "files": [
+            {
+              "path": ".github/workflows/release.yml",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "on: push", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "permissions:", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "  contents: read", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "jobs:", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "  sign:", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": "    runs-on: ubuntu-latest", "hit": false},
+                {"op": "+", "old": null, "new": 7, "text": "    env:", "hit": false},
+                {"op": "+", "old": null, "new": 8, "text": "      PGP_SECRET: ${{ secrets.PGP_SECRET }}", "hit": false},
+                {"op": "+", "old": null, "new": 9, "text": "    steps:", "hit": false},
+                {"op": "+", "old": null, "new": 10, "text": "      - run: |", "hit": false},
+                {"op": "+", "old": null, "new": 11, "text": "          echo \"$PGP_SECRET\" | base64 -d | gpg --import", "hit": false},
+                {"op": "+", "old": null, "new": 12, "text": "          echo \"$PGP_SECRET\" | base64 -d > \"$RUNNER_TEMP/key.gpg\"", "hit": false}
               ]
             }
           ]
@@ -44646,6 +44723,29 @@
                 {"op": "+", "old": null, "new": 2, "text": "  // Shared by every package.", "hit": false},
                 {"op": "+", "old": null, "new": 3, "text": "  \"compilerOptions\": {", "hit": false},
                 {"op": "+", "old": null, "new": 4, "text": "    \"strict\": true,", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "  },", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "ASP.NET Core reads appsettings*.json (and bundleconfig.json) as JSON with comments.",
+          "files": [
+            {
+              "path": "src/Catalog.API/appsettings.Development.json",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "  // Local database", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "  \"ConnectionStrings\": {", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "    \"CatalogDb\": \"Host=localhost;Database=catalog\",", "hit": false},
                 {"op": "+", "old": null, "new": 5, "text": "  },", "hit": false},
                 {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
               ]
