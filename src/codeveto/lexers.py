@@ -200,6 +200,13 @@ class _Abort(Exception):
 
 
 class _Base:
+    # Characters besides LF that end a line comment in the language (Python,
+    # JavaScript, C and others also break lines at a lone CR, JavaScript at
+    # U+2028/U+2029), and ones some readers of the language may take as a
+    # line break: a line comment holding one of those is ``partial``.
+    breaks = ""
+    unsure_breaks = ""
+
     def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
         self.text = text
         self.start = start
@@ -234,8 +241,23 @@ class _Base:
         return j + 3 if self.text.startswith("\r\n", j + 1) else j + 2
 
     def line_comment(self, pos: int, marker: int, kind: CommentKind = "line") -> CommentSpan:
-        e = self.trim_cr(pos, self.eol(pos))
+        e = self.comment_break(pos + marker, self.trim_cr(pos, self.eol(pos)))
         return CommentSpan(kind, pos, e, min(pos + marker, e), e)
+
+    def comment_break(self, lo: int, e: int) -> int:
+        """Where a line comment running from ``lo`` to the line end ``e`` really ends."""
+        chars = self.breaks + self.unsure_breaks
+        if not chars or lo >= e:
+            return e
+        m = _rx(chars).search(self.text, lo, e)
+        if m is None:
+            return e
+        if m.group() in self.breaks:
+            return m.start()
+        self.issue(
+            m.start(), f"line break U+{ord(m.group()):04X} inside a comment: readers disagree"
+        )
+        return e
 
     def result(self) -> LexResult:
         return LexResult(tuple(self.out), self.partial, tuple(self.issues))
@@ -388,6 +410,8 @@ def _cookie_issue(text: str, start: int) -> tuple[int, str] | None:
 
 
 class _PythonLexer(_Base):
+    breaks = "\r"
+
     def run(self) -> LexResult:
         stack: list[_PyCode | _PyStr] = [_PyCode(None, self.out)]
         pos = self.start
@@ -576,6 +600,24 @@ _HEX = frozenset("0123456789abcdefABCDEF")
 
 
 _CONTROL_HEADS = frozenset({"if", "while", "for", "with"})
+# Line comment ends besides LF, per language (javac, tsc, clang, Roslyn and
+# the others read a lone CR as a line break; Go and Rust do not). Kotlin
+# reads sources through IntelliJ's text loading: not certain, so partial.
+_JS_BREAKS = "\r\u2028\u2029"
+_COMMENT_BREAKS = {
+    "javascript": _JS_BREAKS,
+    "typescript": _JS_BREAKS,
+    "java": "\r",
+    "c": "\r",
+    "cpp": "\r",
+    "objc": "\r",
+    "csharp": "\r\x85\u2028\u2029",
+    "swift": "\r",
+    "dart": "\r",
+    "scala": "\r",
+    "groovy": "\r",
+}
+_UNSURE_BREAKS = {"kotlin": "\r"}
 _BLOCK_WORDS = frozenset({"else", "do"})
 _DOLLAR_RUN = re.compile(r"\$+")
 
@@ -653,6 +695,8 @@ class _CLexer(_Base):
     ) -> None:
         super().__init__(text, start, end, index)
         self.lang = lang
+        self.breaks = _COMMENT_BREAKS.get(lang, "")
+        self.unsure_breaks = _UNSURE_BREAKS.get(lang, "")
         self.js = lang in ("javascript", "typescript")
         self.ts = lang == "typescript"
         self.jsx = jsx and self.js
@@ -1216,8 +1260,13 @@ _TRIPLE_SLASH_DOC = frozenset({"c", "cpp", "objc", "csharp", "swift", "dart"})
 _C_PREFIXES = frozenset({"u8", "u", "U", "L"})
 _C_RAW_PREFIXES = frozenset({"R", "u8R", "uR", "UR", "LR"})
 _C_RAW_DELIM = re.compile(r'[^ ()\\\t\v\f\r\n"]{0,16}\(')
-_C_BLOCK_END = re.compile(r"\*(?:\\\r?\n)*/")
-_C_SPLICES = re.compile(r"(?:\\\r?\n)+")
+# A line splice: a backslash, optional blanks (GCC and Clang accept them) and
+# a line break, where a lone CR is one too.
+_C_SPLICE = r"\\[ \t\f\v]*(?:\r\n?|\n)"
+_C_BLOCK_END = re.compile(r"\*(?:" + _C_SPLICE + r")*/")
+_C_SPLICES = re.compile(r"(?:" + _C_SPLICE + r")+")
+_C_BREAK = re.compile(r"[\r\n]")
+_BLANK_SPLICE = re.compile(r"\\[ \t\f\v]")
 _PP_NUMBER_REST = re.compile(
     r"(?:'[A-Za-z0-9_\x80-\U0010ffff]|[A-Za-z0-9_.\x80-\U0010ffff]|(?<=[eEpP])[+-])*"
 )
@@ -1543,6 +1592,8 @@ class _CxLexer(_CLexer):
                 m = _C_BLOCK_END.search(text, pos + 2, end)
                 if m is not None:
                     close = (m.start(), m.end())
+                    if m.end() - m.start() > 2 and _BLANK_SPLICE.search(m.group()):
+                        self.issue(m.start(), "backslash and line break separated by whitespace")
             else:
                 b = self._block_end(pos)
                 if b is not None:
@@ -1723,22 +1774,24 @@ class _CxLexer(_CLexer):
     # --- C, C++, Objective-C --------------------------------------------------------------
 
     def _c_line_end(self, pos: int, floor: int) -> int:
-        """The line break ending the logical line at ``pos`` (after line splices)."""
+        """The line break ending the logical line at ``pos`` (after line splices).
+
+        Compilers take a lone CR as a line break, so this is the first CR or LF.
+        """
         text, end = self.text, self.end
-        e = self.eol(pos)
+        m = _C_BREAK.search(text, pos, end)
+        e = end if m is None else m.start()
         while e < end:
-            k = e - 1
-            if k >= floor and text[k] == "\r":
-                k -= 1
-            j = k
+            j = e - 1
             while j >= floor and text[j] in " \t\f\v":
                 j -= 1
             if j < floor or text[j] != "\\":
                 break
-            if j != k:
+            if j != e - 1:
                 self.issue(j, "backslash and line break separated by whitespace")
-            floor = e + 1
-            e = self.eol(e + 1)
+            floor = e + 2 if text.startswith("\r\n", e) else e + 1
+            m = _C_BREAK.search(text, floor, end)
+            e = end if m is None else m.start()
         return e
 
     def _c_dquote(self, fr: _XCode, pos: int) -> int:
@@ -2346,7 +2399,7 @@ _PHP_OFFSET = re.compile(r"(?:-?[0-9]+|" + _PHP_LABEL + r"|\$" + _PHP_LABEL + r"
 _PHP_PROPERTY = re.compile(r"\??->" + _PHP_LABEL)
 _PHP_HALT = re.compile(r"__halt_compiler", re.IGNORECASE | re.ASCII)
 _PHP_HALT_END = re.compile(r"[ \t\r\n]*\([ \t\r\n]*\)[ \t\r\n]*(?:;|\?>)")
-_PHP_COMMENT_END = re.compile(r"\n|\?>")
+_PHP_COMMENT_END = re.compile(r"[\r\n]|\?>")  # PHP ends a line comment at a lone CR too
 
 
 class _PCode:
@@ -2509,7 +2562,7 @@ class _PhpLexer(_Base):
         # The comment ends at the line break or at "?>", whichever comes first.
         m = _PHP_COMMENT_END.search(self.text, pos, fr.limit)
         e = fr.limit if m is None else m.start()
-        if m is None or m.group() == "\n":
+        if m is None:
             e = self.trim_cr(pos, e)
         fr.spans.append(CommentSpan("line", pos, e, pos + marker, e))
         return e
@@ -3240,6 +3293,9 @@ class _DockerLexer(_Base):
 class _RequirementsLexer(_Base):
     """``#`` comments at line start or after whitespace; no strings."""
 
+    # pip splits requirement files with str.splitlines().
+    breaks = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
     def run(self) -> LexResult:
         text, end = self.text, self.end
         pos = self.start
@@ -3514,6 +3570,8 @@ _DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ff
 
 
 class _SqlLexer(_Base):
+    unsure_breaks = "\r"  # PostgreSQL ends "--" comments at a CR, SQLite does not
+
     def run(self) -> LexResult:
         text, end = self.text, self.end
         rx = _rx("-/'\"`$")
@@ -3635,6 +3693,8 @@ class _SqlLexer(_Base):
 
 
 class _JsonLexer(_Base):
+    breaks = "\r"  # JSONC readers (jsonc-parser) end "//" comments at a CR
+
     def __init__(
         self, text: str, start: int, end: int, index: LineIndex | None, *, comments: bool
     ) -> None:
@@ -4205,6 +4265,8 @@ _LUA_LONG = re.compile(r"\[(=*)\[")
 
 
 class _LuaLexer(_ScriptLexer):
+    breaks = "\r"
+
     def begin(self, stack: list[_QFrame]) -> int:
         if self.text.startswith("#", self.start):
             # Lua skips a first line starting with "#" (a shebang).
@@ -4273,6 +4335,8 @@ _R_RAW_OPEN = re.compile(r"(-*)([(\[{])")
 
 
 class _RLexer(_ScriptLexer):
+    unsure_breaks = "\r"  # readLines() and source() take a lone CR as a line end
+
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text, end = self.text, self.end
         m = _R_CODE.search(text, pos, end)
@@ -4331,6 +4395,7 @@ _HCL_HEREDOC = re.compile(r"<<(-?)([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n")
 
 class _HclLexer(_ScriptLexer):
     style = "hcl"
+    unsure_breaks = "\r"
 
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text = self.text
@@ -4390,6 +4455,7 @@ _PS_HELP = re.compile(
 
 class _PowerShellLexer(_ScriptLexer):
     style = "ps"
+    unsure_breaks = "\r\x85\u2028\u2029"
 
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text = self.text
@@ -4503,6 +4569,7 @@ _EX_MODIFIERS = re.compile(r"[A-Za-z0-9]*")
 
 class _ElixirLexer(_ScriptLexer):
     style = "ruby"
+    unsure_breaks = "\r"
 
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text = self.text
