@@ -431,3 +431,13 @@ def test_docker_auth_without_a_password_is_fine() -> None:
     assert (
         _rules(_added(".docker/config.json", f'{{"auths": {{"r": {{"auth": "{auth}"}}}}}}\n')) == []
     )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["VITE_", "STORYBOOK_", "VUE_APP_", "SANITY_STUDIO_", "REDWOOD_ENV_", "PLASMO_PUBLIC_"],
+)
+def test_browser_exposed_prefixes_are_public(prefix: str) -> None:
+    assert pack.is_public_name(prefix + "API_KEY")
+    text = f"{prefix}MAPS_KEY={ex.GOOGLE}\n{prefix}ANALYTICS_ID={ex.API_KEY}\n"
+    assert _rules(_added(".env", text)) == []
