@@ -55,17 +55,30 @@ jobs:
       - run: uv sync --locked --python ${{ matrix.python }}
       - name: Run the tests
         shell: bash
-        # Failures are also written as annotations and to the job summary, which
-        # are readable without signing in to GitHub (raw job logs are not).
-        # GitHub shows at most 10 annotations per step; the summary has them all.
+        # Failures are also written as annotations, which are readable without
+        # signing in to GitHub (raw job logs and job summaries are not). GitHub
+        # keeps 10 error annotations per step: the first 9 failures get one each
+        # and the 10th lists the rest. The job summary adds the tracebacks.
         run: |
           set -o pipefail
           if ! uv run pytest -rfE 2>&1 | tee "$RUNNER_TEMP/pytest.log"; then
-            grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" | head -40 | while IFS= read -r line; do
+            total=$(grep -cE '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" || true)
+            grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" | head -80 | cut -c1-300 > "$RUNNER_TEMP/failures.txt" || true
+            n=0
+            rest=""
+            while IFS= read -r line; do
               line=${line//'%'/'%25'}
               line=${line//$'\r'/'%0D'}
-              echo "::error title=pytest::${line}"
-            done
+              n=$((n + 1))
+              if [ "$n" -le 9 ]; then
+                echo "::error title=pytest::${line}"
+              else
+                rest="${rest}${line}%0A"
+              fi
+            done < "$RUNNER_TEMP/failures.txt"
+            if [ -n "$rest" ]; then
+              echo "::error title=pytest (${total} failures; 10th and later)::${rest}"
+            fi
             {
               echo "### pytest failures"
               echo '~~~~~~~~'
