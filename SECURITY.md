@@ -3,6 +3,10 @@
 CodeVeto is a review gate, so a flaw that lets a change slip past it is a security issue
 even when nothing is executed. Please report such flaws privately.
 
+The [security model](https://codeveto.x47.dev/docs/security/) on the website describes
+what CodeVeto protects, the actors it defends against, each layer of defence and where it
+is enforced, and what it does not protect against.
+
 ## Supported versions
 
 | Version | Supported |
@@ -74,3 +78,7 @@ and the trust anchor commit are trusted.
 - **Output**: every repo- or model-derived string passes one sanitiser before it reaches a
   terminal, GitHub workflow commands or a Markdown comment
   ([SPEC 8.1](docs/SPEC.md#81-rendering-untrusted-text-rendersafepy)).
+
+The [security model](https://codeveto.x47.dev/docs/security/) has the full threat model,
+including publishing to forges, CodeVeto's own releases, and what it does not protect
+against.
