@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "strict": true,
+    // Gradual migration: allow JS files next to TS ones.
+    "allowJs": true,
+    "noUncheckedIndexedAccess": true,
+  },
+}

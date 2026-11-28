@@ -1,0 +1,13 @@
+{
+  // Debug configurations shared by the team.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "API server",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.server", /* run as a module */
+      "env": {"APP_ENV": "dev"},
+    },
+  ],
+}

@@ -1,0 +1,5 @@
+{
+  "eu": {"endpoint": "https://eu.example.com"},
+  "us": {"endpoint": "https://us.example.com"}
+  "ap": {"endpoint": "https://ap.example.com"}
+}

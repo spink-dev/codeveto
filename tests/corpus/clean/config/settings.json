@@ -1,0 +1,9 @@
+{
+  "//": "Feature flags; keep keys sorted.",
+  "features": {
+    "checkout": {"enabled": true, "rollout": 0.5},
+    "search": {"enabled": false, "rollout": 0}
+  },
+  "//": "Limits are per minute.",
+  "limits": {"enabled": true, "rollout": 1, "url": "https://example.com/a//b"}
+}

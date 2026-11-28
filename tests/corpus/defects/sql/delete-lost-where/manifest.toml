@@ -1,0 +1,14 @@
+description = "A refactor of a cleanup job drops the WHERE clause of a DELETE and adds a TRUNCATE"
+
+[[files]]
+path = "jobs/cleanup.sql"
+old = "cleanup.old.sql.txt"
+new = "cleanup.new.sql.txt"
+
+[[hits]]
+rule = "sql/delete-without-where"
+line = 2
+
+[[hits]]
+rule = "sql/truncate"
+line = 4

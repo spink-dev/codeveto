@@ -1,0 +1,5 @@
+from billing.models import Invoice
+
+
+def total(invoice: Invoice) -> int:
+    return sum(line.cents for line in invoice.lines)

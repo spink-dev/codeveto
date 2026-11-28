@@ -1,0 +1,4 @@
+-- Nightly cleanup.
+DELETE FROM sessions;
+
+TRUNCATE TABLE login_attempts;

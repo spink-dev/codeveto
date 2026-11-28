@@ -1,0 +1,18 @@
+description = "A quick fix silences every check on a line, leaves a TODO and commented-out code"
+
+[[files]]
+path = "src/billing/invoice.py"
+old = "invoice.old.py.txt"
+new = "invoice.new.py.txt"
+
+[[hits]]
+rule = "hygiene/blanket-suppression"
+line = 1
+
+[[hits]]
+rule = "hygiene/todo-added"
+line = 6
+
+[[hits]]
+rule = "hygiene/commented-out-code"
+line = 7

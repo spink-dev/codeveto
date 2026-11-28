@@ -1,0 +1,3 @@
+-- Nightly cleanup.
+DELETE FROM sessions
+ WHERE expires_at < now();

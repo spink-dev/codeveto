@@ -1,0 +1,21 @@
+description = "A new region is added to a JSON config without a comma, and a YAML key is repeated"
+
+[[files]]
+path = "config/regions.json"
+old = "regions.old.json.txt"
+new = "regions.new.json.txt"
+
+[[files]]
+path = "config/app.yaml"
+old = "app.old.yaml.txt"
+new = "app.new.yaml.txt"
+
+[[hits]]
+rule = "config/invalid-json"
+path = "config/regions.json"
+line = 4
+
+[[hits]]
+rule = "config/duplicate-yaml-key"
+path = "config/app.yaml"
+line = 4
