@@ -50,9 +50,17 @@ def _results(pattern: re.Pattern[str], text: str) -> tuple[object, ...]:
     )
 
 
-def differences(old: str, name: str, tokens: list[str], length: int) -> list[str]:
+def _runtime(name: str, sample: str) -> re.Pattern[str]:
+    """A pattern a rule builds at run time: the template ``name`` with its placeholder filled."""
+    module_name, _, attr = name.partition(".")
+    template = getattr(importlib.import_module(f"codeveto.rules.{module_name}"), attr)
+    assert isinstance(template, str)
+    return re.compile(re.sub(r"\{\w+\}", lambda _: sample, template))
+
+
+def differences(old: str, name: str | re.Pattern[str], tokens: list[str], length: int) -> list[str]:
     """Strings of up to ``length`` tokens on which old and new disagree."""
-    new = _resolve(name)
+    new = name if isinstance(name, re.Pattern) else _resolve(name)
     is_bytes = isinstance(new.pattern, bytes)  # a bytes pattern runs on Latin-1 bytes
     old_pattern = re.compile(old.encode("latin-1") if is_bytes else old, new.flags)
     seen: set[str] = set()
@@ -253,3 +261,31 @@ CORE_CASES = [
 )
 def test_rewrite_matches_like_the_old_pattern(name: str, old: str, tokens: list[str]) -> None:
     assert differences(old, name, tokens, LENGTH) == []
+
+
+# Patterns built at run time from a template: (template, sample filling its placeholder,
+# the old pattern with the same sample, tokens).
+RUNTIME_CASES = [
+    (
+        "security._CSRF_ALIAS_DECORATOR",
+        "no_csrf",
+        r"@\s*(?:no_csrf)\b|\bmethod_decorator\s*\(\s*\[?\s*(?:no_csrf)\b",
+        ["method_decorator", "(", "[", " ", "\t", "no_csrf", "@", "x"],
+    ),
+    (
+        "security._LITERAL_DECL",
+        "src",
+        r"\A\s*(?:(?:const|var|val|let|final|static|private|public)\s+){0,4}src"
+        r"\s*(?::?\s*[\w.\[\]]{1,40}\s*)?:?=\s*[\"'`]",
+        ["const ", "src", " ", ":", "str", "=", "'", "\t"],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "sample", "old", "tokens"), RUNTIME_CASES, ids=[case[0] for case in RUNTIME_CASES]
+)
+def test_runtime_rewrite_matches_like_the_old_pattern(
+    name: str, sample: str, old: str, tokens: list[str]
+) -> None:
+    assert differences(old, _runtime(name, sample), tokens, LENGTH) == []

@@ -517,3 +517,18 @@ def test_ignore_comment_is_linear(text: str) -> None:
         assert match.group("reason") is None
         assert _IGNORE.search(text) is not None
     assert time.perf_counter() - start < 1.0
+
+
+RUNTIME_TEMPLATES = [
+    ("security", "_CSRF_ALIAS_DECORATOR", "no_csrf|exempt"),
+    ("security", "_LITERAL_DECL", "src"),
+]
+"""Rule regexes built at run time from a module-level template, with a sample filling."""
+
+
+@pytest.mark.parametrize(("pack", "name", "sample"), RUNTIME_TEMPLATES)
+def test_runtime_rule_regexes_are_bounded_and_linear(pack: str, name: str, sample: str) -> None:
+    template = getattr(importlib.import_module(f"codeveto.rules.{pack}"), name)
+    pattern = re.sub(r"\{\w+\}", lambda _: sample, template)
+    assert not nested_unbounded(pattern)
+    assert not adjacent_unbounded(pattern)

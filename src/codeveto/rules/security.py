@@ -7556,7 +7556,7 @@ def csrf_disabled(ctx: FileContext) -> Iterator[Hit]:
                 *pats,
                 _Pat(
                     _PY,
-                    re.compile(rf"@\s*(?:{names})\b|\bmethod_decorator\s*\(\s*\[?\s*(?:{names})\b"),
+                    re.compile(_CSRF_ALIAS_DECORATOR.replace("{names}", names)),
                     "CSRF protection is turned off for this view",
                 ),
             )
@@ -7565,6 +7565,8 @@ def csrf_disabled(ctx: FileContext) -> Iterator[Hit]:
 
 
 _CSRF_ALIAS = re.compile(r"\bcsrf_exempt\s+as\s+([A-Za-z_]\w{0,63})")
+_CSRF_ALIAS_DECORATOR = r"@\s*(?:{names})\b|\bmethod_decorator\s*\(\s*(?:\[\s*)?(?:{names})\b"
+"""``csrf_exempt`` used under the names it is imported as; ``{names}`` is their alternation."""
 _MIDDLEWARE = re.compile(r"\A\s*MIDDLEWARE(?:_CLASSES)?\s*(?::[^=\n]{1,80})?\+?=")
 _CSRF_MIDDLEWARE = "django.middleware.csrf.CsrfViewMiddleware"
 _SESSION_MIDDLEWARE = "django.contrib.sessions.middleware.SessionMiddleware"
@@ -11305,12 +11307,15 @@ def _literal_declared(f: _File, name: str) -> bool:
     declared after its use, or in a ``const (...)`` block)?"""
     if not re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", name):
         return False
-    decl = re.compile(
-        r"\A\s*(?:(?:const|var|val|let|final|static|private|public)\s+){0,4}"
-        + re.escape(name)
-        + r"\s*(?::?\s*[\w.\[\]]{1,40}\s*)?:?=\s*[\"'`]"
-    )
+    decl = re.compile(_LITERAL_DECL.replace("{name}", re.escape(name)))
     return any(decl.match(line) for line in f.ctx.lines if name in line)
+
+
+_LITERAL_DECL = (
+    r"\A\s*(?:(?:const|var|val|let|final|static|private|public)\s+){0,4}{name}"
+    r"\s*(?:(?::\s*)?[\w.\[\]]{1,40}\s*)?:?=\s*[\"'`]"
+)
+"""A declaration of ``{name}`` (escaped) with a string literal, with an optional type."""
 
 
 def _code_hits(f: _File, find: _Finder, prefilter: re.Pattern[str], message: str) -> Iterator[Hit]:
