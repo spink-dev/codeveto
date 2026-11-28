@@ -5,14 +5,7 @@ section: Integrations
 order: 1
 ---
 
-## How the CI review works
-
-The CI job is the enforcement point. It runs on every push to a pull request and:
-
-- comes from the **base** branch (`pull_request_target`), so the pull request cannot edit its own gate;
-- never checks out, installs or runs anything from the pull request: it fetches the head as Git data into a private ref and verifies it equals the event's head SHA;
-- reads configuration from the base (the merge base of base and head);
-- reports one status, `codeveto / review`, which you make a required check.
+The CI job is where CodeVeto is enforced: local hooks can be skipped, a required check cannot. On GitHub, setup takes three steps: write the workflow, commit it on the default branch, and make its check required. Forgejo follows [the same pattern](#forgejo).
 
 ## GitHub: write the workflow
 
@@ -25,10 +18,10 @@ codeveto init github
 A released CodeVeto knows the commit of its release and pins the action to it. A build that does not, such as one installed from source, refuses and says what to pass:
 
 ```output
-codeveto: init: this codeveto build does not know the commit of its release (v0.1.0); pass --action-sha <full commit SHA of the release> to pin the action, or --allow-tag to use the movable v0.1 tag
+codeveto: init: this codeveto build does not know the commit of its release (v0.2.1); pass --action-sha <full commit SHA of the release> to pin the action, or --allow-tag to use the movable v0.2 tag
 ```
 
-`--action-sha` pins to a release commit you looked up. `--allow-tag` uses the movable `v0.1` tag, and the file then says it is not a pin. The result, `.github/workflows/codeveto.yml`:
+`--action-sha` pins to a release commit you looked up. `--allow-tag` uses the movable `vX.Y` tag of this version, and the file then says it is not a pin. The result, `.github/workflows/codeveto.yml`:
 
 ```yaml
 name: codeveto
@@ -47,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, base branch only
         with: { fetch-depth: 0, persist-credentials: false, submodules: false, lfs: false }
-      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.2.1
         with: { fail-on: error }
 ```
 
@@ -76,6 +69,15 @@ Turn on "Require review from Code Owners" in the same ruleset. CodeVeto also rep
 
 Do not add `paths`, `paths-ignore` or `branches-ignore` filters to the workflow: a pull request the filter skips gets no review.
 
+## What the job does
+
+The job runs on every push to a pull request and:
+
+- comes from the base branch (`pull_request_target`), so the pull request cannot edit its own gate;
+- never checks out, installs or runs anything from the pull request: it fetches the head as Git data into a private ref and verifies it equals the event’s head SHA;
+- reads configuration from the base: the merge base of base and head is the trust anchor;
+- reports one status, `codeveto / review`, which you make a required check.
+
 ## Action inputs
 
 | Input | Default | Meaning |
@@ -99,7 +101,7 @@ All inputs reach the scripts through `env:`, never through `${{ }}` inside `run:
 ### With the AI pass
 
 ```yaml
-      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.2.1
         with:
           fail-on: error
           ai: claude
@@ -116,7 +118,7 @@ Add the permission to the job and turn the input on:
     permissions: { contents: read, pull-requests: write, security-events: write }
     steps:
       # ...
-      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.2.1
         with: { fail-on: error, sarif: true }
 ```
 
