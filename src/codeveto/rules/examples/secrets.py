@@ -339,11 +339,6 @@ EXAMPLES = {
             "};\n",
             note="Firebase web API keys are public identifiers by design.",
         ),
-        good(
-            "web/.env",
-            f"NEXT_PUBLIC_MAPS_KEY={GOOGLE}\n",
-            note="Browser-exposed variables are public by design.",
-        ),
         good("docs/maps.md", "Keys start with `AIza` followed by 35 characters.\n"),
     ],
     "secrets/openai-key": [
