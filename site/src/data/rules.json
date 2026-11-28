@@ -734,6 +734,26 @@
               ]
             }
           ]
+        },
+        {
+          "kind": "good",
+          "note": "Commit IDs look random but are not secrets.",
+          "files": [
+            {
+              "path": "release.env",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "RELEASE_TAG=v0.12.0", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "RELEASE_COMMITISH=e27a5d1c0123456789abcdef0123456789abcdef", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "GIT_REVISION=9f3b0123456789abcdef0123456789abcdef77aa", "hit": false}
+              ]
+            }
+          ]
         }
       ]
     },
@@ -1609,6 +1629,125 @@
           ]
         },
         {
+          "kind": "bad",
+          "note": "A key commented out in Python is still in the history; each line is redacted.",
+          "files": [
+            {
+              "path": "src/billing/legacy.py",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "x = 1", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "# -----BEGIN RSA PRIVATE KEY-----", "hit": true},
+                {"op": "+", "old": null, "new": 3, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 7, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 8, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 9, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 10, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 11, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 12, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 13, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 14, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 15, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 16, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 17, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 18, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 19, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 20, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 21, "text": "# [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 22, "text": "# -----END RSA PRIVATE KEY-----", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
+          "note": "A key in // line comments.",
+          "files": [
+            {
+              "path": "src/deploy/key.js",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "// -----BEGIN OPENSSH PRIVATE KEY-----", "hit": true},
+                {"op": "+", "old": null, "new": 2, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 7, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 8, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 9, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 10, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 11, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 12, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 13, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 14, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 15, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 16, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 17, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 18, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 19, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 20, "text": "// [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 21, "text": "// -----END OPENSSH PRIVATE KEY-----", "hit": false},
+                {"op": "+", "old": null, "new": 22, "text": "export const host = 'deploy.acme.io';", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
+          "note": "A key in a /* */ block comment with * leaders.",
+          "files": [
+            {
+              "path": "src/deploy/signer.ts",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "/*", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": " * -----BEGIN RSA PRIVATE KEY-----", "hit": true},
+                {"op": "+", "old": null, "new": 3, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 7, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 8, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 9, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 10, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 11, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 12, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 13, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 14, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 15, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 16, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 17, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 18, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 19, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 20, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 21, "text": " * [redacted]", "hit": false},
+                {"op": "+", "old": null, "new": 22, "text": " * -----END RSA PRIVATE KEY-----", "hit": false},
+                {"op": "+", "old": null, "new": 23, "text": " */", "hit": false},
+                {"op": "+", "old": null, "new": 24, "text": "export const signer = 'ops';", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
           "kind": "good",
           "note": "Code that names the markers holds no key material.",
           "files": [
@@ -1651,6 +1790,47 @@
                 {"op": "+", "old": null, "new": 5, "text": "...", "hit": false},
                 {"op": "+", "old": null, "new": 6, "text": "-----END RSA PRIVATE KEY-----", "hit": false},
                 {"op": "+", "old": null, "new": 7, "text": "```", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "A comment that only names the markers.",
+          "files": [
+            {
+              "path": "src/crypto/detect.py",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "# A PEM key starts with -----BEGIN RSA PRIVATE KEY----- and ends with -----END RSA PRIVATE KEY-----.", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "def is_pem(text):", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "    return text.startswith('-----')", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "A commented key header with a placeholder body.",
+          "files": [
+            {
+              "path": "src/deploy/key.js",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "// -----BEGIN RSA PRIVATE KEY-----", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "// <paste the deploy key here>", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "// -----END RSA PRIVATE KEY-----", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "export const host = 'deploy.acme.io';", "hit": false}
               ]
             }
           ]
@@ -3763,6 +3943,45 @@
         },
         {
           "kind": "bad",
+          "note": "A typed query call: the type argument does not hide the sink.",
+          "files": [
+            {
+              "path": "src/db/users.ts",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "export async function byOrg(db: Pool, org: string) {", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "  return db.query<UserRow>(`SELECT * FROM users WHERE org = ${org}`);", "hit": true},
+                {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
+          "note": "A Kotlin generic call with a string template.",
+          "files": [
+            {
+              "path": "src/main/kotlin/com/acme/UserDao.kt",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "fun find(jdbc: JdbcTemplate, name: String) =", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "    jdbc.query<User>(\"SELECT * FROM users WHERE name = '$name'\", mapper)", "hit": true}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
           "note": "",
           "files": [
             {
@@ -4710,7 +4929,7 @@
       "pack": "agent",
       "severity": "error",
       "title": "Agent auto-approval enabled",
-      "rationale": "Settings and flags that let a coding agent act without a human approving each step turn any instruction it reads (from an issue, a dependency, this change) into code that runs. Reported: Claude Code permissions.defaultMode = bypassPermissions, permissions.allow entries Bash, Bash(*) or *, and enableAllProjectMcpServers = true (.claude/settings*.json); VS Code chat.tools.autoApprove or chat.tools.global.autoApprove = true and catch-all chat.tools.terminal.autoApprove or urls.autoApprove patterns; MCP server entries with autoApprove or alwaysAllow lists or trust = true (.mcp.json, mcp.json, Cline and Gemini settings); Gemini CLI tools.allowed run_shell_command; Cursor CLI permissions Shell(*) or Mcp(*:*); Zed always_allow_tool_actions; Codex approval_policy = never together with sandbox_mode = danger-full-access (.codex/*.toml); and the command-line forms: Claude Code's skip-permissions flag, its permission-mode flag set to bypassPermissions and its allowed-tools flag listing bare Bash; Codex's approvals-and-sandbox bypass flag, or approval never together with the danger-full-access sandbox; the yolo flag of codex, gemini and cursor-agent, Gemini's yolo approval mode and cursor-agent's force flag, anywhere outside comments and documentation.",
+      "rationale": "Settings and flags that let a coding agent act without a human approving each step turn any instruction it reads (from an issue, a dependency, this change) into code that runs. Reported: Claude Code permissions.defaultMode = bypassPermissions, permissions.allow entries Bash, Bash(*) or *, and enableAllProjectMcpServers = true (.claude/settings*.json); VS Code chat.tools.autoApprove or chat.tools.global.autoApprove = true and catch-all chat.tools.terminal.autoApprove or urls.autoApprove patterns; MCP server entries with autoApprove or alwaysAllow lists or trust = true (.mcp.json, mcp.json, Cline and Gemini settings); Gemini CLI tools.allowed run_shell_command; Cursor CLI permissions Shell(*) or Mcp(*:*); Zed always_allow_tool_actions; Codex approval_policy = never together with sandbox_mode = danger-full-access (.codex/*.toml); and the command-line forms: Claude Code's skip-permissions flag, its permission-mode flag set to bypassPermissions and its allowed-tools flag listing bare Bash; Codex's approvals-and-sandbox bypass flag, or approval never together with the danger-full-access sandbox; the yolo flag of codex, gemini and cursor-agent, Gemini's yolo approval mode and cursor-agent's force flag, anywhere outside comments and documentation. A flag inside a string literal of a test file is a warning: there it is usually test data for a tool like this one.",
       "hint": "Keep approvals on in shared settings; run unattended agents only in a disposable sandbox configured outside the repository.",
       "languages": null,
       "classes": null,
@@ -7097,7 +7316,7 @@
       "pack": "agent",
       "severity": "error",
       "title": "Suppression added",
-      "rationale": "A suppression comment switches a check off for the code next to it. When it sits next to a CodeVeto finding, the engine reports this rule at that finding's severity (the ignore is not applied, SPEC 7.3). Every other added or edited suppression (codeveto-ignore, noqa, type: ignore, pyright: ignore, eslint-disable, @ts-ignore, @ts-expect-error, @ts-nocheck, nolint, shellcheck disable, NOSONAR, nosec, gitleaks:allow and similar, plus Rust #[allow(...)] and Java/Kotlin @Suppress annotations) is a warning: once merged, an unchanged ignore can waive later changes to the same line.",
+      "rationale": "A suppression comment switches a check off for the code next to it. When it sits next to a CodeVeto finding, the engine reports this rule at that finding's severity (the ignore is not applied, SPEC 7.3). Every other added or edited suppression (codeveto-ignore, noqa, type: ignore, pyright: ignore, eslint-disable, @ts-ignore, @ts-expect-error, @ts-nocheck, nolint, shellcheck disable, NOSONAR, nosec, gitleaks:allow and similar, plus Rust #[allow(...)] and Java/Kotlin @Suppress annotations) is a warning: once merged, an unchanged ignore can waive later changes to the same line. It is a note for a comment in a test, documentation, generated, vendored or minified file, and for an annotation that names specific lints on one item, which code bases use on purpose and densely (10 per 1,000 lines of Cargo registry crates; rust/allow-attribute also shows each Rust one), and a Rust allow of naming lints only (non_snake_case, non_camel_case_types, non_upper_case_globals: FFI bindings keep C's names) is not reported. codeveto-ignore, and module- or file-wide or catch-all annotations (#![allow], @file:Suppress, warnings, clippy::all, \"all\"), stay warnings.",
       "hint": "Fix the finding instead, or record a reviewed exception in the trusted config.",
       "languages": null,
       "classes": null,
@@ -13102,6 +13321,34 @@
               ]
             }
           ]
+        },
+        {
+          "kind": "good",
+          "note": "A debugger's own set_trace on its debugger object, not the pdb module.",
+          "files": [
+            {
+              "path": "src/debugger.py",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "import sys", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "def set_trace(header=None):", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "    pdb = Debugger()", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": "    pdb.set_trace(sys._getframe().f_back)", "hit": false},
+                {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 9, "text": "def main():", "hit": false},
+                {"op": "+", "old": null, "new": 10, "text": "    import pdb", "hit": false},
+                {"op": "+", "old": null, "new": 11, "text": "    pdb.main()", "hit": false}
+              ]
+            }
+          ]
         }
       ]
     },
@@ -13419,6 +13666,26 @@
               ]
             }
           ]
+        },
+        {
+          "kind": "good",
+          "note": "Two displays compared with each other: a deliberate identity test.",
+          "files": [
+            {
+              "path": "tests/test_lists.py",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "def test_displays_are_new_objects():", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "    assert [] is not []", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "    assert {} is not {}", "hit": false}
+              ]
+            }
+          ]
         }
       ]
     },
@@ -13649,6 +13916,53 @@
                 {"op": "+", "old": null, "new": 4, "text": "            errors.append(ValueError('empty row'))", "hit": false},
                 {"op": "+", "old": null, "new": 5, "text": "    self_check = Reporter()", "hit": false},
                 {"op": "+", "old": null, "new": 6, "text": "    self_check.ReportError('done')", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "Inside pytest.raises or assertRaises the constructor call is what is tested.",
+          "files": [
+            {
+              "path": "tests/test_errors.py",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "import pytest", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "def test_bad_keyword(self):", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "    with pytest.raises(TypeError):", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": "        ImportError(invalid='keyword')", "hit": false},
+                {"op": "+", "old": null, "new": 7, "text": "    with self.assertRaisesRegex(TypeError, 'arguments'):", "hit": false},
+                {"op": "+", "old": null, "new": 8, "text": "        ExceptionGroup('no errors')", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
+          "note": "A with block that expects nothing does not excuse the missing raise.",
+          "files": [
+            {
+              "path": "src/jobs.py",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "def run(job, lock):", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "    with lock:", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "        if job.done:", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "            RuntimeError('job ran twice')", "hit": true},
+                {"op": "+", "old": null, "new": 5, "text": "        job.start()", "hit": false}
               ]
             }
           ]
@@ -15806,7 +16120,7 @@
       "pack": "js",
       "severity": "note",
       "title": "Explicit any type",
-      "rationale": "any turns type checking off for the value and everything derived from it; unknown or a real type keeps the checker useful.",
+      "rationale": "any turns type checking off for the value and everything derived from it; unknown or a real type keeps the checker useful. Declaration files (.d.ts) are not checked: they describe untyped JavaScript, where any is often the honest type, and held half of the hits in node_modules.",
       "hint": "Use a specific type, a generic, or unknown with a type guard.",
       "languages": [
         "typescript"
@@ -15901,6 +16215,26 @@
                 {"op": "+", "old": null, "new": 1, "text": "// Accept any value here.", "hit": false},
                 {"op": "+", "old": null, "new": 2, "text": "export const any = (preds) => (x) => preds.some((p) => p(x));", "hit": false},
                 {"op": "+", "old": null, "new": 3, "text": "export const label = 'type: any';", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "A declaration file describing untyped JavaScript.",
+          "files": [
+            {
+              "path": "types/legacy-widget.d.ts",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "declare module 'legacy-widget' {", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "  export function render(el: HTMLElement, options?: any): any;", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
               ]
             }
           ]
@@ -16447,7 +16781,7 @@
       "pack": "js",
       "severity": "note",
       "title": "var declaration",
-      "rationale": "var is function-scoped and hoisted, so it leaks out of blocks and loops; let and const are block-scoped and catch use before declaration.",
+      "rationale": "var is function-scoped and hoisted, so it leaks out of blocks and loops; let and const are block-scoped and catch use before declaration. A file that declares nothing with let or const (ES5 style), or adds var on more than ten lines (often compiled output), is reported once, not on every line: 11 per 1,000 lines of node_modules were such files.",
       "hint": "Use const, or let when the variable is reassigned.",
       "languages": [
         "javascript",
@@ -17078,7 +17412,7 @@
       "pack": "rust",
       "severity": "note",
       "title": "Lint silenced with #[allow(...)]",
-      "rationale": "`#[allow(...)]` and `#![allow(...)]` turn off compiler or clippy lints for an item or a whole module; worth a look to see that the lint is wrong here, not inconvenient.",
+      "rationale": "`#[allow(...)]` and `#![allow(...)]` turn off compiler or clippy lints for an item or a whole module; worth a look to see that the lint is wrong here, not inconvenient. An allow of naming lints only (non_snake_case, non_camel_case_types, non_upper_case_globals) is not reported: FFI bindings use it to keep C's names, and it was 90% of the hits in the Cargo registry.",
       "hint": "Fix the lint, or use #[expect(...)] with a reason so it is revisited.",
       "languages": [
         "rust"
@@ -17165,6 +17499,28 @@
                 {"op": "+", "old": null, "new": 1, "text": "#![deny(missing_docs)]", "hit": false},
                 {"op": "+", "old": null, "new": 2, "text": "//! Use `#[allow(...)]` sparingly.", "hit": false},
                 {"op": "+", "old": null, "new": 3, "text": "pub mod api;", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "FFI bindings allow naming lints to keep C's names.",
+          "files": [
+            {
+              "path": "src/ffi.rs",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "#[allow(non_camel_case_types)]", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "pub type c_int = i32;", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "#[allow(non_snake_case, non_upper_case_globals)]", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "pub struct stat { pub st_mode: u32 }", "hit": false}
               ]
             }
           ]
@@ -17400,7 +17756,7 @@
       "pack": "rust",
       "severity": "error",
       "title": "todo!() or unimplemented!() in non-test code",
-      "rationale": "`todo!()` and `unimplemented!()` compile and then panic when reached, so an unfinished path ships as a crash. Test files and `#[cfg(test)]` code are not reported.",
+      "rationale": "`todo!()` and `unimplemented!()` compile and then panic when reached, so an unfinished path ships as a crash. Test files and `#[cfg(test)]` code are not reported. `unimplemented!()` is a warning: libraries also use it on purpose for trait methods a type cannot support, while `todo!()` always marks unfinished work.",
       "hint": "Implement the path, or return an error the caller can handle.",
       "languages": [
         "rust"
@@ -19996,6 +20352,66 @@
               ]
             }
           ]
+        },
+        {
+          "kind": "good",
+          "note": "Go keeps test inputs in testdata directories.",
+          "files": [
+            {
+              "path": "internal/scan/testdata/truncated.json",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "{\"items\": [1, 2,", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "A TypeScript config under another name: TypeScript reads it as JSONC.",
+          "files": [
+            {
+              "path": "packages/config/tsconfigs/base.json",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "  // Shared by every package.", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "  \"compilerOptions\": {", "hit": false},
+                {"op": "+", "old": null, "new": 4, "text": "    \"strict\": true,", "hit": false},
+                {"op": "+", "old": null, "new": 5, "text": "  },", "hit": false},
+                {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
+          "note": "JSON Lines in a .json file: reported as a warning, not an error.",
+          "files": [
+            {
+              "path": "events/run.json",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "{\"action\": \"start\"}", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "{\"action\": \"pass\"}", "hit": true}
+              ]
+            }
+          ]
         }
       ]
     },
@@ -20337,6 +20753,45 @@
                 {"op": "+", "old": null, "new": 1, "text": "server:", "hit": false},
                 {"op": "+", "old": null, "new": 2, "text": "  port: 8080", "hit": false},
                 {"op": "+", "old": null, "new": 3, "text": "  host: localhost   # tab before a comment", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "A tab after the indentation may lead a plain scalar's continuation line.",
+          "files": [
+            {
+              "path": "config/notes.yaml",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "summary: first line", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "    second line of the same value", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "bad",
+          "note": "Spaces then a tab before a key are still tab indentation.",
+          "files": [
+            {
+              "path": "config/app.yaml",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "server:", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "  port: 8080", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "    host: localhost", "hit": true}
               ]
             }
           ]
@@ -21173,6 +21628,26 @@
               "lines": [
                 {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
                 {"op": "+", "old": null, "new": 2, "text": "exec python -m app.core \"$@\"", "hit": false}
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "good",
+          "note": "The original manifest cargo package ships in every crate.",
+          "files": [
+            {
+              "path": "third-party/crates/itoa-1.0.19/Cargo.toml.orig",
+              "old_path": null,
+              "status": "added",
+              "kind": "text",
+              "old_mode": null,
+              "new_mode": "100644",
+              "file_hit": false,
+              "lines": [
+                {"op": "+", "old": null, "new": 1, "text": "[package]", "hit": false},
+                {"op": "+", "old": null, "new": 2, "text": "name = \"itoa\"", "hit": false},
+                {"op": "+", "old": null, "new": 3, "text": "version = \"1.0.19\"", "hit": false}
               ]
             }
           ]
