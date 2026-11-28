@@ -2686,7 +2686,7 @@ _CODE_SUPPRESSION = {
 
 @rule(
     id="agent/suppression-added",
-    severity="warning",
+    severity="error",
     title="Suppression added",
     scope="line",
     rationale=(
@@ -2724,6 +2724,7 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
                 column=offset - index.line_start(line) + 1,
                 message=f"Suppression comment: {_short(m.group(), 40)}",
                 evidence=directive,
+                severity=WARNING,
             )
     pattern = _CODE_SUPPRESSION.get(ctx.language)
     if pattern is None:
@@ -2743,6 +2744,7 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
                 column=window.column(m.start()),
                 message=f"Suppression attribute: {_short(m.group(), 40)}",
                 evidence=" ".join(evidence.split()),
+                severity=WARNING,
             )
 
 
