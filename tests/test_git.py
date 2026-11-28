@@ -1511,6 +1511,40 @@ def test_forged_commit_fails_verification(git_repo: GitRepo, tmp_path: Path) -> 
     assert raised.value.reason == "object-mismatch"
 
 
+def test_parents_are_read_as_git_reads_them(git_repo: GitRepo, tmp_path: Path) -> None:
+    hidden = git_repo.commit_files({"a.py": "evil()\n"}, "never reviewed")
+    tree = git_repo.git("rev-parse", f"{hidden}^{{tree}}")
+    ident = "x <x@codeveto.invalid> 1767225600 +0000"
+
+    def raw_commit(headers: str, *options: str) -> str:
+        body = f"{headers}\n\nmessage\n".encode()
+        return git_repo.git("hash-object", "-t", "commit", "-w", *options, "--stdin", input=body)
+
+    # Git's fsck accepts a "parent" header after the committer, but Git's commit
+    # parser only takes the parent lines right after "tree": this is a root commit.
+    root = raw_commit(f"tree {tree}\nauthor {ident}\ncommitter {ident}\nparent {hidden}")
+    assert git_repo.run("rev-parse", "--verify", "-q", f"{root}~1", check=False) == b""
+    change = only(read_commit(git_repo.path, root))
+    assert (change.path, change.status) == ("a.py", FileStatus.ADDED)
+    assert change.added_lines == frozenset({1})
+    with pytest.raises(GitError) as raised:
+        read_commit(git_repo.path, f"{root}~1")
+    assert raised.value.reason == "unknown-ref"
+    # Parents stop at the first other header; only the real parent counts.
+    extra = raw_commit(
+        f"tree {tree}\nparent {hidden}\nauthor {ident}\ncommitter {ident}\nparent {root}"
+    )
+    git = make_git(git_repo, tmp_path)
+    git.isolate()
+    assert git.commit(extra) == (tree, [hidden])
+    # A commit that does not start with its tree is not a commit to Git.
+    bogus = raw_commit(f"author {ident}\ntree {tree}\ncommitter {ident}", "--literally")
+    assert git_repo.run("log", "-1", bogus, check=False) == b""
+    with pytest.raises(GitError) as raised:
+        git.commit(bogus)
+    assert raised.value.reason == "bad-output"
+
+
 def commit_graph(repo: GitRepo) -> tuple[Path, bytearray, int, list[str]]:
     repo.git("commit-graph", "write", "--reachable")
     path = repo.git_dir / "objects" / "info" / "commit-graph"

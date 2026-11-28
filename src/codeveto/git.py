@@ -563,19 +563,23 @@ class Git:
         return contents
 
     def commit(self, oid: str) -> tuple[str, list[str]]:
-        """A hash-verified commit's (tree, parents)."""
+        """A hash-verified commit's (tree, parents), parsed as Git's commit parser does.
+
+        The first header must be ``tree``, and only the ``parent`` headers right
+        after it are parents: Git's fsck accepts a ``parent`` header after the
+        committer, but Git never follows it, so neither may a comparison.
+        """
         body = self.verified([oid], "commit", MAX_COMMIT_BYTES)[oid]
-        tree: str | None = None
-        parents: list[str] = []
-        for line in body.split(b"\n"):
-            if not line:
-                break
-            if line.startswith(b"tree ") and tree is None and not parents:
-                tree = self._oid(line[5:])
-            elif line.startswith(b"parent ") and tree is not None:
-                parents.append(self._oid(line[7:]))
-        if tree is None:
+        lines = iter(body.split(b"\n"))
+        first = next(lines)
+        if not first.startswith(b"tree "):
             raise GitError("Git commit has no tree", reason="bad-output")
+        tree = self._oid(first[5:])
+        parents: list[str] = []
+        for line in lines:
+            if not line.startswith(b"parent "):
+                break
+            parents.append(self._oid(line[7:]))
         return tree, parents
 
     def verify_trees(self, oids: Iterable[str]) -> None:
