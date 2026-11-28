@@ -11,10 +11,14 @@ report the shapes they can tell without it.
 Scope shared by all rules:
 
 - Languages: Python, JavaScript/TypeScript (Vue/Svelte script blocks
-  included), Go, Java and Kotlin; shell only for ``world-writable`` and
-  ``tls-verification-disabled``. Markdown, YAML and other data files are not
-  read (fenced examples are documentation). Workflow ``run:`` steps and
-  Dockerfile ``RUN`` commands belong to the ``ci`` and ``docker`` packs.
+  included), Go, Java and Kotlin. Shell commands are read by
+  ``world-writable``, ``tls-verification-disabled``,
+  ``host-key-verification-disabled`` and ``model-remote-code``, in shell
+  files and in Dockerfile ``RUN`` and workflow ``run:`` scripts (one
+  finding source; the ``ci``, ``docker`` and ``shell`` packs do not report
+  these). A few configuration rules read their own files (Firebase rules,
+  Spring Boot ``application`` properties, ``package.json`` scripts).
+  Markdown is not read (fenced examples are documentation).
 - File classes: every class (SPEC 5.4), since a test helper, ``conftest.py``
   or vendored library runs as much as source does. In ``test`` and ``docs``
   files and inside in-file test regions (Go test functions) every hit is
@@ -2815,6 +2819,93 @@ def eval_(ctx: FileContext) -> Iterator[Hit]:
 
 # --- security/unsafe-deserialization -------------------------------------------------------------
 
+
+def _py_import_alts(tree: ast.Module) -> dict[str, frozenset[str]]:
+    """Local name to every qualified name an import binds it to (``try``/``except`` imports)."""
+    names: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname:
+                    names.setdefault(a.asname, set()).add(a.name)
+                else:
+                    top = a.name.split(".", 1)[0]
+                    names.setdefault(top, set()).add(top)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                names.setdefault(a.asname or a.name, set()).add(f"{node.module}.{a.name}")
+    return {k: frozenset(v) for k, v in names.items()}
+
+
+class _PyModule(dict[str, ast.expr]):
+    """Module constants, plus the values of assignments that run unconditionally."""
+
+    straight: frozenset[int] = frozenset()
+
+
+def _py_module_values(tree: ast.Module) -> _PyModule:
+    """Module-level names bound once by a plain assignment and never rebound or shadowed.
+
+    ``straight`` holds the value nodes of assignments made directly in a
+    module or function body (not under ``if``, ``try``, loops or ``with``):
+    only those are trusted when a scope binding is followed.
+    """
+    stores: dict[str, int] = {}
+    params: set[str] = set()
+    straight: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            stores[node.id] = stores.get(node.id, 0) + 1
+        elif isinstance(node, ast.arg):
+            params.add(node.arg)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            params.update(node.names)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+            for stmt in node.body:
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                    straight.add(id(stmt.value))
+    out = _PyModule()
+    out.straight = frozenset(straight)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target, value = node.target, node.value
+        else:
+            continue
+        if isinstance(target, ast.Name) and stores.get(target.id) == 1 and target.id not in params:
+            out[target.id] = value
+    return out
+
+
+def _py_values(
+    node: ast.AST, env: _PyEnv | None, module: dict[str, ast.expr], depth: int = 0
+) -> list[ast.AST]:
+    """What a name holds: its scope binding if made unconditionally, else a module constant.
+
+    Returns ``[node]`` when the name cannot be followed (a parameter, a
+    binding made under a branch or loop, or anything not a name).
+    """
+    if isinstance(node, ast.Name) and depth < 3:
+        values = env.get(node.id) if env is not None else None
+        straight = getattr(module, "straight", None)
+        if values and straight is not None and not all(id(v) in straight for v in values):
+            return [node]
+        if not values and node.id in module:
+            values = [module[node.id]]
+        if values:
+            out: list[ast.AST] = []
+            for v in values[:8]:
+                out.extend(_py_values(v, None, module, depth + 1))
+            return out
+    return [node]
+
+
+def _py_is_false(node: ast.AST, env: _PyEnv | None, module: dict[str, ast.expr]) -> bool:
+    values = _py_values(node, env, module)
+    return all(_py_is_const(v, False) for v in values)
+
+
 _PY_UNPICKLE = frozenset(
     {
         "pickle.load",
@@ -2859,35 +2950,128 @@ def _py_roundtrip(arg: ast.AST | None) -> bool:
     return False
 
 
+def _yaml_loader_names(
+    node: ast.AST,
+    alts: dict[str, frozenset[str]],
+    env: _PyEnv | None,
+    module: dict[str, ast.expr],
+    depth: int = 0,
+) -> set[str] | None:
+    """Class names a ``Loader=`` value may stand for; ``None`` when it cannot be told."""
+    if depth > 4:
+        return None
+    if isinstance(node, ast.Attribute):
+        return {node.attr}
+    if isinstance(node, ast.Call) and _py_dotted(node.func) == "getattr" and len(node.args) >= 2:
+        attr = _py_str(node.args[1])
+        if attr is None:
+            return None
+        names = {attr}
+        if len(node.args) >= 3:
+            other = _yaml_loader_names(node.args[2], alts, env, module, depth + 1)
+            if other is None:
+                return None
+            names |= other
+        return names
+    if isinstance(node, ast.Name):
+        values = _py_values(node, env, module)
+        if values != [node]:
+            out: set[str] = set()
+            for v in values:
+                names = _yaml_loader_names(v, alts, None, module, depth + 1)
+                if names is None:
+                    return None
+                out |= names
+            return out
+        if node.id in alts:
+            return {q.rsplit(".", 1)[-1] for q in alts[node.id]}
+        return {node.id}
+    return None
+
+
+def _ruamel_unsafe(call: ast.Call, qual: str) -> bool:
+    if not (qual == "ruamel.yaml.YAML" or qual.endswith("ruamel.yaml.YAML")):
+        return False
+    typ = _py_kw(call, "typ")
+    values = typ.elts if isinstance(typ, (ast.List, ast.Tuple)) else [typ]
+    return any(_py_str(v) == "unsafe" for v in values if v is not None)
+
+
 def _deser_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+    alts = _py_import_alts(tree)
+    module = _py_module_values(tree)
+    for node, env in _py_scoped_calls(tree):
+        if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
+        hit: Hit | None
         if qual in _PY_UNPICKLE:
             if _py_roundtrip(_py_arg(node, 0, "file", "data", "stream")):
                 continue
             hit = _py_hit(f, node, f"{qual}() can run code while it reads untrusted data", qual)
         elif qual in ("yaml.load", "yaml.load_all"):
             loader = _py_arg(node, 1, "Loader")
-            loader_name = None if loader is None else (_py_dotted(loader) or "").rsplit(".", 1)[-1]
-            if loader_name is None or loader_name in _YAML_UNSAFE:
+            names = {"Loader"} if loader is None else _yaml_loader_names(loader, alts, env, module)
+            if names is None:
+                continue
+            if names & _YAML_UNSAFE:
                 hit = _py_hit(
                     f, node, f"{qual}() without a safe loader can construct any object", qual
                 )
-            elif loader_name == "FullLoader":
+            elif "FullLoader" in names:
                 hit = _py_hit(
                     f, node, f"{qual}() with FullLoader constructs Python objects", qual, weak=True
                 )
             else:
                 continue
+        elif qual in ("yaml.full_load", "yaml.full_load_all"):
+            hit = _py_hit(f, node, f"{qual}() constructs Python objects", qual, weak=True)
+        elif _ruamel_unsafe(node, qual):
+            hit = _py_hit(
+                f, node, "ruamel YAML(typ='unsafe') constructs any Python object", "ruamel unsafe"
+            )
+        elif "keras" in qual and qual.endswith("load_model"):
+            safe_mode = _py_kw(node, "safe_mode")
+            if safe_mode is None or not _py_is_false(safe_mode, env, module):
+                continue
+            hit = _py_hit(
+                f, node, "load_model(safe_mode=False) runs Lambda-layer code", "keras unsafe"
+            )
+        elif "keras" in qual and qual.endswith("enable_unsafe_deserialization"):
+            hit = _py_hit(
+                f, node, "Keras unsafe deserialization turned on for the process", "keras unsafe"
+            )
+        elif qual == "torch.load" and (
+            (w := _py_kw(node, "weights_only")) is not None and _py_is_false(w, env, module)
+        ):
+            hit = _py_hit(f, node, "torch.load(weights_only=False) unpickles its input", qual)
         elif qual in _PY_WEAK_DESER or (
             qual == "numpy.load" and _py_is_const(_py_kw(node, "allow_pickle"), True)
         ):
             if qual == "torch.load" and _py_is_const(_py_kw(node, "weights_only"), True):
                 continue
             hit = _py_hit(f, node, f"{qual}() unpickles its input", qual, weak=True)
+        elif _py_is_const(_py_kw(node, "allow_dangerous_deserialization"), True):
+            hit = _py_hit(
+                f,
+                node,
+                "Index loaded with allow_dangerous_deserialization=True unpickles its file",
+                "allow_dangerous_deserialization",
+                weak=True,
+            )
+        elif (
+            qual.startswith(("langchain_core.load.", "langchain.load."))
+            and qual.rsplit(".", 1)[-1] in ("load", "loads")
+            and _py_is_const(_py_kw(node, "secrets_from_env"), True)
+        ):
+            hit = _py_hit(
+                f,
+                node,
+                "LangChain load with secrets_from_env=True lets the data read environment secrets",
+                "langchain secrets_from_env",
+                weak=True,
+            )
         else:
             continue
         if hit is not None:
@@ -2926,6 +3110,29 @@ _DESER_PATS = (
         file_lacks=("ObjectInputFilter", "setObjectInputFilter"),
         check=_not_import,
     ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*enableDefaultTyping(?:AsProperty)?\s*\(|\.\s*activateDefaultTyping(?:AsProperty)?\s*\([^;]{0,400}?\bLaissezFaireSubTypeValidator\b"
+        ),
+        "Jackson default typing lets the JSON name any class to build",
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bload(?:All)?\s*\([^;]{0,400}?\bDEFAULT_FULL_SCHEMA\b"),
+        "js-yaml load with the full schema can build functions from the document",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\btorch\.load\s*\([^;]{0,400}?\bweights_only\s*=\s*False\b"),
+        "torch.load(weights_only=False) unpickles its input",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bload_model\s*\([^;]{0,400}?\bsafe_mode\s*=\s*False\b"),
+        "load_model(safe_mode=False) runs Lambda-layer code",
+        file_has=("keras",),
+    ),
 )
 
 _WEAK_DESER_PATS = (
@@ -2949,6 +3156,57 @@ _WEAK_DESER_PATS = (
             r"\b(?:dill|cloudpickle|jsonpickle)\.(?:loads?|decode)\s*\(|\b(?:joblib|torch)\.load\s*\(|\bpd\.read_pickle\s*\(|\bshelve\.open\s*\("
         ),
         "Loader that unpickles its input",
+        unless=re.compile(r"\bweights_only\s*=\s*(?:False|True)\b"),
+        weak=True,
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\byaml\.full_load(?:_all)?\s*\(|\ballow_dangerous_deserialization\s*=\s*True\b"
+        ),
+        "Loader that constructs Python objects or unpickles its input",
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\.\s*activateDefaultTyping(?:AsProperty)?\s*\("),
+        "Jackson default typing lets the JSON name classes; check the validator",
+        unless=re.compile(r"\bLaissezFaireSubTypeValidator\b"),
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bJsonTypeInfo\s*\.\s*Id\s*\.\s*(?:MINIMAL_)?CLASS\b|\buse\s*=\s*Id\s*\.\s*(?:MINIMAL_)?CLASS\b"
+        ),
+        "@JsonTypeInfo with a class id lets the JSON name the class to build",
+        check=_not_import,
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*setRegistrationRequired\s*\(\s*false\s*\)|\bisRegistrationRequired\s*=\s*false\b"
+        ),
+        "Kryo without required registration builds any class named in the data",
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bnew\s+(?:Hessian2?Input|BurlapInput)\s*\(|(?<![\w.])(?:Hessian2?Input|BurlapInput)\s*\("
+        ),
+        "Hessian and Burlap build any class named in the data",
+        unless=re.compile(r"\bclass\b"),
+        check=_not_import,
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\bnew\s+Yaml\s*\(\s*\)|(?<![\w.])Yaml\s*\(\s*\)"),
+        "SnakeYAML Yaml() without SafeConstructor can build classes named by tags",
+        file_lacks=("SafeConstructor",),
+        check=_not_import,
         weak=True,
     ),
 )
@@ -2971,13 +3229,24 @@ def unsafe_deserialization(ctx: FileContext) -> Iterator[Hit]:
 
     Error: ``pickle``/``cPickle``/``_pickle``/``marshal`` ``load``/``loads``/
     ``Unpickler``, ``yaml.unsafe_load`` and ``yaml.load``/``load_all`` with no
-    loader or an unsafe one (``Loader``, ``UnsafeLoader``, ``CLoader``), Java
-    ``new ObjectInputStream`` and Kotlin ``ObjectInputStream(...)``.
-    Warning: ``yaml.load`` with ``FullLoader``, ``dill``/``cloudpickle``/
-    ``joblib``/``torch.load`` (without ``weights_only=True``)/
-    ``pandas.read_pickle``/``shelve``/``jsonpickle``, ``numpy.load`` with
-    ``allow_pickle=True``, ``XMLDecoder``/XStream ``fromXML`` and
-    ``node-serialize``.
+    loader or an unsafe one (``Loader``, ``UnsafeLoader``, ``CLoader``; the
+    loader is followed through import aliases, variables, module constants
+    and ``getattr(yaml, ..., default)``), ruamel ``YAML(typ='unsafe')``,
+    Keras ``load_model(..., safe_mode=False)`` and
+    ``enable_unsafe_deserialization()``, ``torch.load(...,
+    weights_only=False)``, Java ``new ObjectInputStream`` and Kotlin
+    ``ObjectInputStream(...)``, Jackson ``enableDefaultTyping`` and
+    ``activateDefaultTyping`` with ``LaissezFaireSubTypeValidator``, js-yaml
+    ``load`` with ``DEFAULT_FULL_SCHEMA``.
+    Warning: ``yaml.load`` with ``FullLoader`` and ``yaml.full_load``,
+    ``dill``/``cloudpickle``/``joblib``/``torch.load`` (without
+    ``weights_only``)/``pandas.read_pickle``/``shelve``/``jsonpickle``,
+    ``numpy.load`` with ``allow_pickle=True``, LangChain loaders with
+    ``allow_dangerous_deserialization=True`` or ``secrets_from_env=True``,
+    ``XMLDecoder``/XStream ``fromXML``, ``node-serialize``, other Jackson
+    default typing, ``@JsonTypeInfo(use = Id.CLASS)``, Kryo without
+    required registration, Hessian/Burlap input and SnakeYAML ``Yaml()``
+    without ``SafeConstructor``.
 
     Ignores: safe YAML loaders (``SafeLoader``, ``CSafeLoader``,
     ``BaseLoader``) and custom loader names, pickle round trips
@@ -3044,59 +3313,126 @@ def _py_http_call(call: ast.Call, imports: dict[str, str]) -> bool:
     return isinstance(call.func, ast.Attribute) and call.func.attr in _HTTP_ATTRS
 
 
+_TLS_ENV_PY = {
+    "CURL_CA_BUNDLE": ("",),
+    "REQUESTS_CA_BUNDLE": ("",),
+    "PYTHONHTTPSVERIFY": ("0",),
+    "GIT_SSL_NO_VERIFY": ("1", "true", "True", "TRUE"),
+    "NODE_TLS_REJECT_UNAUTHORIZED": ("0",),
+}
+
+
+def _py_cert_none(node: ast.AST, env: _PyEnv | None, module: dict[str, ast.expr]) -> bool:
+    """``ssl.CERT_NONE`` written as an attribute, an imported name, its value 0 or its name."""
+    for v in _py_values(node, env, module):
+        if isinstance(v, ast.Attribute) and v.attr == "CERT_NONE":
+            continue
+        if isinstance(v, ast.Name) and v.id == "CERT_NONE":
+            continue
+        if _py_str(v) in ("CERT_NONE", "none"):
+            continue
+        if isinstance(v, ast.Constant) and v.value == 0 and not isinstance(v.value, bool):
+            continue
+        return False
+    return True
+
+
+def _py_env_write(node: ast.AST, imports: dict[str, str]) -> tuple[ast.AST, str] | None:
+    """An ``os.environ`` write (item, ``update``, ``setdefault``, ``putenv``) turning TLS off."""
+    pairs: list[tuple[ast.AST | None, ast.AST | None]] = []
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        t = node.targets[0]
+        if isinstance(t, ast.Subscript) and _py_qual(t.value, imports) == "os.environ":
+            pairs.append((t.slice, node.value))
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        qual = _py_qual(node.func, imports) or ""
+        if qual in ("os.environ.setdefault", "os.putenv") and len(node.args) >= 2:
+            pairs.append((node.args[0], node.args[1]))
+        elif qual == "os.environ.update":
+            for arg in node.args[:1]:
+                if isinstance(arg, ast.Dict):
+                    pairs.extend(zip(arg.keys, arg.values, strict=True))
+            pairs.extend((ast.Constant(kw.arg), kw.value) for kw in node.keywords if kw.arg)
+    for key, value in pairs:
+        name = _py_str(key) if key is not None else None
+        if name in _TLS_ENV_PY and value is not None and _py_str(value) in _TLS_ENV_PY[name]:
+            return node, f"{name}={_py_str(value)!r}"
+    return None
+
+
+def _py_kwargs_dicts(
+    call: ast.Call, env: _PyEnv | None, module: dict[str, ast.expr]
+) -> Iterator[ast.Dict]:
+    for kw in call.keywords:
+        if kw.arg is None:
+            for v in _py_values(kw.value, env, module):
+                if isinstance(v, ast.Dict):
+                    yield v
+
+
+def _tls_python_call(
+    call: ast.Call,
+    env: _PyEnv,
+    imports: dict[str, str],
+    module: dict[str, ast.expr],
+) -> tuple[ast.AST, str] | None:
+    for kw in call.keywords:
+        if kw.arg in ("verify", "verify_ssl") and _py_is_false(kw.value, env, module):
+            if _py_http_call(call, imports):
+                return kw, f"{kw.arg}=False"
+        elif kw.arg == "ssl" and _py_is_const(kw.value, False):
+            qual = _py_qual(call.func, imports) or ""
+            if qual.startswith("aiohttp") or (
+                isinstance(call.func, ast.Attribute) and call.func.attr in _HTTP_ATTRS
+            ):
+                return kw, "ssl=False"
+        elif kw.arg == "cert_reqs" and _py_cert_none(kw.value, env, module):
+            return kw, "cert_reqs=CERT_NONE"
+    if _py_http_call(call, imports):
+        for d in _py_kwargs_dicts(call, env, module):
+            for k, v in zip(d.keys, d.values, strict=True):
+                if _py_str(k) in ("verify", "verify_ssl") and _py_is_const(v, False):
+                    return call, f"{_py_str(k)}=False"
+    return _py_env_write(call, imports)
+
+
 def _tls_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
+    module = _py_module_values(tree)
     http_module = any(v.split(".", 1)[0] in _HTTP_ROOTS for v in imports.values())
+    found: list[tuple[ast.AST, str, bool]] = []
+    for call, env in _py_scoped_calls(tree):
+        if _py_touches(f, call):
+            got = _tls_python_call(call, env, imports, module)
+            if got is not None:
+                found.append((*got, False))
     for node in ast.walk(tree):
-        if not _py_touches(f, node):
+        if isinstance(node, ast.Call) or not _py_touches(f, node):
             continue
-        found: tuple[ast.AST, str] | None = None
-        weak = False
-        if isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if kw.arg in ("verify", "verify_ssl") and _py_is_const(kw.value, False):
-                    if _py_http_call(node, imports):
-                        found = (kw, f"{kw.arg}=False")
-                elif kw.arg == "ssl" and _py_is_const(kw.value, False):
-                    qual = _py_qual(node.func, imports) or ""
-                    if qual.startswith("aiohttp") or (
-                        isinstance(node.func, ast.Attribute) and node.func.attr in _HTTP_ATTRS
-                    ):
-                        found = (kw, "ssl=False")
-                elif kw.arg == "cert_reqs":
-                    v = kw.value
-                    if (isinstance(v, ast.Attribute) and v.attr == "CERT_NONE") or _py_str(v) in (
-                        "CERT_NONE",
-                        "none",
-                    ):
-                        found = (kw, "cert_reqs=CERT_NONE")
-        elif isinstance(node, ast.Attribute) and node.attr == "_create_unverified_context":
-            found = (node, "ssl._create_unverified_context")
+        if isinstance(node, ast.Attribute) and node.attr == "_create_unverified_context":
+            found.append((node, "ssl._create_unverified_context", False))
         elif isinstance(node, ast.Assign) and len(node.targets) == 1:
             t = node.targets[0]
-            if isinstance(t, ast.Attribute):
+            env_write = _py_env_write(node, imports)
+            if env_write is not None:
+                found.append((*env_write, False))
+            elif isinstance(t, ast.Attribute):
                 if t.attr == "check_hostname" and _py_is_const(node.value, False):
-                    found = (node, "check_hostname = False")
-                    weak = True
-                elif (
-                    t.attr == "verify_mode"
-                    and isinstance(node.value, ast.Attribute)
-                    and node.value.attr == "CERT_NONE"
-                ):
-                    found = (node, "verify_mode = CERT_NONE")
-                elif t.attr == "verify" and _py_is_const(node.value, False):
+                    found.append((node, "check_hostname = False", True))
+                elif t.attr == "verify_mode" and _py_cert_none(node.value, None, module):
+                    found.append((node, "verify_mode = CERT_NONE", False))
+                elif t.attr == "verify" and _py_is_false(node.value, None, module):
                     receiver = (_py_dotted(t.value) or "").lower()
                     if http_module or any(w in receiver for w in ("session", "client", "http")):
-                        found = (node, "verify = False")
-        if found is None:
-            continue
-        at, evidence = found
+                        found.append((node, "verify = False", False))
+    for at, evidence, weak in found:
         what = "Host name verification" if weak else "TLS certificate verification"
         hit = _py_hit(f, at, f"{what} is disabled ({evidence})", evidence, weak=weak)
         if hit is not None:
             yield hit
 
 
+_RUST = frozenset({"rust"})
 _GO_OWN_VERIFY = ("VerifyPeerCertificate", "VerifyConnection")
 _TLS_PATS = (
     _Pat(
@@ -3121,13 +3457,23 @@ _TLS_PATS = (
     ),
     _Pat(
         _JS,
-        re.compile(r"\brejectUnauthorized\s*:\s*false\b|\bstrictSSL\s*:\s*false\b"),
+        re.compile(
+            r"[\"'`]?\b(?:rejectUnauthorized|strictSSL)[\"'`]?\s*:\s*(?:false\b|!1\b|!!0\b|0(?![\w.]))"
+        ),
         "TLS certificate verification is disabled",
+        view="text",
     ),
     _Pat(
         _JS,
         re.compile(
-            r"\bprocess\.env(?:\.NODE_TLS_REJECT_UNAUTHORIZED|\[\s*[\"'`]NODE_TLS_REJECT_UNAUTHORIZED[\"'`]\s*\])\s*=\s*(?:[\"'`]0[\"'`]|0\b)"
+            r"\bcheckServerIdentity\s*:\s*(?:(?:async\s+)?(?:\(\s*[\w$\s,]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:undefined\b|null\b|void\s+0\b|\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})|function\s*[\w$]{0,40}\s*\([\w$\s,]{0,80}\)\s*\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})"
+        ),
+        "Host name verification accepts every certificate name",
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bprocess\.env(?:\.NODE_TLS_REJECT_UNAUTHORIZED|\[\s*[\"'`]NODE_TLS_REJECT_UNAUTHORIZED[\"'`]\s*\])\s*=\s*(?:[\"'`]0[\"'`]|0\b)|[\"'`]?\bNODE_TLS_REJECT_UNAUTHORIZED[\"'`]?\s*:\s*(?:[\"'`]0[\"'`]|0(?![\w.]))"
         ),
         "TLS certificate verification is disabled for the whole process",
         view="text",
@@ -3168,17 +3514,53 @@ _TLS_PATS = (
         "Trust manager accepts every certificate",
         extend=400,
     ),
+    _Pat(
+        _RUST,
+        re.compile(
+            r"\.\s*danger_accept_invalid_(?:certs|hostnames)\s*\(\s*true\s*\)|\bSslVerifyMode\s*::\s*NONE\b"
+        ),
+        "TLS certificate or host name verification is disabled",
+        unless=re.compile(r"\A\s*(?:pub\s+)?use\b"),
+    ),
+    _Pat(
+        _RUST,
+        re.compile(
+            r"\.\s*dangerous\s*\(\s*\)\s*\.\s*set_certificate_verifier\s*\(|\bwith_custom_certificate_verifier\s*\("
+        ),
+        "Default certificate verification is replaced; check the custom verifier",
+        weak=True,
+    ),
 )
 
 _SHELL_TLS = re.compile(
-    r"\bhttp\.sslVerify(?:=|\s+)false\b|\bGIT_SSL_NO_VERIFY=[\"']?(?:1|true)\b|"
+    r"\bhttp\.sslVerify(?:=|\s+)[\"']?false\b|\bGIT_SSL_NO_VERIFY=[\"']?(?:1|true)\b|"
     r"\bNODE_TLS_REJECT_UNAUTHORIZED=[\"']?0\b|\bPYTHONHTTPSVERIFY=[\"']?0\b|"
-    r"--insecure-skip-tls-verify(?:=true)?(?![=\w-])|\bstrict-ssl\s+false\b|--no-check-certificate\b",
+    r"--insecure-skip-tls-verify(?:=true)?(?![=\w-])|\bstrict-ssl(?:\s+|=)[\"']?false\b|"
+    r"--no-check-certificate\b|\bNPM_CONFIG_STRICT_SSL=[\"']?false\b|"
+    r"--trusted-host(?:=|\s+)[\"']?[\w.$-]|\bglobal\.trusted-host\b|\bPIP_TRUSTED_HOST=[\"']?[\w.$-]|"
+    r"--no-verify-ssl\b|\bssl_verify\s+[\"']?(?:false|no)\b|--tls-verify=false\b|"
+    r"\bauth/disable_ssl_validation\s+[\"']?true\b",
     re.I,
 )
 _SHELL_LOCAL = re.compile(r"\blocalhost\b|\b127\.0\.0\.1\b|\[::1\]")
-_SHELL_COMMAND = re.compile(r"(?<![\w./-])(curl|chmod|mkdir|install)(?=[ \t])")
+_SHELL_COMMAND = re.compile(
+    r"(?<![\w./-])(?:\.{0,2}/(?:[\w.+-]{1,64}/){0,8})?(curl|chmod|mkdir|install|umask)(?=[ \t])"
+)
 _SHELL_END = re.compile(r"[;&|\n)`]")
+_URL_HOST = re.compile(
+    r"\b[A-Za-z][\w+.-]{0,15}://(?:[^\s/@'\"]{0,200}@)?(\[[0-9A-Fa-f:.]{2,45}\]|[^\s/:'\"?#\]]{1,253})"
+)
+_LOOPBACK = re.compile(
+    r"\A(?:localhost|[\w.-]{1,200}\.localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)\Z", re.I
+)
+
+
+def _local_only(text: str) -> bool:
+    """Does the command only talk to this machine? Judged by its URLs' hosts when it has URLs."""
+    hosts = [m.group(1) for m in _URL_HOST.finditer(text)]
+    if hosts:
+        return all(_LOOPBACK.match(h) for h in hosts)
+    return bool(_SHELL_LOCAL.search(text))
 
 
 def _shell_tokens(code: str, start: int) -> list[tuple[int, str]]:
@@ -3191,37 +3573,268 @@ def _shell_tokens(code: str, start: int) -> list[tuple[int, str]]:
 _SHELL_TOKEN = re.compile(r"\S{1,400}")
 
 
-def _tls_shell(f: _File) -> Iterator[Hit]:
-    for stmt in f.statements():
-        view = f.view(stmt)
-        if _SHELL_LOCAL.search(view.text):
-            continue
-        m = _SHELL_TLS.search(view.text)
-        if m and _code_start(view, m.start()):
-            hit = f.stmt_hit(
-                view, m.start(), "TLS certificate verification is disabled", m.group(0)
+@dataclass(slots=True)
+class _ShUnit:
+    """One shell statement: masked code, text (comments blanked) and its file lines.
+
+    ``view`` is set for a statement of the file itself (exact columns);
+    statements of embedded scripts map offsets to lines with ``line_of``.
+    """
+
+    code: str
+    text: str
+    lo: int
+    hi: int
+    line_of: Callable[[int], int]
+    view: _View | None = None
+
+    def code_start(self, index: int) -> bool:
+        if index >= len(self.code):
+            return False
+        c = self.code[index]
+        return c == self.text[index] and not c.isspace()
+
+    def words(self, start: int) -> list[tuple[int, str]]:
+        """Words of the command from ``start`` (strings kept whole and unquoted)."""
+        end = _SHELL_END.search(self.code, start)
+        stop = min(end.start() if end else len(self.code), start + 1000)
+        out: list[tuple[int, str]] = []
+        for m in _SHELL_TOKEN.finditer(self.text, start, stop):
+            word = m.group(0)
+            if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
+                word = word[1:-1]
+            out.append((m.start(), word))
+        return out
+
+
+_GH_EXPR = re.compile(r"\$\{\{[^}\n]{0,500}\}\}")
+
+
+def _sh_lexed(text: str) -> tuple[str, str, object]:
+    """Masked code and the comment-blanked text of a shell script, and its lexing."""
+    from codeveto import lexers
+
+    work = _GH_EXPR.sub(lambda m: "Q" * len(m.group(0)), text)
+    lexed = lexers.lex(work, "shell")
+    masked = lexers.mask(work, lexed)
+    _, comments = lexers.flatten(lexed)
+    chars = list(work)
+    for c in comments:
+        for i in range(c.start, min(c.end, len(chars))):
+            if chars[i] not in "\r\n":
+                chars[i] = " "
+    return masked, "".join(chars), lexed
+
+
+def _sh_units(f: _File) -> Iterator[_ShUnit]:
+    """Touched shell statements of a shell file, or of workflow ``run:`` and Dockerfile ``RUN``."""
+    if f.lang == "shell":
+        index = f.ctx.line_index
+        for stmt in f.statements():
+            view = f.view(stmt)
+            yield _ShUnit(
+                view.code,
+                view.text,
+                stmt.start_line,
+                stmt.end_line,
+                lambda i, base=stmt.start: index.position(base + i)[0],
+                view,
             )
+        return
+    from codeveto.statements import split
+
+    for e in f.ctx.embedded_scripts():
+        if e.language != "shell" or not e.text:
+            continue
+        if f.first_changed(e.start_line, e.end_line) is None:
+            continue
+        masked, text, lexed = _sh_lexed(e.text)
+        work = _GH_EXPR.sub(lambda m: "Q" * len(m.group(0)), e.text)
+        for stmt in split(work, "shell", lexed, masked):  # type: ignore[arg-type]
+            lo, hi = e.line_of(stmt.start), e.line_of(max(stmt.end - 1, stmt.start))
+            if f.first_changed(lo, hi) is None:
+                continue
+            yield _ShUnit(
+                masked[stmt.start : stmt.end],
+                text[stmt.start : stmt.end],
+                lo,
+                hi,
+                lambda i, base=stmt.start, e=e: e.line_of(base + i),
+            )
+
+
+def _sh_hit(
+    f: _File, u: _ShUnit, pos: int, message: str, evidence: str, *, weak: bool = False
+) -> Hit | None:
+    if u.view is not None:
+        return f.stmt_hit(u.view, pos, message, evidence, weak=weak)
+    line = u.line_of(pos)
+    at = f.first_changed(line, u.hi) or f.first_changed(u.lo, line - 1)
+    if at is None:
+        return None
+    if f.ctx.file_class in _CAPPED_CLASSES:
+        weak = True
+    return Hit(
+        at, message=message, evidence=_norm(evidence), severity=Severity.WARNING if weak else None
+    )
+
+
+def _text_unit(text: str, line: int) -> _ShUnit:
+    masked, view_text, _ = _sh_lexed(text)
+    return _ShUnit(masked, view_text, line, line, lambda _i: line)
+
+
+_CURLRC_WRITE = re.compile(r"(?<![\w-])(?:--)?insecure(?![\w-])|(?<![\w-])-k(?![\w-])")
+
+
+def _tls_unit(f: _File, u: _ShUnit) -> Iterator[Hit]:
+    if _local_only(u.text):
+        return
+    m = _SHELL_TLS.search(u.text)
+    while m and not u.code_start(m.start()):
+        m = _SHELL_TLS.search(u.text, m.end())
+    if m:
+        hit = _sh_hit(f, u, m.start(), "TLS certificate verification is disabled", m.group(0))
+        if hit is not None:
+            yield hit
+        return
+    if ".curlrc" in u.text and re.search(r"\b(?:echo|printf|tee)\b", u.code):
+        w = _CURLRC_WRITE.search(u.text)
+        if w:
+            hit = _sh_hit(f, u, w.start(), "curl configured to skip TLS verification", ".curlrc")
             if hit is not None:
                 yield hit
+            return
+    for c in _SHELL_COMMAND.finditer(u.code):
+        if c.group(1) != "curl":
             continue
-        for c in _SHELL_COMMAND.finditer(view.code):
-            if c.group(1) != "curl":
+        for pos, tok in _shell_tokens(u.code, c.end()):
+            if tok == "--insecure" or re.fullmatch(r"-[A-Za-z]{0,12}k[A-Za-z]{0,12}", tok):
+                hit = _sh_hit(
+                    f, u, pos, "curl skips TLS certificate verification", "curl --insecure"
+                )
+                if hit is not None:
+                    yield hit
+                return
+
+
+_DOCKER_ENV_LINE = re.compile(r"\A\s*(?:ENV|ARG)\s", re.I)
+_TLS_ENV_VALUES = {
+    "NODE_TLS_REJECT_UNAUTHORIZED": re.compile(r"0"),
+    "PYTHONHTTPSVERIFY": re.compile(r"0"),
+    "GIT_SSL_NO_VERIFY": re.compile(r"1|true", re.I),
+    "NPM_CONFIG_STRICT_SSL": re.compile(r"false", re.I),
+    "PIP_TRUSTED_HOST": re.compile(r"[\w.$-]{1,253}(?:\s{1,4}[\w.$-]{1,253}){0,8}"),
+}
+_DOCKER_TLS_ENV = re.compile(
+    r"\b(NODE_TLS_REJECT_UNAUTHORIZED|PYTHONHTTPSVERIFY|GIT_SSL_NO_VERIFY|NPM_CONFIG_STRICT_SSL|"
+    r"PIP_TRUSTED_HOST)(?:=|\s+)[\"']?([^\s\"']{1,253})",
+    re.I,
+)
+
+
+def _tls_dockerfile_env(f: _File) -> Iterator[Hit]:
+    for stmt in f.statements():
+        if not _DOCKER_ENV_LINE.match(stmt.masked):
+            continue
+        view = f.view(stmt)
+        for m in _DOCKER_TLS_ENV.finditer(view.text):
+            name = m.group(1).upper()
+            if _TLS_ENV_VALUES[name].fullmatch(m.group(2)):
+                hit = f.stmt_hit(
+                    view, m.start(), "TLS certificate verification is disabled", m.group(0)
+                )
+                if hit is not None:
+                    yield hit
+                break
+
+
+def _yaml_maps(node: object, limit: int = 20000) -> Iterator[object]:
+    from codeveto.yamlish import YamlMap, YamlSeq
+
+    stack = [node]
+    seen = 0
+    while stack and seen < limit:
+        n = stack.pop()
+        seen += 1
+        if isinstance(n, YamlMap):
+            yield n
+            stack.extend(e.value for e in n.entries if e.value is not None)
+        elif isinstance(n, YamlSeq):
+            stack.extend(i for i in n.items if i is not None)
+
+
+def _tls_workflow_env(f: _File) -> Iterator[Hit]:
+    from codeveto.yamlish import YamlMap, YamlScalar
+
+    result = f.ctx.yaml
+    if result is None:
+        return
+    for doc in result.documents:
+        for owner in _yaml_maps(doc.root):
+            env = owner.get("env") if isinstance(owner, YamlMap) else None
+            if not isinstance(env, YamlMap):
                 continue
-            for pos, tok in _shell_tokens(view.code, c.end()):
-                if tok == "--insecure" or re.fullmatch(r"-[A-Za-z]{0,12}k[A-Za-z]{0,12}", tok):
-                    hit = f.stmt_hit(
-                        view, pos, "curl skips TLS certificate verification", "curl --insecure"
+            for entry in env.entries:
+                name = entry.key_text.upper()
+                value = entry.value
+                if name not in _TLS_ENV_VALUES or not isinstance(value, YamlScalar):
+                    continue
+                if not _TLS_ENV_VALUES[name].fullmatch(value.value.strip()):
+                    continue
+                at = f.first_changed(entry.key_line, value.end_line)
+                if at is not None:
+                    yield Hit(
+                        at,
+                        message="TLS certificate verification is disabled",
+                        evidence=f"{name}={value.value.strip()}",
                     )
-                    if hit is not None:
-                        yield hit
-                    break
+
+
+_JSON_PAIR = re.compile(r"\A\s*\"((?:[^\"\\]|\\.){1,200})\"\s*:\s*\"((?:[^\"\\]|\\.){1,4000})\"")
+
+
+def _package_scripts(f: _File) -> Iterator[tuple[int, str]]:
+    """``(line, command)`` of each changed ``package.json`` script."""
+    import json
+
+    data = f.ctx.json
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return
+    values = {v for v in scripts.values() if isinstance(v, str)}
+    for number, text in f.ctx.changed_lines():
+        m = _JSON_PAIR.match(text)
+        if not m:
+            continue
+        try:
+            value = json.loads(f'"{m.group(2)}"')
+        except ValueError:
+            continue
+        if value in values:
+            yield number, value
+
+
+_CURLRC_LINE = re.compile(r"\A\s*(?:--)?insecure\b|\A\s*-k\b")
+
+
+def _tls_curlrc(f: _File) -> Iterator[Hit]:
+    for number, text in f.ctx.changed_lines():
+        if text.at_line_start and _CURLRC_LINE.match(text):
+            yield Hit(
+                number, message="curl configured to skip TLS verification", evidence="insecure"
+            )
+
+
+def _basename(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
 
 
 @rule(
     id="security/tls-verification-disabled",
     severity="error",
     title="TLS certificate verification disabled",
-    languages=_CODE | _SHELL,
+    languages=_CODE | _SHELL | _RUST | {"dockerfile", "yaml", "json", "text"},
     rationale=(
         "Without certificate and host name checks anyone on the network path can impersonate "
         "the server and read or change the traffic."
@@ -3234,26 +3847,54 @@ def tls_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
 
     Python: ``verify=False``/``verify_ssl=False`` on HTTP clients (requests,
     httpx, aiohttp, urllib3, boto3, any ``.get``/``.post``/``Session``-like
-    call), aiohttp ``ssl=False``, ``cert_reqs=CERT_NONE``,
+    call; also through a variable, a module constant or a ``**`` dict),
+    aiohttp ``ssl=False``, ``cert_reqs=CERT_NONE``,
     ``ssl._create_unverified_context``, ``check_hostname = False``,
-    ``verify_mode = CERT_NONE``, ``session.verify = False``. JS/TS:
-    ``rejectUnauthorized: false``, ``strictSSL: false``,
-    ``NODE_TLS_REJECT_UNAUTHORIZED = "0"``. Go: ``InsecureSkipVerify: true``.
+    ``verify_mode = CERT_NONE`` (or ``0``), ``session.verify = False``, and
+    ``os.environ`` writes of ``CURL_CA_BUNDLE``/``REQUESTS_CA_BUNDLE`` to
+    empty or ``PYTHONHTTPSVERIFY`` to ``0``. JS/TS: ``rejectUnauthorized:
+    false`` (quoted key, ``0`` or ``!1`` too), ``strictSSL: false``,
+    ``checkServerIdentity`` returning nothing, ``NODE_TLS_REJECT_UNAUTHORIZED
+    = "0"`` (also as an env object key). Go: ``InsecureSkipVerify: true``.
     Java/Kotlin: ``NoopHostnameVerifier``, ``ALLOW_ALL_HOSTNAME_VERIFIER``,
     ``TrustAllStrategy``, ``InsecureTrustManagerFactory``, host name
-    verifiers returning ``true``, empty ``checkServerTrusted``. Shell: ``curl
-    -k``/``--insecure``, ``wget --no-check-certificate``, ``http.sslVerify
-    false``, ``GIT_SSL_NO_VERIFY``, ``--insecure-skip-tls-verify``, npm
-    ``strict-ssl false``.
+    verifiers returning ``true``, empty ``checkServerTrusted``. Rust:
+    ``danger_accept_invalid_certs(true)``/``hostnames``,
+    ``SslVerifyMode::NONE``; a custom rustls verifier is a warning. Shell
+    (shell files, Dockerfile ``RUN``, workflow ``run:`` and ``package.json``
+    scripts): ``curl -k``/``--insecure`` (any path to curl), ``wget
+    --no-check-certificate``, ``http.sslVerify false``,
+    ``GIT_SSL_NO_VERIFY``, ``--insecure-skip-tls-verify``, npm/yarn
+    ``strict-ssl false``, pip ``--trusted-host``, ``aws --no-verify-ssl``,
+    conda ``ssl_verify false``, ``--tls-verify=false``, gcloud
+    ``disable_ssl_validation``, ``insecure`` written to ``.curlrc``.
+    Dockerfile ``ENV``/``ARG`` and workflow ``env:`` setting
+    ``NODE_TLS_REJECT_UNAUTHORIZED=0``, ``PYTHONHTTPSVERIFY=0``,
+    ``GIT_SSL_NO_VERIFY``, ``NPM_CONFIG_STRICT_SSL=false`` or
+    ``PIP_TRUSTED_HOST``; ``insecure`` in a ``.curlrc``.
 
     Ignores: ``verify=False`` on non-HTTP calls (``jwt.decode`` is the JWT
     rule's), ``ssl=False`` on database drivers (that disables TLS, not
-    verification), shell commands aimed at ``localhost``/``127.0.0.1``,
-    ``import`` lines, and ``urllib3.disable_warnings``.
+    verification), shell commands whose URLs all point at
+    ``localhost``/``127.0.0.1`` (or that only mention it when they have no
+    URL), ``import`` lines, and ``urllib3.disable_warnings``.
     """
     f = _File(ctx)
-    if f.lang == "shell":
-        yield from _tls_shell(f)
+    if f.lang in ("shell", "dockerfile") or (f.lang == "yaml" and ctx.file_class == "workflow"):
+        for u in _sh_units(f):
+            yield from _tls_unit(f, u)
+        if f.lang == "dockerfile":
+            yield from _tls_dockerfile_env(f)
+        elif f.lang == "yaml":
+            yield from _tls_workflow_env(f)
+        return
+    if f.lang in ("yaml", "json", "text"):
+        name = _basename(ctx.path)
+        if f.lang == "json" and name == "package.json":
+            for number, command in _package_scripts(f):
+                yield from _tls_unit(f, _text_unit(command, number))
+        elif f.lang == "text" and name in (".curlrc", "_curlrc"):
+            yield from _tls_curlrc(f)
         return
     if f.lang == "python":
         tree = _py_tree(f)
@@ -3492,7 +4133,12 @@ def _world_writable(mode: int) -> bool:
     return bool(mode & 0o002) and not mode & 0o1000
 
 
-def _py_mode(node: ast.AST | None, depth: int = 0) -> int | None:
+def _py_mode(
+    node: ast.AST | None,
+    depth: int = 0,
+    env: _PyEnv | None = None,
+    module: dict[str, ast.expr] | None = None,
+) -> int | None:
     if node is None or depth > 8:
         return None
     if (
@@ -3502,10 +4148,22 @@ def _py_mode(node: ast.AST | None, depth: int = 0) -> int | None:
     ):
         return node.value
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitOr, ast.Add)):
-        left, right = _py_mode(node.left, depth + 1), _py_mode(node.right, depth + 1)
+        left = _py_mode(node.left, depth + 1, env, module)
+        right = _py_mode(node.right, depth + 1, env, module)
         if left is None or right is None:
             return None
         return left | right
+    if (
+        isinstance(node, ast.Call)
+        and _py_dotted(node.func) == "int"
+        and len(node.args) == 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value == 8
+    ):
+        text = _py_str(node.args[0])
+        if text is not None and re.fullmatch(r"0?[0-7]{1,4}", text.strip()):
+            return int(text.strip(), 8)
+        return None
     name = (
         node.attr
         if isinstance(node, ast.Attribute)
@@ -3513,22 +4171,86 @@ def _py_mode(node: ast.AST | None, depth: int = 0) -> int | None:
         if isinstance(node, ast.Name)
         else None
     )
-    return _STAT_BITS.get(name) if name else None
+    if name in _STAT_BITS:
+        return _STAT_BITS[name]
+    if isinstance(node, ast.Name) and module is not None:
+        values = _py_values(node, env, module)
+        if values != [node]:
+            modes = [_py_mode(v, depth + 1, None, module) for v in values]
+            ww = [m for m in modes if m is not None and _world_writable(m)]
+            return ww[0] if ww else next((m for m in modes if m is not None), None)
+    return None
+
+
+_PY_RUNNERS = frozenset({"run", "call", "check_call", "check_output", "Popen", "spawnv", "execv"})
+
+
+def _py_argv_chmod(call: ast.Call, imports: dict[str, str]) -> str | None:
+    """The world-writable mode of ``subprocess.run(["chmod", mode, path])``-style argv."""
+    qual = _py_qual(call.func, imports) or ""
+    if not (
+        qual.startswith(("subprocess.", "os.spawn", "os.exec", "asyncio.create_subprocess_exec"))
+        or (isinstance(call.func, ast.Attribute) and call.func.attr in _PY_RUNNERS)
+    ):
+        return None
+    if qual.startswith("asyncio.create_subprocess_exec"):
+        items: list[ast.expr] = list(call.args)
+    elif call.args and isinstance(call.args[0], (ast.List, ast.Tuple)):
+        items = list(call.args[0].elts)
+    elif len(call.args) > 1 and isinstance(call.args[1], (ast.List, ast.Tuple)):
+        items = list(call.args[1].elts)  # os.spawnv(mode, path, args) / os.execv(path, args)
+    else:
+        return None
+    words = [_py_str(i) for i in items[:16]]
+    if not words or words[0] is None or words[0].rsplit("/", 1)[-1] != "chmod":
+        return None
+    for word in words[1:]:
+        if word is None:
+            return None
+        if word.startswith("--") or re.fullmatch(r"-[Rvfch]{1,5}", word):
+            continue
+        return word if _shell_mode_ww(word) else None
+    return None
+
+
+def _umask_open(mask: int) -> bool:
+    """A umask that leaves new files writable by others (the others-write bit is cleared)."""
+    return not mask & 0o002
 
 
 def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+    module = _py_module_values(tree)
+    for node, env in _py_scoped_calls(tree):
+        if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
+        if qual == "os.umask":
+            mask = _py_mode(_py_arg(node, 0, "mask"), 0, env, module)
+            if mask is not None and _umask_open(mask):
+                hit = _py_hit(
+                    f,
+                    node,
+                    f"umask {mask:03o} lets files created later be world-writable",
+                    f"umask {mask:o}",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+            continue
+        argv_mode = _py_argv_chmod(node, imports)
+        if argv_mode is not None:
+            hit = _py_hit(f, node, f"chmod {argv_mode} lets every user write", f"chmod {argv_mode}")
+            if hit is not None:
+                yield hit
+            continue
         if qual in ("os.chmod", "os.lchmod", "os.fchmod"):
             mode_node = _py_arg(node, 1, "mode")
         elif isinstance(node.func, ast.Attribute) and node.func.attr in ("chmod", "lchmod"):
             mode_node = _py_kw(node, "mode") or (node.args[-1] if node.args else None)
         else:
             continue
-        mode = _py_mode(mode_node)
+        mode = _py_mode(mode_node, 0, env, module)
         if mode is None or not _world_writable(mode):
             continue
         hit = _py_hit(
@@ -3546,16 +4268,40 @@ _WW_SINKS = {
     "go": re.compile(r"\bos\.Chmod\s*\(|\.\s*Chmod\s*\("),
 }
 _WW_SINKS["typescript"] = _WW_SINKS["javascript"]
-_MODE_NUMBER = re.compile(r"\A\s*(?:0[oO]([0-7]{1,6})|0([0-7]{1,6})|([1-9]\d{0,5}))\s*\Z")
+_UMASK_SINKS = {
+    "javascript": re.compile(r"\bprocess\s*\.\s*umask\s*\("),
+    "go": re.compile(r"\b(?:syscall|unix)\s*\.\s*Umask\s*\("),
+}
+_UMASK_SINKS["typescript"] = _UMASK_SINKS["javascript"]
+_MODE_NUMBER = re.compile(r"\A\s*(?:0[oO]([0-7]{1,6})|0([0-7]{1,6})|([1-9]\d{0,5}|0))\s*\Z")
+_MODE_WRAP = re.compile(r"\A\s*(?:(?:os|fs)\s*\.\s*)?FileMode\s*\((.{1,80})\)\s*\Z", re.S)
+_MODE_NAME = re.compile(r"\A\s*([A-Za-z_$][\w$]{0,63})\s*\Z")
+_PARSE_OCTAL = re.compile(r"\A\s*(?:Number\s*\.\s*)?parseInt\s*\(\s*\x01\s*,\s*8\s*\)\s*\Z")
 
 
-def _text_mode(f: _File, view: _View, a: int, b: int) -> int | None:
+def _text_mode(
+    f: _File, view: _View, a: int, b: int, env: _Env | None = None, depth: int = 0
+) -> int | None:
     code = view.code[a:b]
+    wrap = _MODE_WRAP.match(code)
+    if wrap and depth < 4:
+        return _text_mode(f, view, a + wrap.start(1), a + wrap.end(1), env, depth + 1)
     e = _expr(f, view, a, b)
     if e.strings:
-        if e.rest.strip() == _S and re.fullmatch(r"0?[0-7]{3,4}", e.literal.strip()):
-            return int(e.literal.strip(), 8)
+        literal = e.literal.strip()
+        if re.fullmatch(r"0?[0-7]{3,4}", literal) and (
+            e.rest.strip() == _S or _PARSE_OCTAL.match(e.rest)
+        ):
+            return int(literal, 8)
         return None
+    name = _MODE_NAME.match(code)
+    if name and env is not None and depth < 3 and name.group(1) not in _STAT_BITS:
+        pieces = env.lookup(name.group(1))
+        if not pieces:
+            return None
+        modes = [_text_mode(f, f.view(p.stmt), p.start, p.end, None, depth + 1) for p in pieces]
+        ww = [m for m in modes if m is not None and _world_writable(m)]
+        return ww[0] if ww else next((m for m in modes if m is not None), None)
     total = 0
     for part in code.split("|"):
         part = part.strip()
@@ -3566,9 +4312,9 @@ def _text_mode(f: _File, view: _View, a: int, b: int) -> int | None:
             else:
                 total |= int(m.group(3))
             continue
-        name = re.split(r"[.\s]", part)[-1] if part else ""
-        if name in _STAT_BITS and re.fullmatch(r"[\w.]{1,64}", part):
-            total |= _STAT_BITS[name]
+        name_part = re.split(r"[.\s]", part)[-1] if part else ""
+        if name_part in _STAT_BITS and re.fullmatch(r"[\w.]{1,64}", part):
+            total |= _STAT_BITS[name_part]
             continue
         return None
     return total
@@ -3618,59 +4364,90 @@ def _shell_mode_ww(tok: str) -> bool:
     return writable and not sticky
 
 
-def _ww_shell(f: _File) -> Iterator[Hit]:
-    for stmt in f.statements():
-        view = f.view(stmt)
-        for c in _SHELL_COMMAND.finditer(view.code):
-            command = c.group(1)
-            if command == "curl":
-                continue
-            tokens = _shell_tokens(view.code, c.end())
-            found: tuple[int, str] | None = None
-            if command == "chmod":
-                for pos, tok in tokens:
-                    if tok.startswith("--") or re.fullmatch(r"-[Rvfch]{1,5}", tok):
-                        continue
-                    if _shell_mode_ww(tok):
-                        found = (pos, tok)
-                    break
-            else:
-                for i, (pos, tok) in enumerate(tokens):
-                    value = None
-                    if tok in ("-m", "-pm", "-mp", "-Dm") and i + 1 < len(tokens):
-                        pos, value = tokens[i + 1]
-                    elif tok.startswith("--mode="):
-                        value = tok[7:]
-                    elif re.fullmatch(r"-m[0-7]{3,4}", tok):
-                        value = tok[2:]
-                    if value is not None:
-                        if _shell_mode_ww(value):
-                            found = (pos, value)
-                        break
-            if found is not None:
-                hit = f.stmt_hit(
-                    view,
-                    found[0],
-                    f"{command} mode {found[1]} lets every user write",
-                    f"{command} {found[1]}",
-                )
-                if hit is not None:
-                    yield hit
+def _umask_word_open(word: str) -> bool:
+    if re.fullmatch(r"[0-7]{1,4}", word):
+        return _umask_open(int(word, 8))
+    return _shell_mode_ww(word)
+
+
+def _ww_unit(f: _File, u: _ShUnit) -> Iterator[Hit]:
+    for c in _SHELL_COMMAND.finditer(u.code):
+        command = c.group(1)
+        if command == "curl":
+            continue
+        words = u.words(c.end())
+        found: tuple[int, str] | None = None
+        weak = False
+        if command == "umask":
+            args = [(pos, w) for pos, w in words if not w.startswith("-")]
+            if args and _umask_word_open(args[0][1]):
+                found, weak = args[0], True
+        elif command == "chmod":
+            for pos, word in words:
+                if word.startswith("--") or re.fullmatch(r"-[Rvfch]{1,5}", word):
+                    continue
+                if _shell_mode_ww(word):
+                    found = (pos, word)
                 break
+        else:
+            for i, (pos, word) in enumerate(words):
+                value = None
+                if word in ("-m", "-pm", "-mp", "-Dm") and i + 1 < len(words):
+                    pos, value = words[i + 1]
+                elif word.startswith("--mode="):
+                    value = word[7:]
+                elif re.fullmatch(r"-m[0-7]{3,4}", word):
+                    value = word[2:]
+                if value is not None:
+                    if _shell_mode_ww(value):
+                        found = (pos, value)
+                    break
+        if found is not None:
+            message = (
+                f"umask {found[1]} lets files created later be world-writable"
+                if command == "umask"
+                else f"{command} mode {found[1]} lets every user write"
+            )
+            hit = _sh_hit(f, u, found[0], message, f"{command} {found[1]}", weak=weak)
+            if hit is not None:
+                yield hit
+            return
 
 
 def _ww_text(f: _File) -> Iterator[Hit]:
     sink = _WW_SINKS.get(f.lang)
-    if sink is None:
+    umask = _UMASK_SINKS.get(f.lang)
+    if sink is None and umask is None:
         return
-    for stmt in f.statements():
+    for stmt, env in _walk(f):
+        if not f.touched(stmt):
+            continue
         view = f.view(stmt)
+        if umask is not None:
+            for m in umask.finditer(view.code):
+                parsed = _call_args(f, view, m.end() - 1)
+                if parsed is None or len(parsed[1]) != 1:
+                    continue
+                a, b = parsed[1][0]
+                mask = _text_mode(f, view, a, b, env)
+                if mask is not None and _umask_open(mask):
+                    hit = f.stmt_hit(
+                        view,
+                        m.start(),
+                        f"umask {mask:03o} lets files created later be world-writable",
+                        f"umask {mask:o}",
+                        weak=True,
+                    )
+                    if hit is not None:
+                        yield hit
+        if sink is None:
+            continue
         for m in sink.finditer(view.code):
             parsed = _call_args(f, view, m.end() - 1)
             if parsed is None:
                 continue
             for a, b in reversed(parsed[1]):
-                mode = _text_mode(f, view, a, b)
+                mode = _text_mode(f, view, a, b, env)
                 if mode is None:
                     continue
                 if _world_writable(mode):
@@ -3689,7 +4466,7 @@ def _ww_text(f: _File) -> Iterator[Hit]:
     id="security/world-writable",
     severity="error",
     title="File or directory made world-writable",
-    languages=_CODE | _SHELL,
+    languages=_CODE | _SHELL | {"dockerfile", "yaml"},
     rationale=(
         "Any local user or process can replace or change a world-writable file, which turns a "
         "config, script or binary into a way to run code as its owner."
@@ -3703,21 +4480,28 @@ def world_writable(ctx: FileContext) -> Iterator[Hit]:
     ``os.chmod``/``Path.chmod`` (Python), ``fs.chmod*`` (JS/TS), ``os.Chmod``
     and ``File.Chmod`` (Go) with a mode whose others-write bit is set (octal,
     decimal, ``stat`` constants combined with ``|``, ``os.ModePerm``, string
-    modes); ``setWritable(true, false)``, ``PosixFilePermissions.fromString``
-    with others-write and ``OTHERS_WRITE`` added to a set (Java/Kotlin); shell
-    ``chmod`` with an octal or symbolic mode (``o+w``, ``a+w``, ``a=rwx``) and
-    ``mkdir -m``/``install -m``.
+    modes, ``int('777', 8)``, ``parseInt('777', 8)``, ``os.FileMode(0777)``,
+    or a variable or module constant holding one); ``chmod`` run through
+    ``subprocess`` with an argv list; ``setWritable(true, false)``,
+    ``PosixFilePermissions.fromString`` with others-write and
+    ``OTHERS_WRITE`` added to a set (Java/Kotlin); shell ``chmod`` (any path
+    to it) with an octal or symbolic mode, quoted or not (``o+w``, ``a+w``,
+    ``a=rwx``), and ``mkdir -m``/``install -m``, in shell files, Dockerfile
+    ``RUN`` and workflow ``run:`` scripts. Warning: a umask that clears the
+    others-write bit (``umask 000``, ``os.umask(0)``, ``process.umask(0)``,
+    ``syscall.Umask(0)``).
 
     Ignores: modes with the sticky bit (``1777``: a shared ``/tmp``-style
     directory), creation modes the umask still applies to (``os.makedirs``,
     ``os.open``, ``os.WriteFile``, ``fs.mkdir``), ``chmod +w`` without a
-    who-part (umask applies), quoted or variable modes, ``OTHERS_WRITE`` being
-    removed or checked, and chmod inside workflow or Dockerfile scripts (the
-    ``ci`` and ``docker`` packs).
+    who-part (umask applies), modes held in variables it cannot resolve, and
+    ``OTHERS_WRITE`` being removed or checked.
     """
     f = _File(ctx)
-    if f.lang == "shell":
-        yield from _ww_shell(f)
+    if f.lang in ("shell", "dockerfile", "yaml"):
+        if f.lang != "yaml" or ctx.file_class == "workflow":
+            for u in _sh_units(f):
+                yield from _ww_unit(f, u)
         return
     if f.lang == "python":
         tree = _py_tree(f)
@@ -3839,13 +4623,96 @@ def archive_extraction(ctx: FileContext) -> Iterator[Hit]:
     archive header's ``Name``. Java/Kotlin: ``new File``/``Paths.get``/
     ``resolve`` with an entry's ``getName()``.
 
-    Ignores: ``zipfile`` (it strips ``..`` and absolute paths), receivers
-    named like zip files in tar-using modules, and files that check the
-    result (``HasPrefix``/``IsLocal``/``filepath.Rel`` in Go, ``normalize``
-    or ``getCanonicalPath`` plus ``startsWith`` in Java, ``resolve`` plus
-    ``startsWith`` in JS).
+    Python reads the receiver's origin (``tarfile.open``, ``TarFile`` or a
+    ``zipfile`` object, assigned or bound by ``with``) and counts only the
+    ``data`` and ``tar`` filters (and custom callables) as filters;
+    ``filter=None`` and ``fully_trusted`` do not filter.
+
+    Ignores: ``zipfile`` (it strips ``..`` and absolute paths), receivers of
+    unknown origin named like zip files in modules that import ``zipfile``,
+    and files that check the result (``HasPrefix``/``IsLocal``/
+    ``filepath.Rel`` in Go, ``normalize`` or ``getCanonicalPath`` plus
+    ``startsWith`` in Java, ``resolve`` plus ``startsWith`` in JS).
     """
-    yield from _scan(_File(ctx), _ARCHIVE_PATS)
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _archive_python(f, tree)
+            return
+    yield from _scan(f, _ARCHIVE_PATS)
+
+
+def _tar_filter_safe(node: ast.AST) -> bool:
+    text = _py_str(node)
+    if text is not None:
+        return text in ("data", "tar")
+    if isinstance(node, ast.Constant):
+        return False
+    name = (_py_dotted(node) or "").rsplit(".", 1)[-1]
+    return name != "fully_trusted_filter"
+
+
+def _archive_kind(qual: str) -> str | None:
+    if qual.startswith("tarfile.") or qual.endswith(("TarFile", "TarFile.open")):
+        return "tar"
+    if "zipfile" in qual or qual.endswith("ZipFile"):
+        return "zip"
+    return None
+
+
+def _archive_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    quals = set(imports.values())
+    has_tar = any(q.split(".", 1)[0] == "tarfile" for q in quals)
+    has_zip = any(q.split(".", 1)[0] == "zipfile" for q in quals)
+    origins: dict[str, set[str | None]] = {}
+    for node in ast.walk(tree):
+        pairs: list[tuple[ast.AST, ast.AST]] = []
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            pairs.append((node.targets[0], node.value))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            pairs.extend((i.optional_vars, i.context_expr) for i in node.items if i.optional_vars)
+        for target, value in pairs:
+            if isinstance(target, ast.Name):
+                kind = None
+                if isinstance(value, ast.Call):
+                    kind = _archive_kind(_py_qual(value.func, imports) or "")
+                origins.setdefault(target.id, set()).add(kind)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+            continue
+        qual = _py_qual(node.func, imports) or ""
+        if qual == "shutil.unpack_archive":
+            flt = _py_kw(node, "filter")
+            if flt is not None and _tar_filter_safe(flt):
+                continue
+            message = "unpack_archive without a filter can write outside the target directory"
+            hit = _py_hit(f, node, message, "shutil.unpack_archive")
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in ("extract", "extractall"):
+            flt = _py_kw(node, "filter")
+            if flt is not None and _tar_filter_safe(flt):
+                continue
+            receiver = node.func.value
+            kinds: set[str | None]
+            if isinstance(receiver, ast.Call):
+                kinds = {_archive_kind(_py_qual(receiver.func, imports) or "")}
+            elif isinstance(receiver, ast.Name):
+                kinds = origins.get(receiver.id, {None})
+            else:
+                kinds = {None}
+            if "tar" not in kinds:
+                if not has_tar or kinds == {"zip"}:
+                    continue
+                name = (_py_dotted(receiver) or "").lower()
+                if has_zip and "zip" in name.rsplit(".", 1)[-1]:
+                    continue
+            message = "tar extraction without a filter can write outside the target directory"
+            hit = _py_hit(f, node, message, f".{node.func.attr}(")
+        else:
+            continue
+        if hit is not None:
+            yield hit
 
 
 # --- security/xss-sink ---------------------------------------------------------------------------
@@ -4357,7 +5224,9 @@ def autoescape_disabled(ctx: FileContext) -> Iterator[Hit]:
 _CSRF_PATS = (
     _Pat(
         _PY,
-        re.compile(r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\("),
+        re.compile(
+            r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\(|\bmethod_decorator\s*\(\s*\[?\s*csrf_exempt\b"
+        ),
         "CSRF protection is turned off for this view",
     ),
     _Pat(
@@ -4417,16 +5286,66 @@ _CSRF_PATS = (
 def csrf_disabled(ctx: FileContext) -> Iterator[Hit]:
     """CSRF protection switched off.
 
-    Django ``@csrf_exempt``, Flask-WTF ``@csrf.exempt`` and
+    Django ``@csrf_exempt`` (also under an import alias or passed to
+    ``method_decorator``), a ``MIDDLEWARE`` list without
+    ``CsrfViewMiddleware`` when the old side had it or the list holds the
+    session middleware, Flask-WTF ``@csrf.exempt`` and
     ``WTF_CSRF_ENABLED = False``; Spring Security ``csrf().disable()``,
     ``csrf(AbstractHttpConfigurer::disable)``, ``csrf { disable() }``;
     SvelteKit ``checkOrigin: false`` and ``csrf: false`` options; gorilla
     ``csrf.UnsafeSkipCheck``.
 
-    Ignores: removed middleware (removals are not read), framework defaults,
-    and ``CSRF_COOKIE_*`` settings (``insecure-cookie``).
+    Ignores: framework defaults, middleware lists without session
+    middleware that never had the CSRF middleware, and ``CSRF_COOKIE_*``
+    settings (``insecure-cookie``).
     """
-    yield from _scan(_File(ctx), _CSRF_PATS)
+    f = _File(ctx)
+    pats = _CSRF_PATS
+    if f.lang == "python":
+        aliases = sorted(set(_CSRF_ALIAS.findall(f.source)) - {"csrf_exempt"})[:16]
+        if aliases:
+            names = "|".join(re.escape(a) for a in aliases)
+            pats = (
+                *pats,
+                _Pat(
+                    _PY,
+                    re.compile(rf"@\s*(?:{names})\b|\bmethod_decorator\s*\(\s*\[?\s*(?:{names})\b"),
+                    "CSRF protection is turned off for this view",
+                ),
+            )
+        yield from _csrf_middleware_removed(f)
+    yield from _scan(f, pats)
+
+
+_CSRF_ALIAS = re.compile(r"\bcsrf_exempt\s+as\s+([A-Za-z_]\w{0,63})")
+_MIDDLEWARE = re.compile(r"\A\s*MIDDLEWARE(?:_CLASSES)?\s*(?::[^=\n]{1,80})?\+?=")
+_CSRF_MIDDLEWARE = "django.middleware.csrf.CsrfViewMiddleware"
+_SESSION_MIDDLEWARE = "django.contrib.sessions.middleware.SessionMiddleware"
+
+
+def _csrf_middleware_removed(f: _File) -> Iterator[Hit]:
+    """A Django ``MIDDLEWARE`` list without ``CsrfViewMiddleware``.
+
+    Reported when the old side had it, or when the list holds the session
+    middleware (cookie sessions, so CSRF matters).
+    """
+    if "CsrfViewMiddleware" in f.source:
+        return
+    old = f.ctx.old_text or ""
+    removed = _CSRF_MIDDLEWARE in old
+    if not removed and _SESSION_MIDDLEWARE in old:
+        return  # the list already went without it: not introduced here
+    for stmt in f.statements():
+        if _MIDDLEWARE.match(stmt.masked) and (removed or _SESSION_MIDDLEWARE in stmt.text):
+            hit = f.stmt_hit(
+                f.view(stmt),
+                0,
+                "MIDDLEWARE has no CsrfViewMiddleware",
+                "CsrfViewMiddleware missing",
+            )
+            if hit is not None:
+                yield hit
+            return
 
 
 # --- security/insecure-cookie --------------------------------------------------------------------
@@ -4539,6 +5458,13 @@ _CORS_PATS = (
     ),
     _Pat(
         _PY,
+        re.compile(r"\ballow_origin_regex\s*=\s*[rRuU]?[\"']\^?\.[*+]\$?[\"']"),
+        "CORS allows every origin with credentials",
+        view="text",
+        requires=_CREDENTIALS,
+    ),
+    _Pat(
+        _PY,
         re.compile(
             r"\bheaders\s*\[\s*[\"']Access-Control-Allow-Origin[\"']\s*\]\s*=\s*request\.headers(?:\.get\s*\(|\s*\[)\s*[\"']origin[\"']",
             re.I,
@@ -4634,7 +5560,8 @@ def permissive_cors(ctx: FileContext) -> Iterator[Hit]:
     credentials in one call: flask-cors ``supports_credentials=True`` without
     ``origins``, FastAPI ``allow_origins=["*"]`` with
     ``allow_credentials=True``, rs/cors, Spring ``allowedOrigins("*")`` and
-    ``@CrossOrigin(allowCredentials = "true")``. Global switches: Django
+    ``@CrossOrigin(allowCredentials = "true")``, FastAPI
+    ``allow_origin_regex=".*"`` with credentials. Global switches: Django
     ``CORS_ALLOW_ALL_ORIGINS = True``, gin ``AllowAllOrigins: true``.
 
     Ignores: a plain ``*`` without credentials (public APIs and assets),
@@ -4690,14 +5617,127 @@ _DEBUG_PATS = (
         re.compile(r"@\s*EnableWebSecurity\s*\(\s*debug\s*=\s*true\s*\)"),
         "Spring Security debug mode logs requests and security details",
     ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bDebuggedApplication\s*\([^;]{0,600}?\bevalex\s*=\s*True\b|\brun_simple\s*\([^;]{0,600}?\buse_(?:debugger|evalex)\s*=\s*True\b"
+        ),
+        "Werkzeug interactive debugger lets anyone who reaches it run code",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"(?<![\w.])(?:FastAPI|Starlette)\s*\([^;]{0,600}?\bdebug\s*=\s*True\b"),
+        "App runs with debug mode enabled",
+    ),
 )
+_SPRING_CONFIG = re.compile(r"\A(?:application|bootstrap)(?:-[\w.-]{1,40})?\.(properties|ya?ml)\Z")
+_SPRING_EXPOSE = re.compile(
+    r"\A\s*management\.endpoints\.web\.exposure\.include\s*[=:]\s*[\"']?([^#!\n]{0,400})"
+)
+_SPRING_ENV = re.compile(
+    r"\A\s*management\.endpoint\.env\.show-values\s*[=:]\s*[\"']?always\b", re.I
+)
+_NODE_INSPECT = re.compile(r"--inspect(?:-brk)?=(?:0\.0\.0\.0|\[::\]|::)(?::\d{1,5})?(?![\w.:])")
+
+
+def _spring_exposes_all(value: str) -> bool:
+    return any(part.strip().strip("\"'") == "*" for part in value.split(","))
+
+
+def _debug_spring_yaml(f: _File) -> Iterator[Hit]:
+    from codeveto.yamlish import YamlMap, YamlScalar, YamlSeq
+
+    result = f.ctx.yaml
+    if result is None:
+        return
+    for doc in result.documents:
+        stack: list[tuple[str, object]] = [("", doc.root)]
+        seen = 0
+        while stack and seen < 20000:
+            path, node = stack.pop()
+            seen += 1
+            if isinstance(node, YamlMap):
+                for e in node.entries:
+                    key = f"{path}.{e.key_text}" if path else e.key_text
+                    if e.value is not None:
+                        stack.append((key.lower(), e.value))
+                continue
+            lines: tuple[int, int] | None = None
+            message = ""
+            if path == "management.endpoints.web.exposure.include":
+                values = node.items if isinstance(node, YamlSeq) else [node]
+                if any(isinstance(v, YamlScalar) and _spring_exposes_all(v.value) for v in values):
+                    lines = (node.start_line, node.end_line)  # type: ignore[attr-defined]
+                    message = "Every actuator endpoint is exposed over HTTP"
+            elif (
+                path == "management.endpoint.env.show-values"
+                and isinstance(node, YamlScalar)
+                and node.value.strip().lower() == "always"
+            ):
+                lines = (node.start_line, node.end_line)
+                message = "The env actuator endpoint shows secret values"
+            if lines is not None:
+                at = f.first_changed(*lines)
+                if at is not None:
+                    yield Hit(at, message=message, evidence=path)
+
+
+def _debug_lines(f: _File, comment: str | None = None) -> Iterator[tuple[int, str]]:
+    for number, text in f.ctx.changed_lines():
+        if comment is not None and text.lstrip().startswith(comment):
+            continue
+        yield number, text
+
+
+def _debug_config(f: _File) -> Iterator[Hit]:
+    name = _basename(f.ctx.path)
+    spring = _SPRING_CONFIG.match(name)
+    if spring and not _DEV_PATH.search(f.ctx.path):
+        if spring.group(1) == "properties":
+            for number, text in _debug_lines(f, "#"):
+                m = _SPRING_EXPOSE.match(text)
+                if m and _spring_exposes_all(m.group(1)):
+                    yield Hit(
+                        number,
+                        message="Every actuator endpoint is exposed over HTTP",
+                        evidence="management.endpoints.web.exposure.include",
+                    )
+                elif _SPRING_ENV.match(text):
+                    yield Hit(
+                        number,
+                        message="The env actuator endpoint shows secret values",
+                        evidence="management.endpoint.env.show-values",
+                    )
+        elif f.lang == "yaml":
+            yield from _debug_spring_yaml(f)
+        return
+    if f.lang == "dockerfile" or (f.lang == "json" and name == "package.json"):
+        for number, text in _debug_lines(f, "#" if f.lang == "dockerfile" else None):
+            m = _NODE_INSPECT.search(text)
+            if m:
+                yield Hit(
+                    number,
+                    column=text.column(m.start()),
+                    message="Node inspector listens on every interface",
+                    evidence="node --inspect=0.0.0.0",
+                )
+    elif f.lang == "shell":
+        for stmt in f.statements():
+            view = f.view(stmt)
+            m = _NODE_INSPECT.search(view.text)
+            if m:
+                hit = f.stmt_hit(
+                    view, m.start(), "Node inspector listens on every interface", "node --inspect"
+                )
+                if hit is not None:
+                    yield hit
 
 
 @rule(
     id="security/debug-enabled",
     severity="warning",
     title="Debug mode enabled",
-    languages=_PY | _GO | _JVM,
+    languages=_PY | _GO | _JVM | _SHELL | {"text", "yaml", "json", "dockerfile"},
     rationale=(
         "Debug modes show stack traces, settings and sometimes an interactive console to anyone "
         "who can reach the app."
@@ -4710,33 +5750,88 @@ def debug_enabled(ctx: FileContext) -> Iterator[Hit]:
 
     Python: module-level ``DEBUG = True`` (Django settings),
     ``app.run(debug=True)``, ``app.debug = True``, ``app.config["DEBUG"] =
-    True``. Go: ``gin.SetMode(gin.DebugMode)`` and the ``net/http/pprof``
-    side-effect import. Java/Kotlin: ``@EnableWebSecurity(debug = true)``.
+    True``, ``FastAPI(debug=True)``/``Starlette(debug=True)``, Werkzeug
+    ``DebuggedApplication(..., evalex=True)`` and ``run_simple(...,
+    use_debugger=True)``. Go: ``gin.SetMode(gin.DebugMode)`` and the
+    ``net/http/pprof`` side-effect import. Java/Kotlin:
+    ``@EnableWebSecurity(debug = true)``. Spring Boot ``application*``
+    properties or YAML: ``management.endpoints.web.exposure.include=*`` and
+    ``management.endpoint.env.show-values=ALWAYS``. Node
+    ``--inspect=0.0.0.0`` in Dockerfiles, ``package.json`` scripts and shell.
 
     Ignores: paths for development, local, test or example settings,
     ``asyncio.run(..., debug=True)``, debug flags read from the environment,
-    ``DEBUG`` inside functions or classes, and JS/TS (no common
-    framework-level switch).
+    ``DEBUG`` inside functions or classes, ``--inspect`` on the default
+    loopback address, and JS/TS sources (no common framework-level switch).
     """
-    yield from _scan(_File(ctx), _DEBUG_PATS)
+    f = _File(ctx)
+    if f.lang in ("text", "yaml", "json", "dockerfile", "shell"):
+        yield from _debug_config(f)
+        return
+    yield from _scan(f, _DEBUG_PATS)
 
 
 # --- security/weak-hash --------------------------------------------------------------------------
 
 _WEAK_HASH = {
     "python": re.compile(
-        r"\bhashlib\s*\.\s*(md5|sha1)\s*\(|\bhashlib\s*\.\s*new\s*\(\s*[\"'](md5|sha1)[\"']|\b(MD5|SHA)\s*\.\s*new\s*\("
+        r"\bhashlib\s*\.\s*(md5|sha1)\s*\(|\bhashlib\s*\.\s*new\s*\(\s*[\"']((?i:md5|sha-?1|md4|ripemd-?160))[\"']|\b(MD5|SHA|SHA1|MD4|RIPEMD|RIPEMD160)\s*\.\s*new\s*\("
     ),
     "javascript": re.compile(
-        r"\bcreateHash\s*\(\s*[\"'`](md5|sha1)[\"'`]|\bCryptoJS\s*\.\s*(MD5|SHA1)\s*\(|(?<![\w$.])(md5|sha1)\s*\("
+        r"\bcreateHash\s*\(\s*[\"'`]((?i:md5|sha-?1|md4|ripemd-?160|rmd160))[\"'`]|\bCryptoJS\s*\.\s*(MD5|SHA1|RIPEMD160)\s*\(|(?<![\w$.])(md5|sha1)\s*\("
     ),
-    "go": re.compile(r"\b(md5|sha1)\s*\.\s*(?:New|Sum)\s*\("),
+    "go": re.compile(
+        r"\b(md5|sha1|md4|ripemd160)\s*\.\s*(?:New|Sum)\s*\(|\bcrypto\s*\.\s*(MD5|SHA1|MD4|RIPEMD160)\s*\.\s*New\s*\("
+    ),
     "java": re.compile(
-        r"\bMessageDigest\s*\.\s*getInstance\s*\(\s*\"(MD5|SHA-?1)\"|\bDigestUtils\s*\.\s*(md5|sha1)(?:Hex)?\s*\(|\bHashing\s*\.\s*(md5|sha1)\s*\("
+        r"\bMessageDigest\s*\.\s*getInstance\s*\(\s*\"((?i:MD5|SHA-?1|MD4|MD2|RIPEMD-?160))\"|\bDigestUtils\s*\.\s*(md5|sha1|md2)(?:Hex)?\s*\(|\bHashing\s*\.\s*(md5|sha1)\s*\("
     ),
 }
 _WEAK_HASH["typescript"] = _WEAK_HASH["javascript"]
 _WEAK_HASH["kotlin"] = _WEAK_HASH["java"]
+_ALGO_NAMES = {
+    "md5": "md5",
+    "sha1": "sha1",
+    "sha": "sha1",
+    "md4": "md4",
+    "md2": "md2",
+    "ripemd": "ripemd160",
+    "ripemd160": "ripemd160",
+    "rmd160": "ripemd160",
+}
+
+
+def _py_hash_aliases(f: _File, functions: frozenset[str]) -> tuple[list[str], dict[str, str]]:
+    """``hashlib`` module aliases and local names bound to ``hashlib.<fn>`` for ``functions``."""
+    tree = _py_tree(f)
+    if tree is None:
+        return [], {}
+    modules: list[str] = []
+    funcs: dict[str, str] = {}
+    for local, quals in _py_import_alts(tree).items():
+        for qual in quals:
+            if qual == "hashlib" and local != "hashlib":
+                modules.append(local)
+            head, _, fn = qual.rpartition(".")
+            if head in ("hashlib", "_hashlib") and fn in functions:
+                funcs[local] = fn
+            elif head == "Crypto.Hash" and fn.lower() in _ALGO_NAMES and local != fn:
+                funcs[local] = fn.lower()
+    return sorted(modules)[:8], dict(sorted(funcs.items())[:16])
+
+
+def _py_alias_sink(
+    base: re.Pattern[str], modules: list[str], funcs: dict[str, str], attrs: str
+) -> re.Pattern[str]:
+    """``base`` plus calls through module aliases (``h.md5(``) and imported names (``md5(``)."""
+    parts = [base.pattern]
+    if modules:
+        names = "|".join(re.escape(m) for m in modules)
+        parts.append(rf"(?<![\w.])(?:{names})\s*\.\s*({attrs})\s*\(")
+    if funcs:
+        names = "|".join(re.escape(n) for n in funcs)
+        parts.append(rf"(?<![\w.])({names})\s*(?:\.\s*new\s*)?\(")
+    return re.compile("|".join(parts))
 
 
 @rule(
@@ -4755,12 +5850,14 @@ _WEAK_HASH["kotlin"] = _WEAK_HASH["java"]
     tags={"security", "cwe-328"},
 )
 def weak_hash(ctx: FileContext) -> Iterator[Hit]:
-    """MD5/SHA-1 whose statement or enclosing function names a secret.
+    """MD5/SHA-1 (also MD4, MD2, RIPEMD-160) whose statement or enclosing function names a secret.
 
     A secret name contains password, passwd, passphrase, secret, token,
     nonce, salt, otp, signature/sign, credential, session, csrf, jwt, or an
     api/secret/private/signing key (camelCase and snake_case split into
-    words).
+    words). Algorithm names compare without case or ``-``; Python
+    ``hashlib`` functions are found through import aliases
+    (``from hashlib import md5``); Go also ``crypto.MD5.New()``.
 
     Ignores: ``usedforsecurity=False``, checksums, ETags, cache keys and
     other non-secret uses (no secret name in sight), HMAC constructions
@@ -4768,6 +5865,11 @@ def weak_hash(ctx: FileContext) -> Iterator[Hit]:
     """
     f = _File(ctx)
     sink = _WEAK_HASH[f.lang]
+    aliases: dict[str, str] = {}
+    if f.lang == "python":
+        modules, aliases = _py_hash_aliases(f, frozenset({"md5", "sha1"}))
+        if modules or aliases:
+            sink = _py_alias_sink(sink, modules, aliases, "md5|sha1")
     for stmt, env in _walk(f):
         if not f.touched(stmt) or not sink.search(stmt.text):
             continue
@@ -4784,8 +5886,9 @@ def weak_hash(ctx: FileContext) -> Iterator[Hit]:
         named = _security_named(_statement_names(f, view)) or _security_named(env.func_words)
         if named is None:
             continue
-        algo = next(g for g in m.groups() if g).lower().replace("-", "")
-        algo = "sha1" if algo in ("sha", "sha1") else algo
+        raw = next(g for g in m.groups() if g)
+        raw = aliases.get(raw, raw)
+        algo = _ALGO_NAMES.get(raw.lower().replace("-", ""), raw.lower())
         hit = f.stmt_hit(
             view,
             m.start(),
@@ -4798,11 +5901,14 @@ def weak_hash(ctx: FileContext) -> Iterator[Hit]:
 
 # --- security/insecure-random --------------------------------------------------------------------
 
+_RANDOM_FUNCS = (
+    "random|randint|randrange|choice|choices|sample|getrandbits|randbytes|uniform|shuffle"
+)
 _RANDOM = {
-    "python": re.compile(
-        r"\brandom\s*\.\s*(?:random|randint|randrange|choice|choices|sample|getrandbits|randbytes|uniform|shuffle)\s*\("
+    "python": re.compile(rf"\brandom\s*\.\s*(?:{_RANDOM_FUNCS})\s*\(|\buuid\s*\.\s*uuid1\s*\("),
+    "javascript": re.compile(
+        r"\bMath\s*\.\s*random\s*\(|\buuid\s*\.\s*v1\s*\(|(?<![\w$.])uuidv1\s*\(|\bcrypto\s*\.\s*pseudoRandomBytes\s*\("
     ),
-    "javascript": re.compile(r"\bMath\s*\.\s*random\s*\("),
     "java": re.compile(
         r"\bnew\s+Random\s*\(|\bMath\s*\.\s*random\s*\(|\bThreadLocalRandom\s*\.\s*current\s*\(|\bRandomStringUtils\s*\.\s*random\w{0,24}\s*\("
     ),
@@ -4812,6 +5918,9 @@ _RANDOM = {
 }
 _RANDOM["typescript"] = _RANDOM["javascript"]
 _GO_RAND_IMPORT = re.compile(r"(?:^|[\s(])(?:(\w{1,32})\s+)?\"math/rand(?:/v2)?\"")
+_UUID_V1_IMPORT = re.compile(
+    r"\{[^}]{0,300}\bv1(?:\s+as\s+([\w$]{1,40}))?\b[^}]{0,300}\}\s*(?:from\s*|=\s*require\s*\(\s*)[\"']uuid[\"']"
+)
 
 
 def _go_random(f: _File) -> re.Pattern[str] | None:
@@ -4827,6 +5936,41 @@ def _go_random(f: _File) -> re.Pattern[str] | None:
     return re.compile(
         rf"(?<![\w.])(?:{names})\s*\.\s*(?:Int\w{{0,8}}|Uint\w{{0,8}}|Read|Float\w{{0,4}}|Perm|Shuffle|N)\s*\("
     )
+
+
+def _py_random(f: _File) -> re.Pattern[str]:
+    """Python generators, through ``import random as r`` and ``from random import choice``."""
+    tree = _py_tree(f)
+    base = _RANDOM["python"]
+    if tree is None:
+        return base
+    funcs = set(_RANDOM_FUNCS.split("|"))
+    modules: set[str] = set()
+    names: set[str] = set()
+    for local, quals in _py_import_alts(tree).items():
+        for qual in quals:
+            if qual in ("random", "uuid") and local != qual:
+                modules.add(local)
+            head, _, fn = qual.rpartition(".")
+            if (head == "random" and fn in funcs) or qual == "uuid.uuid1":
+                names.add(local)
+    parts = [base.pattern]
+    if modules:
+        alt = "|".join(re.escape(m) for m in sorted(modules)[:8])
+        parts.append(rf"(?<![\w.])(?:{alt})\s*\.\s*(?:{_RANDOM_FUNCS}|uuid1)\s*\(")
+    if names:
+        alt = "|".join(re.escape(n) for n in sorted(names)[:16])
+        parts.append(rf"(?<![\w.])(?:{alt})\s*\(")
+    return re.compile("|".join(parts))
+
+
+def _js_random(f: _File) -> re.Pattern[str]:
+    base = _RANDOM[f.lang]
+    m = _UUID_V1_IMPORT.search(f.source)
+    if m is None:
+        return base
+    name = re.escape(m.group(1) or "v1")
+    return re.compile(rf"{base.pattern}|(?<![\w$.]){name}\s*\(")
 
 
 @rule(
@@ -4847,11 +5991,13 @@ def _go_random(f: _File) -> re.Pattern[str] | None:
 def insecure_random(ctx: FileContext) -> Iterator[Hit]:
     """A predictable generator whose statement or enclosing function names a secret.
 
-    Generators: Python ``random.*`` module functions, ``Math.random``, Go
-    ``math/rand`` (by its import name), ``java.util.Random``,
-    ``ThreadLocalRandom``, ``RandomStringUtils``, Kotlin ``Random`` and
-    ``.random()``. Secret names as in ``weak-hash`` (token, password, key,
-    nonce, session, otp, salt, ...).
+    Generators: Python ``random.*`` module functions (also through
+    ``import random as r`` and ``from random import choice``) and
+    ``uuid.uuid1()``, ``Math.random``, ``uuid.v1()``/``uuidv1()`` and
+    ``crypto.pseudoRandomBytes``, Go ``math/rand`` (by its import name),
+    ``java.util.Random``, ``ThreadLocalRandom``, ``RandomStringUtils``,
+    Kotlin ``Random`` and ``.random()``. Secret names as in ``weak-hash``
+    (token, password, key, nonce, session, otp, salt, ...).
 
     Ignores: ``secrets``, ``random.SystemRandom``, ``crypto.randomUUID``,
     ``crypto/rand``, ``SecureRandom``, seeded generators held in variables,
@@ -4859,7 +6005,14 @@ def insecure_random(ctx: FileContext) -> Iterator[Hit]:
     sampling, shuffling, test data).
     """
     f = _File(ctx)
-    sink = _go_random(f) if f.lang == "go" else _RANDOM[f.lang]
+    if f.lang == "go":
+        sink = _go_random(f)
+    elif f.lang == "python":
+        sink = _py_random(f)
+    elif f.lang in _JS:
+        sink = _js_random(f)
+    else:
+        sink = _RANDOM[f.lang]
     if sink is None:
         return
     for stmt, env in _walk(f):
@@ -4880,6 +6033,958 @@ def insecure_random(ctx: FileContext) -> Iterator[Hit]:
         )
         if hit is not None:
             yield hit
+
+
+# --- security/model-remote-code ------------------------------------------------------------------
+
+_HUB_REPO_KWS = (
+    "pretrained_model_name_or_path",
+    "model_name_or_path",
+    "model_name",
+    "model",
+    "path",
+    "repo_id",
+)
+_TRC_DICT_KWS = frozenset(
+    {"model_kwargs", "config_kwargs", "tokenizer_kwargs", "model_init_kwargs"}
+)
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+_TRC_SHELL = re.compile(
+    r"(?<![\w-])--trust[-_]remote[-_]code(?![\w-])(?!(?:=|\s{1,4})[\"']?(?:false|0|no)\b)|"
+    r"\btrust_remote_code\s*=\s*[\"']?True\b",
+    re.I,
+)
+_TRC_TEXT = re.compile(r"\btrust_remote_code\s*=\s*True\b")
+
+
+def _remote_code_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    module = _py_module_values(tree)
+    for call, env in _py_scoped_calls(tree):
+        if not _py_touches(f, call):
+            continue
+        flag = _py_kw(call, "trust_remote_code")
+        found = flag is not None and _py_is_const(flag, True)
+        revisions = [_py_kw(call, "revision"), _py_kw(call, "code_revision")]
+        for kw in call.keywords:
+            if kw.arg not in _TRC_DICT_KWS:
+                continue
+            for d in _py_values(kw.value, env, module):
+                if not isinstance(d, ast.Dict):
+                    continue
+                for k, v in zip(d.keys, d.values, strict=True):
+                    key = _py_str(k) if k is not None else None
+                    if key == "trust_remote_code" and _py_is_const(v, True):
+                        found = True
+                    elif key in ("revision", "code_revision"):
+                        revisions.append(v)
+        if not found:
+            continue
+        qual = _py_qual(call.func, imports) or ""
+        if qual.rsplit(".", 1)[-1] == "pipeline":
+            repo = _py_arg(call, 1, "model")
+        else:
+            repo = _py_arg(call, 0, *_HUB_REPO_KWS)
+        pinned = any(
+            (text := _py_str(v)) is not None and _COMMIT_SHA.fullmatch(text)
+            for r in revisions
+            if r is not None
+            for v in _py_values(r, env, module)
+        )
+        literal = repo is not None and _py_literal(repo, env)
+        if literal and pinned:
+            continue
+        if repo is None or literal:
+            name = (_py_str(repo) if repo is not None else None) or "repository"
+            hit = _py_hit(
+                f,
+                call,
+                "trust_remote_code=True runs the hub repository's code; pin revision to a "
+                "reviewed commit",
+                f"trust_remote_code({name})",
+                weak=True,
+            )
+        else:
+            hit = _py_hit(
+                f,
+                call,
+                "trust_remote_code=True runs code from a repository chosen at run time",
+                "trust_remote_code(dynamic)",
+            )
+        if hit is not None:
+            yield hit
+
+
+@rule(
+    id="security/model-remote-code",
+    severity="error",
+    title="Model loader runs code from the model hub",
+    languages=_PY | _SHELL | {"dockerfile", "yaml"},
+    rationale=(
+        "trust_remote_code=True imports and runs the Python files of the model repository, so "
+        "whoever controls the repository or an unpinned revision runs code in the app."
+    ),
+    hint=(
+        "Avoid trust_remote_code, or load a fixed repository with revision= set to a reviewed "
+        "commit SHA."
+    ),
+    tags={"security", "ml", "supply-chain", "cwe-494", "cwe-829"},
+)
+def model_remote_code(ctx: FileContext) -> Iterator[Hit]:
+    """Model and dataset loaders told to run the repository's own code.
+
+    Error: a call with ``trust_remote_code=True`` (or the key in a
+    ``model_kwargs``/``config_kwargs``/``tokenizer_kwargs``/
+    ``model_init_kwargs`` dict) whose repository argument is not a literal
+    or constant (a variable, f-string, request value or CLI argument).
+    Warning: the same with a literal repository and no ``revision=`` set to
+    a 40-hex commit; ``--trust-remote-code`` or ``trust_remote_code=True`` on
+    command lines in shell files, Dockerfile ``RUN`` and workflow ``run:``.
+
+    Ignores: ``trust_remote_code=False`` and values held in variables
+    (``trust_remote_code=args.trust``), and a literal repository pinned to
+    a commit SHA.
+    """
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _remote_code_python(f, tree)
+            return
+        for stmt in f.statements():
+            view = f.view(stmt)
+            m = _TRC_TEXT.search(view.code)
+            if m:
+                hit = f.stmt_hit(
+                    view,
+                    m.start(),
+                    "trust_remote_code=True runs the hub repository's code",
+                    "trust_remote_code",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+        return
+    if f.lang == "yaml" and ctx.file_class != "workflow":
+        return
+    for u in _sh_units(f):
+        m = _TRC_SHELL.search(u.text)
+        if m:
+            hit = _sh_hit(
+                f,
+                u,
+                m.start(),
+                "--trust-remote-code runs the model repository's code",
+                "--trust-remote-code",
+                weak=True,
+            )
+            if hit is not None:
+                yield hit
+
+
+# --- security/host-key-verification-disabled -----------------------------------------------------
+
+_SSH_NOCHECK = re.compile(
+    r"\bStrictHostKeyChecking\s{0,4}[= ]\s{0,4}[\"']?(?:no|off|false)\b|"
+    r"\bUserKnownHostsFile\s{0,4}[= ]\s{0,4}[\"']?/dev/null\b",
+    re.I,
+)
+_HOSTKEY_POLICIES = frozenset({"AutoAddPolicy", "WarningPolicy"})
+
+
+def _py_ssh_nocheck(call: ast.Call, env: _PyEnv, module: dict[str, ast.expr]) -> bool:
+    """Does a string argument (or list element) of the call turn ssh host key checks off?"""
+    values: list[ast.AST] = []
+    for arg in [*call.args, *(k.value for k in call.keywords)][:16]:
+        for v in _py_values(arg, env, module):
+            values.extend(v.elts[:64] if isinstance(v, (ast.List, ast.Tuple)) else [v])
+    texts = [t for t in (_py_str(v) for v in values) if t is not None]
+    if not any(_SSH_NOCHECK.search(t) for t in texts):
+        return False
+    return not _local_only(" ".join(texts))
+
+
+def _hostkey_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    module = _py_module_values(tree)
+    pysftp = "pysftp" in f.source
+    found: list[tuple[ast.AST, str, str, bool]] = []
+    for call, env in _py_scoped_calls(tree):
+        if not _py_touches(f, call):
+            continue
+        func = call.func
+        if isinstance(func, ast.Attribute) and func.attr == "set_missing_host_key_policy":
+            for arg in call.args[:1]:
+                for v in _py_values(arg, env, module):
+                    target = v.func if isinstance(v, ast.Call) else v
+                    name = (_py_dotted(target) or "").rsplit(".", 1)[-1]
+                    if name in _HOSTKEY_POLICIES:
+                        found.append(
+                            (call, f"SSH client accepts any host key ({name})", name, False)
+                        )
+                        break
+            continue
+        qual = _py_qual(func, imports) or ""
+        known = _py_kw(call, "known_hosts")
+        if qual.startswith("asyncssh.") and known is not None and _py_is_const(known, None):
+            found.append(
+                (call, "asyncssh connects without checking host keys", "known_hosts=None", False)
+            )
+            continue
+        if _py_ssh_nocheck(call, env, module):
+            found.append(
+                (call, "ssh runs without host key checks", "StrictHostKeyChecking=no", True)
+            )
+    for node in ast.walk(tree):
+        if (
+            pysftp
+            and isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Attribute)
+            and node.targets[0].attr == "hostkeys"
+            and _py_is_const(node.value, None)
+            and _py_touches(f, node)
+        ):
+            found.append(
+                (node, "pysftp connects without checking host keys", "hostkeys = None", False)
+            )
+    for at, message, evidence, weak in found:
+        hit = _py_hit(f, at, message, evidence, weak=weak)
+        if hit is not None:
+            yield hit
+
+
+_HOSTKEY_PATS = (
+    _Pat(
+        _PY,
+        re.compile(
+            r"\.\s*set_missing_host_key_policy\s*\(\s*(?:[\w.]{0,60}\.)?(?:AutoAddPolicy|WarningPolicy)\b"
+        ),
+        "SSH client accepts any host key",
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\bssh\s*\.\s*InsecureIgnoreHostKey\s*\(|\bHostKeyCallback\s*:\s*func\s*\([^)]{0,200}\)\s*error\s*\{\s*return\s+nil\s*;?\s*\}"
+        ),
+        "SSH client accepts any host key",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\b(?:setConfig|put|setProperty)\s*\(\s*\"StrictHostKeyChecking\"\s*,\s*\"(?:no|off)\"\s*\)"
+        ),
+        "SSH client accepts any host key",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\bAcceptAllServerKeyVerifier\b|\bPromiscuousVerifier\s*\("),
+        "SSH client accepts any host key",
+        check=_not_import,
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bhostVerifier\s*:\s*(?:(?:async\s+)?(?:\([^)]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:true\b|\{\s*return\s+true\s*;?\s*\})|function\s*[\w$]{0,40}\s*\([^)]{0,80}\)\s*\{\s*return\s+true\s*;?\s*\})"
+        ),
+        "SSH client accepts any host key",
+    ),
+)
+
+
+def _hostkey_strings(f: _File) -> Iterator[Hit]:
+    """``StrictHostKeyChecking=no`` in string literals of code (ssh argv, options)."""
+    for stmt in f.statements():
+        view = f.view(stmt)
+        if _local_only(view.text):
+            continue
+        for span in view.strings:
+            content = f.content(span)
+            m = _SSH_NOCHECK.search(content)
+            if m:
+                hit = f.stmt_hit(
+                    view,
+                    span.content_start - stmt.start + m.start(),
+                    "ssh runs without host key checks",
+                    "StrictHostKeyChecking=no",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+                break
+
+
+@rule(
+    id="security/host-key-verification-disabled",
+    severity="error",
+    title="SSH host key verification disabled",
+    languages=_CODE | _SHELL | {"dockerfile", "yaml"},
+    rationale=(
+        "An SSH client that accepts any host key lets anyone on the network path pose as the "
+        "server and read the credentials and data sent to it."
+    ),
+    hint=(
+        "Load known host keys (pinned with ssh-keyscan and a checked fingerprint) or use "
+        "StrictHostKeyChecking=accept-new."
+    ),
+    tags={"security", "cwe-295", "cwe-322"},
+)
+def host_key_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
+    """SSH clients told to accept any host key.
+
+    Error: paramiko ``set_missing_host_key_policy(AutoAddPolicy())`` or
+    ``WarningPolicy`` (class or instance, also through a variable),
+    ``asyncssh.connect(..., known_hosts=None)``, pysftp ``hostkeys = None``;
+    Go ``ssh.InsecureIgnoreHostKey()`` and a ``HostKeyCallback`` that only
+    returns ``nil``; JSch ``StrictHostKeyChecking`` set to ``no``, MINA
+    ``AcceptAllServerKeyVerifier``, sshj ``PromiscuousVerifier``; ssh2
+    ``hostVerifier`` that only returns ``true``. Warning:
+    ``StrictHostKeyChecking=no`` or ``UserKnownHostsFile=/dev/null`` in
+    shell files, Dockerfile ``RUN``, workflow ``run:`` scripts (also inside
+    ``GIT_SSH_COMMAND`` or written to an ssh config) and in string literals
+    of code (ssh argv lists).
+
+    Ignores: ``RejectPolicy``, ``StrictHostKeyChecking=accept-new`` (trust on
+    first use), commands aimed only at ``localhost``/``127.0.0.1``, and
+    ``import`` lines.
+    """
+    f = _File(ctx)
+    if f.lang in ("shell", "dockerfile", "yaml"):
+        if f.lang == "yaml" and ctx.file_class != "workflow":
+            return
+        for u in _sh_units(f):
+            if _local_only(u.text):
+                continue
+            m = _SSH_NOCHECK.search(u.text)
+            if m:
+                hit = _sh_hit(
+                    f,
+                    u,
+                    m.start(),
+                    "ssh runs without host key checks",
+                    "StrictHostKeyChecking=no",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+        return
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _hostkey_python(f, tree)
+            return
+    errors = list(_scan(f, _HOSTKEY_PATS))
+    yield from errors
+    done = {h.line for h in errors}
+    for hit in _hostkey_strings(f):
+        if hit.line not in done:
+            yield hit
+
+
+# --- security/open-database-rules ----------------------------------------------------------------
+
+_FB_RULES_NAME = re.compile(r"(?:\A|/)(?:firestore|storage)\.rules\Z")
+_FB_RULES_HEAD = re.compile(
+    r"\A\s{0,2000}(?:rules_version\b|service\s+(?:cloud\.firestore|firebase\.storage)\b)"
+)
+_FB_TOKEN = re.compile(
+    r"\bmatch\s+(/\S{0,300})\s*\{|"
+    r"\ballow\s+([a-z][a-z,\s]{0,80}?)\s*(?::\s*if\b([^;]{0,4000}))?;|[{}]"
+)
+_FB_WRITES = frozenset({"write", "create", "update", "delete"})
+_FB_DATE = re.compile(r"\A\(?\s*request\s*\.\s*time\s*<\s*timestamp\s*\.\s*date\s*\(")
+_FB_AUTH_ONLY = re.compile(r"\A\(?\s*request\s*\.\s*auth\s*!=\s*null\s*\)?\Z")
+_FB_RECURSIVE = re.compile(r"\A/\{\w{1,40}=\*\*\}\Z")
+_RTDB_OPEN = re.compile(r"\"\.(read|write)\"\s*:\s*(?:true|\"\s*true\s*\")(?![\w.])")
+
+
+def _blank_comments(text: str) -> str:
+    """``//`` and ``/* */`` comments replaced by spaces (newlines kept)."""
+    out = list(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        j = text.find("/", i)
+        if j < 0 or j + 1 >= n:
+            break
+        if text[j + 1] == "/":
+            end = text.find("\n", j)
+            end = n if end < 0 else end
+        elif text[j + 1] == "*":
+            end = text.find("*/", j + 2)
+            end = n if end < 0 else end + 2
+        else:
+            i = j + 1
+            continue
+        for k in range(j, end):
+            if out[k] != "\n":
+                out[k] = " "
+        i = end
+    return "".join(out)
+
+
+def _firebase_rules(f: _File) -> Iterator[Hit]:
+    text = _blank_comments(f.source)
+    stack: list[str | None] = []
+    for m in _FB_TOKEN.finditer(text):
+        lexeme = m.group(0)
+        if m.group(1) is not None:
+            stack.append(m.group(1))
+            continue
+        if lexeme == "{":
+            stack.append(None)
+            continue
+        if lexeme == "}":
+            if stack:
+                stack.pop()
+            continue
+        perms = set(re.split(r"[\s,]+", m.group(2).strip()))
+        cond = None if m.group(3) is None else " ".join(m.group(3).split())
+        paths = [p for p in stack if p]
+        public = any("/public/" in f"{p}/" for p in paths)
+        severity: str | None
+        writes = sorted(perms & _FB_WRITES)
+        if cond is None or cond.strip("() ") == "true":
+            if writes:
+                severity, message = None, f"Security rules let anyone {'/'.join(writes)}"
+            else:
+                severity = "note" if public else "warning"
+                message = "Security rules let anyone read"
+        elif _FB_DATE.match(cond):
+            severity, message = "warning", "Security rules are open to everyone until a date"
+        elif _FB_AUTH_ONLY.match(cond) and paths and _FB_RECURSIVE.match(paths[-1]):
+            severity, message = "warning", "Any signed-in user can read and change every document"
+        else:
+            continue
+        lo = f.ctx.line_index.position(m.start())[0]
+        hi = f.ctx.line_index.position(m.end() - 1)[0]
+        at = f.first_changed(lo, hi)
+        if at is None:
+            continue
+        if severity is None and f.ctx.file_class in _CAPPED_CLASSES:
+            severity = "warning"
+        yield Hit(at, message=message, evidence=_norm(m.group(0)), severity=severity)
+
+
+def _rtdb_rules(f: _File) -> Iterator[Hit]:
+    data = f.ctx.json
+    if not isinstance(data, dict) or set(data) != {"rules"}:
+        return
+    for number, text in f.ctx.changed_lines():
+        for m in _RTDB_OPEN.finditer(text):
+            write = m.group(1) == "write"
+            yield Hit(
+                number,
+                column=text.column(m.start()),
+                message=f"Database rules let anyone {m.group(1)}",
+                evidence=f".{m.group(1)}: true",
+                severity=None if write and f.ctx.file_class not in _CAPPED_CLASSES else "warning",
+            )
+
+
+@rule(
+    id="security/open-database-rules",
+    severity="error",
+    title="Firebase security rules open to everyone",
+    languages={"text", "json"},
+    rationale=(
+        "Firebase databases and storage are reached straight from the browser, so rules that "
+        "allow everyone let any visitor read or overwrite the data."
+    ),
+    hint="Require request.auth and check the user owns the document (auth.uid) in each rule.",
+    tags={"security", "firebase", "cwe-284", "cwe-862"},
+)
+def open_database_rules(ctx: FileContext) -> Iterator[Hit]:
+    """Firestore, Storage and Realtime Database rules that let everyone in.
+
+    Rules files (``firestore.rules``, ``storage.rules``, or a ``*.rules``
+    file starting with ``rules_version`` or ``service cloud.firestore``/
+    ``firebase.storage``): an ``allow`` granting ``write``, ``create``,
+    ``update`` or ``delete`` with ``if true`` or no condition is an error;
+    the same for reads only is a warning (a note under a ``public`` path
+    segment); "test mode" ``request.time < timestamp.date(...)`` and
+    ``request.auth != null`` alone on a recursive ``{document=**}`` match
+    are warnings. ``database.rules.json`` (a JSON file holding only
+    ``rules``): ``".write": true`` is an error, ``".read": true`` a warning.
+
+    Ignores: emulator rules (``*.emulator.rules``), test files, and
+    conditions that check anything beyond these forms.
+    """
+    if ctx.file_class == "test":
+        return
+    f = _File(ctx)
+    path = ctx.path
+    if f.lang == "json":
+        if path.endswith("rules.json"):
+            yield from _rtdb_rules(f)
+        return
+    if not path.endswith(".rules") or path.endswith(".emulator.rules"):
+        return
+    if _FB_RULES_NAME.search(path) or _FB_RULES_HEAD.match(_blank_comments(f.source[:4000])):
+        yield from _firebase_rules(f)
+
+
+# --- security/llm-code-execution -----------------------------------------------------------------
+
+_LLM_MODULES = ("langchain", "llama_index", "autogen", "crewai", "smolagents")
+_LLM_TOOLS = frozenset(
+    {
+        "PythonREPLTool",
+        "PythonAstREPLTool",
+        "PythonREPL",
+        "ShellTool",
+        "BashProcess",
+        "LocalCommandLineCodeExecutor",
+    }
+)
+_LLM_TEXT = re.compile(
+    r"\ballow_dangerous_(?:code|requests)\s*=\s*True\b|(?<![\w.])(?:PythonREPLTool|PythonAstREPLTool|PythonREPL|ShellTool|BashProcess|LocalCommandLineCodeExecutor)\s*\(|\bcode_execution_mode\s*=\s*[\"']unsafe[\"']"
+)
+
+
+def _llm_call(call: ast.Call, env: _PyEnv, module: dict[str, ast.expr]) -> str | None:
+    """Why the call lets model output run on the host, or ``None``."""
+    for kw in call.keywords:
+        if kw.arg == "allow_dangerous_code" and _py_is_const(kw.value, True):
+            return "allow_dangerous_code=True runs model-written code on the host"
+        if kw.arg == "allow_dangerous_requests" and _py_is_const(kw.value, True):
+            return "allow_dangerous_requests=True lets the model send requests anywhere"
+        if kw.arg == "code_execution_mode" and _py_str(kw.value) == "unsafe":
+            return 'code_execution_mode="unsafe" runs model-written code on the host'
+        if kw.arg == "additional_authorized_imports":
+            for v in _py_values(kw.value, env, module):
+                elts = v.elts if isinstance(v, (ast.List, ast.Tuple, ast.Set)) else [v]
+                if any(_py_str(e) == "*" for e in elts):
+                    return "The code agent may import any module"
+        if kw.arg == "code_execution_config":
+            for v in _py_values(kw.value, env, module):
+                if isinstance(v, ast.Dict) and any(
+                    k is not None and _py_str(k) == "use_docker" and _py_is_const(val, False)
+                    for k, val in zip(v.keys, v.values, strict=True)
+                ):
+                    return "Model-written code runs on the host (use_docker=False)"
+    name = (_py_dotted(call.func) or "").rsplit(".", 1)[-1]
+    if name in _LLM_TOOLS:
+        return f"{name} runs model-written code or commands on the host"
+    if name == "load_tools" and call.args:
+        for v in _py_values(call.args[0], env, module):
+            if isinstance(v, (ast.List, ast.Tuple)) and any(
+                _py_str(e) in ("terminal", "python_repl") for e in v.elts
+            ):
+                return "load_tools gives the model a shell or Python REPL on the host"
+    return None
+
+
+@rule(
+    id="security/llm-code-execution",
+    severity="warning",
+    title="Agent runs model-written code on the host",
+    languages=_PY,
+    rationale=(
+        "Code or commands written by a model follow whatever the prompt, a retrieved document "
+        "or a tool result told it, so running them on the host gives that text the app's "
+        "rights."
+    ),
+    hint="Run model-written code in a sandbox (a container or remote executor), or drop the tool.",
+    tags={"security", "llm", "cwe-94", "cwe-77"},
+)
+def llm_code_execution(ctx: FileContext) -> Iterator[Hit]:
+    """Agent frameworks set up to execute model output on the host.
+
+    In modules importing LangChain, LlamaIndex, AutoGen, CrewAI or
+    smolagents: ``allow_dangerous_code=True``,
+    ``allow_dangerous_requests=True``, ``PythonREPLTool``/
+    ``PythonAstREPLTool``/``PythonREPL``/``ShellTool``/``BashProcess``,
+    ``load_tools([...])`` with ``"terminal"`` or ``"python_repl"``, AutoGen
+    ``LocalCommandLineCodeExecutor`` and ``code_execution_config`` with
+    ``"use_docker": False``, CrewAI ``code_execution_mode="unsafe"``, and
+    smolagents ``additional_authorized_imports`` holding ``"*"``.
+
+    Ignores: Docker and remote executors (``DockerCommandLineCodeExecutor``,
+    ``executor_type="e2b"``), ``allow_dangerous_code=False``, and modules
+    that import none of these frameworks.
+    """
+    f = _File(ctx)
+    if not any(m in f.source for m in _LLM_MODULES):
+        return
+    tree = _py_tree(f)
+    if tree is None:
+        for stmt in f.statements():
+            view = f.view(stmt)
+            m = _LLM_TEXT.search(view.code)
+            if m:
+                hit = f.stmt_hit(view, m.start(), "Model-written code runs on the host", m.group(0))
+                if hit is not None:
+                    yield hit
+        return
+    imported = any(q.split(".", 1)[0].startswith(_LLM_MODULES) for q in _py_imports(tree).values())
+    if not imported:
+        return
+    module = _py_module_values(tree)
+    for call, env in _py_scoped_calls(tree):
+        if not _py_touches(f, call):
+            continue
+        why = _llm_call(call, env, module)
+        if why is not None:
+            evidence = (_py_dotted(call.func) or "call").rsplit(".", 1)[-1]
+            hit = _py_hit(f, call, why, f"{evidence}: {why.split(' ', 1)[0]}")
+            if hit is not None:
+                yield hit
+
+
+# --- security/weak-cipher ------------------------------------------------------------------------
+
+_WEAK_CIPHER_PATS = (
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bMODE_ECB\b|\bmodes\s*\.\s*ECB\s*\(|(?<![\w.])(?:DES|DES3|ARC4|ARC2|Blowfish|CAST)\s*\.\s*new\s*\(|\balgorithms\s*\.\s*(?:TripleDES|ARC4|Blowfish|IDEA|CAST5|SEED)\s*\("
+        ),
+        "Broken cipher or ECB mode",
+        check=_not_import,
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bcreate(?:Cipher|Decipher)\s*\("),
+        "createCipher derives the key with MD5 and uses no IV",
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bcreate(?:Cipher|Decipher)iv\s*\(\s*[\"'`](?i:(?:des|rc2|rc4|bf|blowfish|cast|cast5|idea|seed)\b[\w-]{0,20}|[\w-]{1,30}-ecb\b)"
+        ),
+        "Broken cipher or ECB mode",
+        view="text",
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bmode\s*:\s*CryptoJS\s*\.\s*mode\s*\.\s*ECB\b|\bCryptoJS\s*\.\s*(?:DES|TripleDES|RC4|RC4Drop)\s*\.\s*(?:en|de)crypt\s*\("
+        ),
+        "Broken cipher or ECB mode",
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\bdes\s*\.\s*New(?:TripleDES)?Cipher\s*\(|\brc4\s*\.\s*NewCipher\s*\(|\bblowfish\s*\.\s*NewCipher(?:WithSalt)?\s*\("
+        ),
+        "Broken cipher",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bCipher\s*\.\s*getInstance\s*\(\s*\"(?:(?i:des|desede|tripledes|rc2|rc4|arcfour|blowfish)(?:/[^\"]{0,40})?|[^\"/]{1,40}/ECB/[^\"]{0,40}|AES)\""
+        ),
+        "Broken cipher or ECB mode",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\bnew\s+NullCipher\s*\(|(?<![\w.])NullCipher\s*\(\s*\)"),
+        "NullCipher does not encrypt",
+        check=_not_import,
+    ),
+)
+
+
+@rule(
+    id="security/weak-cipher",
+    severity="warning",
+    title="Broken cipher or ECB mode",
+    languages=_CODE,
+    rationale=(
+        "DES, 3DES, RC2, RC4 and Blowfish are broken or too weak, and ECB mode encrypts equal "
+        "blocks to equal ciphertext, so the data's structure shows through."
+    ),
+    hint="Use an authenticated mode of AES (GCM) or ChaCha20-Poly1305 with a fresh nonce.",
+    tags={"security", "crypto", "cwe-327"},
+)
+def weak_cipher(ctx: FileContext) -> Iterator[Hit]:
+    """Broken ciphers and ECB mode.
+
+    Python: PyCryptodome ``MODE_ECB``, ``DES``/``DES3``/``ARC4``/``ARC2``/
+    ``Blowfish``/``CAST`` ``.new``; cryptography ``modes.ECB`` and
+    ``algorithms.TripleDES``/``ARC4``/``Blowfish``/``IDEA``/``CAST5``/
+    ``SEED``. JS/TS: ``crypto.createCipher``/``createDecipher``,
+    ``createCipheriv`` with a DES, RC2, RC4, Blowfish or ``-ecb`` algorithm,
+    CryptoJS ECB mode and ``DES``/``TripleDES``/``RC4``. Go:
+    ``des.NewCipher``/``NewTripleDESCipher``, ``rc4.NewCipher``,
+    ``blowfish.NewCipher``. Java/Kotlin: ``Cipher.getInstance`` with DES,
+    DESede, RC2, RC4, Blowfish, an ``/ECB/`` transformation or bare ``"AES"``
+    (the provider default is ECB); ``NullCipher``.
+
+    Ignores: algorithm names held in variables, AES in other modes, and
+    ``import`` lines.
+    """
+    yield from _scan(_File(ctx), _WEAK_CIPHER_PATS)
+
+
+# --- security/insecure-tls-version ---------------------------------------------------------------
+
+_OLD_TLS_PATS = (
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bPROTOCOL_(?:SSLv2|SSLv3|TLSv1|TLSv1_1)(?!\w)|\b(?:SSLv2|SSLv3|TLSv1|TLSv1_1)_METHOD\b|\bssl\s*\.\s*wrap_socket\s*\("
+        ),
+        "Protocol version older than TLS 1.2 selected",
+        check=_not_import,
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bTLSVersion\s*\.\s*(?:SSLv3|TLSv1|TLSv1_1)(?!\w)"),
+        "Protocol version older than TLS 1.2 allowed",
+        requires=re.compile(r"\b(?:minimum|maximum)_version\b"),
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bsecureProtocol\s*:\s*[\"'`](?:SSLv2|SSLv3|TLSv1|TLSv1_1)_(?:client_|server_)?method[\"'`]|\b(?:minVersion|maxVersion)\s*:\s*[\"'`](?:SSLv3|TLSv1|TLSv1\.1)[\"'`]|\btls\s*\.\s*DEFAULT_MIN_VERSION\s*=\s*[\"'`](?:SSLv3|TLSv1|TLSv1\.1)[\"'`]"
+        ),
+        "Protocol version older than TLS 1.2 allowed",
+        view="text",
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\b(?:MinVersion|MaxVersion)\s*(?::|=)\s*tls\s*\.\s*Version(?:SSL30|TLS10|TLS11)\b"
+        ),
+        "Protocol version older than TLS 1.2 allowed",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bSSLContext\s*\.\s*getInstance\s*\(\s*\"(?:SSL|SSLv2|SSLv3|TLSv1|TLSv1\.1)\"|\bsetEnabledProtocols\s*\([^;]{0,400}?\"(?:SSLv2|SSLv3|TLSv1|TLSv1\.1)\"|\bTlsVersion\s*\.\s*(?:SSL_3_0|TLS_1_0|TLS_1_1)\b"
+        ),
+        "Protocol version older than TLS 1.2 allowed",
+        view="text",
+        check=_not_import,
+    ),
+)
+
+
+@rule(
+    id="security/insecure-tls-version",
+    severity="warning",
+    title="SSL 3.0, TLS 1.0 or TLS 1.1 selected",
+    languages=_CODE,
+    rationale=(
+        "SSL 3.0, TLS 1.0 and TLS 1.1 are deprecated (RFC 8996) and open to downgrade and "
+        "padding attacks."
+    ),
+    hint="Require TLS 1.2 or newer (the default contexts of current libraries already do).",
+    tags={"security", "crypto", "cwe-326", "cwe-757"},
+)
+def insecure_tls_version(ctx: FileContext) -> Iterator[Hit]:
+    """Old protocol versions chosen explicitly.
+
+    Python: ``ssl.PROTOCOL_SSLv2``/``SSLv3``/``TLSv1``/``TLSv1_1``,
+    ``TLSVersion.SSLv3``/``TLSv1``/``TLSv1_1`` as a minimum or maximum
+    version, pyOpenSSL ``*_METHOD`` of those versions, ``ssl.wrap_socket``.
+    JS/TS: ``secureProtocol`` of an old method, ``minVersion``/
+    ``maxVersion`` of ``TLSv1``/``TLSv1.1``, ``tls.DEFAULT_MIN_VERSION``.
+    Go: ``MinVersion``/``MaxVersion`` of ``tls.VersionSSL30``/``TLS10``/
+    ``TLS11``. Java/Kotlin: ``SSLContext.getInstance("SSL"|"TLSv1"|...)``,
+    ``setEnabledProtocols`` with an old version, OkHttp ``TlsVersion``
+    ``TLS_1_0``/``TLS_1_1``.
+
+    Ignores: ``PROTOCOL_TLS_CLIENT``, ``create_default_context()``,
+    ``SSLContext.getInstance("TLS")``, minimums of TLS 1.2 or higher, and
+    ``import`` lines.
+    """
+    yield from _scan(_File(ctx), _OLD_TLS_PATS)
+
+
+# --- security/fast-password-hash -----------------------------------------------------------------
+
+_FAST_HASH = {
+    "python": re.compile(
+        r"\bhashlib\s*\.\s*(sha224|sha256|sha384|sha512|sha3_\d{3}|blake2[bs])\s*\(|\bhashlib\s*\.\s*new\s*\(\s*[\"']((?i:sha-?(?:224|256|384|512)|sha3[-_]\d{3}|blake2[bs]))[\"']"
+    ),
+    "javascript": re.compile(
+        r"\bcreateHash\s*\(\s*[\"'`]((?i:sha-?(?:224|256|384|512)|sha3-\d{3}|sha512-256|blake2[bs]\d{0,3}))[\"'`]|\bCryptoJS\s*\.\s*(SHA224|SHA256|SHA384|SHA512|SHA3)\s*\("
+    ),
+    "go": re.compile(
+        r"\b(sha256|sha512|sha3|blake2[bs])\s*\.\s*(?:Sum\d{0,3}(?:_\d{3})?|New\d{0,3}(?:_\d{3})?)\s*\("
+    ),
+    "java": re.compile(
+        r"\bMessageDigest\s*\.\s*getInstance\s*\(\s*\"((?i:SHA-?(?:224|256|384|512)|SHA3-\d{3}|SHA-512/256))\"|\bDigestUtils\s*\.\s*(sha256|sha384|sha512|sha3_\d{3})(?:Hex)?\s*\(|\bHashing\s*\.\s*(sha256|sha384|sha512)\s*\("
+    ),
+}
+_FAST_HASH["typescript"] = _FAST_HASH["javascript"]
+_FAST_HASH["kotlin"] = _FAST_HASH["java"]
+_PY_FAST_FUNCS = frozenset(
+    {"sha224", "sha256", "sha384", "sha512", "sha3_224", "sha3_256", "sha3_384", "sha3_512"}
+    | {"blake2b", "blake2s"}
+)
+_PW_WORDS = frozenset({"password", "passwords", "passwd", "passphrase", "pwd"})
+_PW_EXCLUDE = frozenset({"reset", "policy", "strength", "field", "label", "url", "hint"})
+_KDF = re.compile(r"(?i:hmac|pbkdf2|scrypt|bcrypt|argon2)|\bcrypt\s*\(")
+
+
+def _password_named(identifiers: list[str] | tuple[str, ...]) -> bool:
+    for ident in identifiers:
+        words = set(_words(ident))
+        if words & _PW_WORDS and not words & _PW_EXCLUDE:
+            return True
+    return False
+
+
+@rule(
+    id="security/fast-password-hash",
+    severity="warning",
+    title="Password hashed with a fast hash",
+    languages=_CODE,
+    rationale=(
+        "SHA-2, SHA-3 and BLAKE2 are built to be fast, so a leaked table of such password "
+        "hashes can be guessed at billions of tries per second."
+    ),
+    hint="Hash passwords with argon2id, scrypt, bcrypt or PBKDF2 and a per-user salt.",
+    tags={"security", "crypto", "cwe-916", "cwe-759"},
+)
+def fast_password_hash(ctx: FileContext) -> Iterator[Hit]:
+    """SHA-2, SHA-3 or BLAKE2 applied where the statement or function names a password.
+
+    Hashes: ``hashlib.sha256``/``sha512``/``sha3_*``/``blake2*`` (also through
+    import aliases) and ``hashlib.new`` of them, ``createHash`` of SHA-2/3,
+    Go ``sha256``/``sha512``/``sha3``/``blake2`` ``Sum``/``New``,
+    ``MessageDigest.getInstance("SHA-256")``, ``DigestUtils.sha256Hex``,
+    ``Hashing.sha256()``. A password name has the word password, passwd,
+    passphrase or pwd (camelCase and snake_case split into words).
+
+    Ignores: MD5 and SHA-1 (``weak-hash``), statements that also use HMAC,
+    PBKDF2, scrypt, bcrypt, argon2 or crypt, and names that also hold reset,
+    policy, strength, field, label, url or hint (a reset token is not a
+    password).
+    """
+    f = _File(ctx)
+    sink = _FAST_HASH[f.lang]
+    aliases: dict[str, str] = {}
+    if f.lang == "python":
+        modules, aliases = _py_hash_aliases(f, _PY_FAST_FUNCS)
+        aliases = {k: v for k, v in aliases.items() if v in _PY_FAST_FUNCS}
+        if modules or aliases:
+            sink = _py_alias_sink(sink, modules, aliases, "|".join(sorted(_PY_FAST_FUNCS)))
+    for stmt, env in _walk(f):
+        if not f.touched(stmt) or not sink.search(stmt.text):
+            continue
+        view = f.view(stmt)
+        m = next((c for c in sink.finditer(view.text) if _code_start(view, c.start())), None)
+        if m is None or _KDF.search(view.code):
+            continue
+        if not (_password_named(_statement_names(f, view)) or _password_named(env.func_words)):
+            continue
+        raw = next((g for g in m.groups() if g), "sha")
+        algo = aliases.get(raw, raw).lower().replace("_", "-")
+        hit = f.stmt_hit(
+            view,
+            m.start(),
+            f"Password hashed with {algo.upper()}, a fast hash",
+            "fast hash for a password",
+        )
+        if hit is not None:
+            yield hit
+
+
+# --- security/electron-insecure-webpreferences ---------------------------------------------------
+
+_ELECTRON_FILE = ("electron", "BrowserWindow", "webPreferences", "<webview")
+_ELECTRON_NODE = re.compile(
+    r"[\"'`]?\bnodeIntegration(?:InSubFrames|InWorker)?[\"'`]?\s*:\s*(?:true|!0)\b"
+)
+_ELECTRON_ISOLATION = re.compile(r"[\"'`]?\bcontextIsolation[\"'`]?\s*:\s*(?:false|!1)\b")
+_ELECTRON_WEAK = re.compile(
+    r"[\"'`]?\b(?:webSecurity[\"'`]?\s*:\s*(?:false|!1)|allowRunningInsecureContent[\"'`]?\s*:\s*(?:true|!0)|experimentalFeatures[\"'`]?\s*:\s*(?:true|!0)|enableBlinkFeatures[\"'`]?\s*:)"
+)
+_WEBVIEW = re.compile(r"<webview\b[^>]{0,600}?\b(nodeintegration|disablewebsecurity)\b", re.I)
+
+
+@rule(
+    id="security/electron-insecure-webpreferences",
+    severity="error",
+    title="Electron renderer can reach Node.js or bypass web security",
+    languages=_JS,
+    rationale=(
+        "With Node.js integration and without context isolation, any script injected into a "
+        "window's content can run programs on the user's machine; turning off web security "
+        "lets remote content load anything."
+    ),
+    hint=(
+        "Keep nodeIntegration off, contextIsolation and sandbox on, and expose only what the "
+        "page needs through a preload script."
+    ),
+    tags={"security", "electron", "cwe-1188", "cwe-94"},
+)
+def electron_insecure_webpreferences(ctx: FileContext) -> Iterator[Hit]:
+    """Insecure ``webPreferences`` of Electron windows.
+
+    Error: ``nodeIntegration: true`` (or ``nodeIntegrationInSubFrames``/
+    ``nodeIntegrationInWorker``) together with ``contextIsolation: false``
+    in one statement. Warning: each of ``nodeIntegration: true``,
+    ``contextIsolation: false``, ``webSecurity: false``,
+    ``allowRunningInsecureContent: true``, ``experimentalFeatures: true``,
+    ``enableBlinkFeatures``, and ``<webview nodeintegration>`` or
+    ``disablewebsecurity`` in markup.
+
+    Ignores: files that mention neither Electron, ``BrowserWindow``,
+    ``webPreferences`` nor ``<webview``, test files, and the safe values.
+    """
+    if ctx.file_class == "test":
+        return
+    f = _File(ctx)
+    if not any(s in f.source for s in _ELECTRON_FILE):
+        return
+    for stmt in f.statements():
+        view = f.view(stmt)
+        text = view.text
+        node = next(
+            (m for m in _ELECTRON_NODE.finditer(text) if _code_start(view, m.start())), None
+        )
+        isolation = next(
+            (m for m in _ELECTRON_ISOLATION.finditer(text) if _code_start(view, m.start())), None
+        )
+        found: list[tuple[int, str, str, bool]] = []
+        if node is not None and isolation is not None:
+            found.append(
+                (
+                    node.start(),
+                    "Renderer has Node.js without context isolation: any injected script runs "
+                    "programs",
+                    "nodeIntegration without contextIsolation",
+                    False,
+                )
+            )
+        else:
+            if node is not None:
+                found.append(
+                    (
+                        node.start(),
+                        "Renderer has Node.js integration",
+                        "nodeIntegration: true",
+                        True,
+                    )
+                )
+            if isolation is not None:
+                found.append(
+                    (
+                        isolation.start(),
+                        "Context isolation is off",
+                        "contextIsolation: false",
+                        True,
+                    )
+                )
+        for m in _ELECTRON_WEAK.finditer(text):
+            if _code_start(view, m.start()):
+                key = re.sub(r"[\"'`\s]", "", m.group(0)).split(":", 1)[0]
+                found.append((m.start(), f"Insecure web preference ({key})", key, True))
+        for m in _WEBVIEW.finditer(text):
+            attr = m.group(1).lower()
+            found.append((m.start(1), f"<webview {attr}> weakens the guest page", attr, True))
+        for pos, message, evidence, weak in found:
+            hit = f.stmt_hit(view, pos, message, evidence, weak=weak)
+            if hit is not None:
+                yield hit
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------

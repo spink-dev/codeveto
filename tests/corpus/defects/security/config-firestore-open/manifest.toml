@@ -1,0 +1,10 @@
+description = "Firestore rules opened to everyone for a demo"
+
+[[files]]
+path = "firestore.rules"
+old = "firestore.old.rules.txt"
+new = "firestore.new.rules.txt"
+
+[[hits]]
+rule = "security/open-database-rules"
+line = 10
