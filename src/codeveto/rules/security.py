@@ -4944,6 +4944,26 @@ def _xss_whole(_f: _File, _view: _View, _env: _Env, m: re.Match[str]) -> _XssFou
     return m.start(), m.end(), []
 
 
+_GO_IMPORT_BEFORE = re.compile(
+    r"[ \t]*(?:import[ \t]*)?(?:\([ \t]*)?(?:[A-Za-z_]\w{0,31}[ \t]+|\.[ \t]*)?"
+)
+_GO_IMPORT_AFTER = re.compile(r"[ \t]*(?:\)|;|//|\n|\Z)")
+
+
+def _xss_go_import(_f: _File, view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
+    """An import path on its own (``import "x"``, a line of an import block, an alias).
+
+    The same string elsewhere (a map key in a generated manifest) is no import.
+    """
+    text = view.text
+    before = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
+    if _GO_IMPORT_BEFORE.fullmatch(before) is None:
+        return None
+    if _GO_IMPORT_AFTER.match(text, m.end()) is None:
+        return None
+    return m.start(), m.end(), []
+
+
 @dataclass(frozen=True, slots=True)
 class _XssPat:
     langs: frozenset[str]
@@ -5060,7 +5080,7 @@ _XSS_PATS = (
         _GO,
         re.compile(r"\"text/template\""),
         "text/template does not escape HTML written to a response",
-        _xss_whole,
+        _xss_go_import,
         view="text",
         file_has=("http.ResponseWriter",),
     ),

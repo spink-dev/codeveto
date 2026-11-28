@@ -805,3 +805,30 @@ def test_secret_in_a_sink_argument_does_not_reach_the_evidence() -> None:
     assert findings
     assert all(token not in (f.evidence or "") for f in findings)
     assert all(token not in f.message for f in findings)
+
+
+_GO_HANDLER = "\nfunc h(w http.ResponseWriter, r *http.Request) {}\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ('package p\n\nimport "text/template"\n' + _GO_HANDLER, 3),
+        ('package p\n\nimport (\n\t"net/http"\n\t"text/template"\n)\n' + _GO_HANDLER, 5),
+        ('package p\n\nimport (\n\ttt "text/template" // pages\n)\n' + _GO_HANDLER, 4),
+        ('package p\n\nimport ("text/template"; "net/http")\n' + _GO_HANDLER, 3),
+    ],
+)
+def test_go_text_template_import_next_to_a_handler_is_reported(text: str, line: int) -> None:
+    assert ("xss-sink", line, "warning") in _hits("app/page.go", text)
+
+
+def test_go_text_template_named_outside_an_import_is_not_reported() -> None:
+    # A generated package manifest names both as map keys and strings.
+    text = (
+        "package stdlib\n\nvar PackageSymbols = map[string][]Symbol{\n"
+        '\t"net/http": {\n\t\t{"ResponseWriter", Type, 0, "http.ResponseWriter"},\n\t},\n'
+        '\t"text/template": {\n\t\t{"New", Func, 0, ""},\n\t},\n}\n'
+        'var names = []string{"text/template", "html/template"}\n'
+    )
+    assert [h for h in _hits("internal/stdlib/manifest.go", text) if h[0] == "xss-sink"] == []
