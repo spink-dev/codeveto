@@ -682,6 +682,20 @@ def test_vm_is_a_warning_and_string_timer_an_error() -> None:
     assert _hits("src/run.js", text) == [("eval", 3, "warning"), ("eval", 4, "error")]
 
 
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "() => reject(new Error(`Timeout of ${s} seconds`))",
+        "async (x): Promise<void> => done(`${x}`)",
+        "x => log(`tick ${x}`)",
+        "function () { log(`tick ${s}`); }",
+    ],
+)
+def test_a_timer_given_a_function_runs_no_string(arg: str) -> None:
+    text = f"function f(s, reject) {{\n  setTimeout({arg}, s * 1000);\n}}\n"
+    assert _hits("src/wait.ts", text) == []
+
+
 def test_express_route_callbacks_do_not_make_the_file_partial() -> None:
     text = "app.get('/f', (req, res) => {\n  res.json({ ok: true });\n});\n"
     assert not _partial(_review("src/routes.js", text))
@@ -691,6 +705,30 @@ def test_a_sink_call_that_cannot_be_read_makes_the_file_partial() -> None:
     text = CP + "function f(name) {\n  cp.exec({ run: () => {\n    done();\n  } });\n}\n"
     result = _review("src/x.js", text)
     assert _partial(result)
+
+
+def test_promise_all_is_no_sql_sink_even_when_it_cannot_be_read() -> None:
+    # The empty arrow body ends the statement inside the call (astro-island.js).
+    body = "([load(), x ? load(x) : Promise.resolve({ default: () => () => {} })]);\n}\n"
+    text = "async function f(db, x) {\n  const [a, b] = await Promise.all" + body
+    assert not _partial(_review("src/island.js", text))
+    sql = text.replace("Promise.all([", "db.all(`SELECT ${x}`, [")
+    assert _partial(_review("src/island.js", sql))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "jQuery.each({\n  parent: function (elem) {\n    return elem;\n  },\n}, f);\n",
+        "list.each((e) => (t) => {\n  use(t);\n});\n",
+    ],
+)
+def test_an_unreadable_each_over_an_object_or_function_is_no_sql_call(call: str) -> None:
+    assert not _partial(_review("src/lib.js", call))
+    # the same call shape with a SQL string first stays unreadable, so partial
+    sql = call.replace("{\n  parent:", "`SELECT ${x}`, {\n  parent:", 1)
+    if sql != call:
+        assert _partial(_review("src/lib.js", sql))
 
 
 def test_a_callback_inside_the_last_argument_is_read_up_to_the_callback() -> None:
@@ -805,3 +843,30 @@ def test_secret_in_a_sink_argument_does_not_reach_the_evidence() -> None:
     assert findings
     assert all(token not in (f.evidence or "") for f in findings)
     assert all(token not in f.message for f in findings)
+
+
+_GO_HANDLER = "\nfunc h(w http.ResponseWriter, r *http.Request) {}\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ('package p\n\nimport "text/template"\n' + _GO_HANDLER, 3),
+        ('package p\n\nimport (\n\t"net/http"\n\t"text/template"\n)\n' + _GO_HANDLER, 5),
+        ('package p\n\nimport (\n\ttt "text/template" // pages\n)\n' + _GO_HANDLER, 4),
+        ('package p\n\nimport ("text/template"; "net/http")\n' + _GO_HANDLER, 3),
+    ],
+)
+def test_go_text_template_import_next_to_a_handler_is_reported(text: str, line: int) -> None:
+    assert ("xss-sink", line, "warning") in _hits("app/page.go", text)
+
+
+def test_go_text_template_named_outside_an_import_is_not_reported() -> None:
+    # A generated package manifest names both as map keys and strings.
+    text = (
+        "package stdlib\n\nvar PackageSymbols = map[string][]Symbol{\n"
+        '\t"net/http": {\n\t\t{"ResponseWriter", Type, 0, "http.ResponseWriter"},\n\t},\n'
+        '\t"text/template": {\n\t\t{"New", Func, 0, ""},\n\t},\n}\n'
+        'var names = []string{"text/template", "html/template"}\n'
+    )
+    assert [h for h in _hits("internal/stdlib/manifest.go", text) if h[0] == "xss-sink"] == []

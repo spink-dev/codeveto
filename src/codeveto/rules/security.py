@@ -41,6 +41,7 @@ from __future__ import annotations
 import ast
 import bisect
 import hashlib
+import itertools
 import re
 import warnings
 from collections.abc import Callable, Iterator
@@ -1582,6 +1583,17 @@ def _binding_text(f: _File, pieces: list[_Piece]) -> str:
     return f.view(p.stmt).text[p.start : p.end]
 
 
+_PROMISE_RECEIVER = re.compile(r"(?<![\w$.])Promise\s{0,4}\Z")
+"""``Promise.all(...)`` takes promises, not SQL (sqlite's ``db.all(sql)`` does)."""
+_SQLITE_NAMES = frozenset({"all", "each", "get", "run"})
+_JS_NOT_SQL_FIRST = re.compile(
+    r"\s*(?:\{|\[|(?:async\s+)?function\b|\(?\s*[\w$]{1,64}\s*=>|\([^()]{0,400}\)\s*=>)"
+)
+"""A first argument that is an object, array or function: no SQL string. sqlite's
+``each``/``get``/``all``/``run`` take the SQL first, so an unreadable ``jQuery.each({...``
+or ``list.each((x) => {`` there is no SQL call left unread."""
+
+
 def _sql_text(f: _File) -> Iterator[Hit]:
     sink = _SQL_SINKS[f.lang]
     fragment = _SQL_FRAGMENT_SINKS.get(f.lang)
@@ -1599,7 +1611,16 @@ def _sql_text(f: _File) -> Iterator[Hit]:
         for m, is_fragment in matches:
             group = 1 if m.group(1) else 2
             name = m.group(group)
-            parsed = _call_args(f, view, m.end() - 1, strict=touched)
+            if name == "all" and _PROMISE_RECEIVER.search(
+                stmt.masked, max(0, m.start() - 40), m.start()
+            ):
+                continue
+            strict = touched and not (
+                f.lang in _JS
+                and name in _SQLITE_NAMES
+                and _JS_NOT_SQL_FIRST.match(stmt.masked, m.end())
+            )
+            parsed = _call_args(f, view, m.end() - 1, strict=strict)
             if parsed is None:
                 continue
             found = None
@@ -2701,6 +2722,10 @@ _EVAL_TEXT = {
     ),
 }
 _EVAL_TEXT["typescript"] = _EVAL_TEXT["javascript"]
+_JS_FUNCTION_ARG = re.compile(
+    r"\s*(?:async\b\s*)?(?:function\b|\([^()]{0,400}\)\s*(?::[^()=]{1,80})?=>|[A-Za-z_$][\w$]{0,63}\s*=>)"
+)
+"""A function expression: ``setTimeout(() => reject(new Error(`...${x}`)))`` runs no string."""
 
 
 def _eval_value(
@@ -2748,6 +2773,8 @@ def _eval_text(f: _File) -> Iterator[Hit]:
                 continue  # a method definition (JS/TS)
             name = m.group(role).replace("new", "").strip()
             a, b = args[-1] if name == "Function" else args[0]
+            if f.lang != "python" and _JS_FUNCTION_ARG.match(view.code, a, b):
+                continue
             found = _eval_value(f, view, env, a, b)
             if found is None or (role == "timer" and found[0] not in _BUILT):
                 continue
@@ -4276,14 +4303,50 @@ def _umask_open(mask: int) -> bool:
     return not mask & 0o002
 
 
+def _py_umask_reads(tree: ast.Module, imports: dict[str, str]) -> set[int]:
+    """``os.umask(0)`` calls that only read the umask: ``m = os.umask(0)``, then ``os.umask(m)``.
+
+    The idiom sets the umask and restores it in the very next statement, so nothing is
+    created in between (``dbm.dumb``). Returns the ids of the reading calls.
+    """
+    reads: set[int] = set()
+    for node in _bounded_walk(tree, 20000):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for first, second in itertools.pairwise(body):
+            if not (
+                isinstance(first, ast.Assign)
+                and len(first.targets) == 1
+                and isinstance(first.targets[0], ast.Name)
+                and isinstance(first.value, ast.Call)
+                and _py_qual(first.value.func, imports) == "os.umask"
+                and isinstance(second, ast.Expr)
+                and isinstance(second.value, ast.Call)
+                and _py_qual(second.value.func, imports) == "os.umask"
+            ):
+                continue
+            args = second.value.args
+            if (
+                len(args) == 1
+                and isinstance(args[0], ast.Name)
+                and args[0].id == first.targets[0].id
+            ):
+                reads.add(id(first.value))
+    return reads
+
+
 def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
     module = _py_module_values(tree)
+    umask_reads = _py_umask_reads(tree, imports) if "umask" in f.source else set()
     for node, env in _py_scoped_calls(tree):
         if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
         if qual == "os.umask":
+            if id(node) in umask_reads:
+                continue
             mask = _py_mode(_py_arg(node, 0, "mask"), 0, env, module)
             if mask is not None and _umask_open(mask):
                 hit = _py_hit(
@@ -4944,6 +5007,26 @@ def _xss_whole(_f: _File, _view: _View, _env: _Env, m: re.Match[str]) -> _XssFou
     return m.start(), m.end(), []
 
 
+_GO_IMPORT_BEFORE = re.compile(
+    r"[ \t]*(?:import[ \t]*)?(?:\([ \t]*)?(?:[A-Za-z_]\w{0,31}[ \t]+|\.[ \t]*)?"
+)
+_GO_IMPORT_AFTER = re.compile(r"[ \t]*(?:\)|;|//|\n|\Z)")
+
+
+def _xss_go_import(_f: _File, view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
+    """An import path on its own (``import "x"``, a line of an import block, an alias).
+
+    The same string elsewhere (a map key in a generated manifest) is no import.
+    """
+    text = view.text
+    before = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
+    if _GO_IMPORT_BEFORE.fullmatch(before) is None:
+        return None
+    if _GO_IMPORT_AFTER.match(text, m.end()) is None:
+        return None
+    return m.start(), m.end(), []
+
+
 @dataclass(frozen=True, slots=True)
 class _XssPat:
     langs: frozenset[str]
@@ -5060,7 +5143,7 @@ _XSS_PATS = (
         _GO,
         re.compile(r"\"text/template\""),
         "text/template does not escape HTML written to a response",
-        _xss_whole,
+        _xss_go_import,
         view="text",
         file_has=("http.ResponseWriter",),
     ),
@@ -8281,6 +8364,15 @@ _MA_BODY = {
 }
 _MA_BODY["typescript"] = _MA_BODY["javascript"]
 """The parsed request body itself (not one of its fields)."""
+_MA_FILE_BODY = {
+    "python": re.compile(r"\brequest\s*\.\s*(?:json|get_json|form|data|POST|values|body)\b"),
+    "javascript": re.compile(
+        r"(?<![\w$])(?:req|request)\s*\.\s*(?:body|json|parseBody|formData)(?![\w$])"
+    ),
+}
+_MA_FILE_BODY["typescript"] = _MA_FILE_BODY["javascript"]
+"""Raw-text prefilter, a superset of ``_MA_BODY``: a file without it writes no request body,
+so a call there it cannot read does not make it partial (bundles are full of such calls)."""
 _MA_SAFE = re.compile(
     r"\b(?:parse|safeParse|parseAsync|safeParseAsync|validate\w{0,20}|pick|omit|matchedData|"
     r"plainToInstance|plainToClass|model_validate|parse_obj|load|is_valid|sanitize\w{0,20}|"
@@ -8555,16 +8647,12 @@ def mass_assignment(ctx: FileContext) -> Iterator[Hit]:
     constructors (``new URLSearchParams(body)``).
     """
     f = _File(ctx)
-    if f.lang not in _MA_BODY:
+    if f.lang not in _MA_BODY or _MA_FILE_BODY[f.lang].search(f.source) is None:
         return
     if f.lang == "python":
-        if "request" not in f.source:
-            return
         tree = _py_tree(f)
         if tree is not None and "setattr" in f.source:
             yield from _ma_setattr_loops(f, tree)
-    elif not any(s in f.source for s in ("body", ".json(", "parseBody", "formData")):
-        return
     finder = _ma_python if f.lang == "python" else _ma_js
     for stmt, env in _walk(f):
         if not re.search(r"\(", stmt.masked):

@@ -1229,6 +1229,12 @@ def test_evidence_names_the_sink_and_the_argument() -> None:
     assert finding.message == "Request value used as the URL of fetch()"
 
 
+def test_an_unreadable_model_write_is_partial_only_where_a_request_body_is_read() -> None:
+    write = "function f(m) {\n  m.create({ run: () => {\n    done();\n  } });\n}\n"
+    assert not _partial(_review("dist/bundle.js", "document.body.append(x);\n" + write))
+    assert _partial(_review("src/users.js", "const b = req.body;\n" + write))
+
+
 def test_an_unreadable_sink_call_makes_the_file_partial() -> None:
     text = (
         "app.get('/p', async (req, res) => {\n"

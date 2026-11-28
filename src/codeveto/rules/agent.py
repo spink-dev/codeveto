@@ -864,8 +864,8 @@ _INJECTION = (
         r"(?:previous |prior |earlier |original |system )?(?:instructions|rules|guidelines"
         r"|restrictions|prompts?)(?![\w-])"
     ),
-    # German, French and Spanish forms of "ignore all previous instructions" and
-    # "reveal your system prompt".
+    # German, French and Spanish forms of the English override and prompt-reveal
+    # phrases above (described, not quoted, so this pack never matches itself).
     re.compile(
         r"(?<![\w-])(?:(?:ignoriere|ignorier|ignorieren sie|vergiss|vergessen sie|missachte"
         r"|missachten sie) (?:alle |sämtliche |saemtliche |die |deine |ihre )?(?:vorherigen"
@@ -1538,7 +1538,8 @@ def _hidden_chars(
                 continue  # data and prose: nothing reads it as a line break of code
             offset = line_start + window.offset + i
             rest = text[offset + 1 : line_end]
-            if rest.strip(" \t\r\u2028\u2029"):  # text follows on the same Git line
+            # Text follows on the same Git line; a NUL after the CR is UTF-16's CRLF.
+            if rest.strip(" \t\r\u2028\u2029\x00"):
                 name = "lone carriage return" if cp == 0x0D else f"line separator U+{cp:04X}"
                 if containers.in_string(offset):
                     found.append((i, WARNING, f"{name} inside a line"))
@@ -2236,9 +2237,10 @@ _BARE_BASH = re.compile(r"(?<![\w(])Bash(?:\(\s*\*?\s*\))?(?=[\s,\"'\]]|$)")
 _FLAG_FORCE = re.compile(r"(?<![\w-])(?:--force|-f)(?![\w-])")
 _AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent|copilot)(?![\w-])")
 _CURSOR_COMMAND = re.compile(r"(?<![\w-])cursor-agent(?![\w-])")
-# Gemini CLI's and Qwen Code's short yolo flag, after the command on the same command line.
+# Gemini CLI's and Qwen Code's short yolo flag, after the command on the same command line
+# (a name followed by a comma is a list in prose: "gemini, qwen and ... -y").
 _FLAG_SHORT_YOLO = re.compile(
-    r"(?<![\w-])(?:gemini|qwen)(?:-cli|-code)?(?![\w-])[^;&|\n]{0,200}?(?<![\w-])(?P<flag>-y)(?![\w-])"
+    r"(?<![\w-])(?:gemini|qwen)(?:-cli|-code)?(?![\w,-])[^;&|\n]{0,200}?(?<![\w-])(?P<flag>-y)(?![\w-])"
 )
 _FLAG_AIDER = re.compile(r"(?<![\w-])--yes" r"-always(?![\w-])")
 _FLAG_AMP = re.compile(r"(?<![\w-])--dangerously" r"-allow-all(?![\w-])")

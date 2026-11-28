@@ -3267,7 +3267,8 @@ def _env_settings(number: int, name: str, value: str) -> Iterator[Setting]:
     lower = value.lower()
     if name == "GOPROXY":
         for part in re.split(r"[,|]", value):
-            part = part.strip()
+            # the quote and bracket around a whole NAME=value entry ("['GOPROXY=...']")
+            part = part.strip().strip("'\"`[](){}")
             if "://" in part and url_host(part) not in _GO_DEFAULT_PROXY:
                 # the checksum database still checks what a proxy serves: a warning
                 yield Setting(number, name, part, "url", level="warning")
