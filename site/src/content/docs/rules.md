@@ -1,6 +1,6 @@
 ---
 title: How rules work
-description: Changed lines only, the introduced-only filter, severities, file classes, languages and the rule packs, and how to propose a new rule.
+description: What a rule reports and where, from changed lines and severities to file classes, languages and packs, and how to propose a new rule.
 section: Reference
 order: 4
 ---
@@ -45,7 +45,7 @@ Every changed file gets a language (`python`, `javascript`, `typescript`, `go`, 
 
 | Class | Detected by | Rules it skips |
 | --- | --- | --- |
-| `agent-config` | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursorrules`, `.cursor/rules/**`, `.windsurfrules`, `.clinerules`, `.mcp.json`, `.claude/**`, `.codex/**`, `.vscode/settings.json`, `.vscode/tasks.json`, `.devcontainer/**` | none |
+| `agent-config` | Instruction and settings files of coding agents and editors, such as `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursorrules`, `.cursor/**`, `.claude/**`, `.codex/**`, `.mcp.json`, `.vscode/settings.json`, `.devcontainer/**` and `.envrc`, matched whatever their case | none |
 | `workflow` | `.github/workflows/*.y*ml`, `.forgejo/workflows/*.y*ml`, `.gitea/workflows/*.y*ml`, `action.y*ml` | none |
 | `lockfile` | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, `Cargo.lock`, `go.sum`, `Gemfile.lock`, `composer.lock` | none |
 | `manifest` | `package.json`, `pyproject.toml`, `requirements*.txt`, `Pipfile`, `Cargo.toml`, `go.mod`, `Gemfile`, `composer.json` | none |
@@ -58,14 +58,14 @@ Every changed file gets a language (`python`, `javascript`, `typescript`, `go`, 
 
 The patterns above are examples. Each ecosystem adds its own conventions: `*Test.java`, `*Tests.cs`, `*_spec.rb` and `t/*.t` are tests, `Carthage/Checkouts/`, `.build/`, `.terraform/` and `*.g.dart` are generated or vendored, `pom.xml`, `build.gradle`, `*.csproj` and `mix.exs` are manifests, and `gradle.lockfile`, `Package.resolved` and `mix.lock` are lockfiles.
 
-The `secrets`, `security`, `agent`, `ci` and `deps` packs run on every text file whatever its class. In-file markers such as `@generated` or `DO NOT EDIT`, and `.gitattributes`, never change a class: adding such a marker raises `hygiene/generated-file-edited`, and every rule still runs. `.vue` and `.svelte` files take the language of their `<script>` block.
+The `secrets`, `security`, `agent`, `ci` and `deps` packs run on every text file whatever its class. In-file markers such as `@generated` or `DO NOT EDIT`, and `.gitattributes`, never change a class: adding such a marker raises `hygiene/generated-file-edited`, and every rule still runs. `.vue`, `.svelte` and `.html` files take the language of their `<script>` block, and `.astro` files are read as TypeScript.
 
 ## Languages
 
 | Language | Detected by | Language pack | Also |
 | --- | --- | --- | --- |
-| Python | `.py`, `.pyi`, `.pyw`, `python` shebang | `python` | `security`, `sql` |
-| JavaScript, TypeScript | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `node` shebang | `js` | `security`, `sql` |
+| Python | `.py`, `.pyi`, `.pyw`, `SConstruct`, `python` and `uv run --script` shebangs | `python` | `security`, `sql` |
+| JavaScript, TypeScript | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `node` and `zx` shebangs | `js` | `security`, `sql` |
 | Java | `.java` | `java` | `security`, `sql` |
 | Kotlin | `.kt`, `.kts` | `kotlin` | `security`, `sql` |
 | Scala | `.scala`, `.sc`, `.sbt` | `scala` | `security` |
@@ -81,9 +81,9 @@ The `secrets`, `security`, `agent`, `ci` and `deps` packs run on every text file
 | Elixir | `.ex`, `.exs` | `elixir` | `security` |
 | PowerShell | `.ps1`, `.psm1`, `.psd1` | `powershell` | `security` |
 | Dart, Lua, R | `.dart`; `.lua`, `.rockspec`; `.r`, `.R` | none | `security` |
-| Shell | `.sh`, `.bash`, `.zsh`, `.bats`, shell shebangs | `shell` | `security` |
+| Shell | `.sh`, `.bash`, `.zsh`, `.bats`, `.command`, `.envrc`, shell shebangs | `shell` | `security` |
 | SQL | `.sql` | `sql` | |
-| Dockerfile | `Dockerfile`, `Containerfile`, `*.dockerfile` | `docker` | `shell` |
+| Dockerfile | `Dockerfile`, `Containerfile`, variants such as `Dockerfile.prod`, `*.dockerfile` | `docker` | `shell` |
 | Terraform | `.tf`, `.tfvars`, `.hcl` | `terraform` | |
 | Kubernetes | YAML documents with a top-level `apiVersion` and `kind` | `k8s` | `config` |
 | YAML, JSON, TOML | `.yml`, `.yaml`, `.json`, `.jsonc`, `.toml` | `config` | `ci` for workflows |
@@ -92,41 +92,41 @@ The `secrets`, `agent`, `deps`, `tests` and `hygiene` packs run on every languag
 
 ## Packs
 
-| Pack | Rules | Covers |
-| --- | --- | --- |
-| `secrets` | 18 | Credentials by provider format, private keys, credential files, `.env` files with real values, URL credentials, high-entropy assignments. Values are always redacted; known dummy values are downgraded to notes. |
-| `security` | 19 | Injection and unsafe calls across languages: SQL, shell, eval, deserialization, XML external entities, TLS verification, archive extraction, XSS sinks, CSRF, cookies, JWT, CORS, debug mode, weak hashes, insecure randomness, permissions. |
-| `agent` | 15 | Instructions aimed at AI reviewers, injection phrases, hidden Unicode, confusable identifiers, agent instruction and tool settings, auto-approval, CodeVeto config and gate changes, `CODEOWNERS`, `.gitattributes`, ignore rules, added suppressions. |
-| `ci` | 17 | GitHub Actions and Forgejo workflows: untrusted checkout, script injection, unpinned actions and images, permissions, persisted credentials, inherited secrets, untrusted artifacts, `curl \| sh`, secret echo, disabled checks. |
-| `deps` | 10 | Install scripts, Git and URL dependencies, registry overrides, lockfile source changes, manifest and lockfile mismatch, submodules, unpinned versions, new dependencies. |
-| `tests` | 9 | Focused and skipped tests, removed or tautological assertions, deleted tests, test-environment branches in source, lowered coverage thresholds, source changed without tests. |
-| `python` | 20 | Python bug patterns. |
-| `js` | 11 | JavaScript, TypeScript, JSX and TSX bug patterns. |
-| `java` | 5 | Java bug patterns. |
-| `kotlin` | 5 | Kotlin bug patterns, including coroutines. |
-| `scala` | 2 | Scala bug patterns. |
-| `groovy` | 2 | Shell and credential interpolation in Jenkins pipelines, and Groovy bug patterns. |
-| `csharp` | 5 | C# bug patterns: async, locking and exception handling. |
-| `cpp` | 6 | C, C++ and Objective-C: unsafe C library calls, format strings and header hygiene. |
-| `go` | 4 | Go bug patterns. |
-| `rust` | 7 | Rust bug patterns. |
-| `swift` | 2 | Swift bug patterns and App Transport Security settings. |
-| `php` | 6 | Code execution, superglobal misuse, removed APIs and debug output in PHP. |
-| `ruby` | 5 | Debuggers, dynamic dispatch on request data and other Ruby bug patterns. |
-| `perl` | 2 | Perl bug patterns. |
-| `elixir` | 2 | Atom exhaustion and debug output in Elixir. |
-| `powershell` | 4 | `Invoke-Expression`, download-and-run, execution policy bypasses and plain-text secrets. |
-| `shell` | 3 | Shell script bug patterns. |
-| `sql` | 7 | Destructive and risky SQL statements, in `.sql` files and in code. |
-| `docker` | 4 | Risky Dockerfile and Containerfile instructions. |
-| `terraform` | 7 | Public buckets and databases, open admin ports, wildcard IAM, unencrypted storage and unpinned modules. |
-| `k8s` | 8 | Kubernetes manifests: privileged containers, host namespaces and paths, root users, added capabilities, `cluster-admin` bindings and unpinned images. |
-| `config` | 6 | JSON, JSONC, TOML and YAML syntax and duplicate keys. |
-| `hygiene` | 14 | Conflict markers, NUL bytes in source, debug artifacts, large and binary files, symlinks, TODOs, blanket suppressions, weakened lint and type gates, generated and minified edits, the executable bit. |
+| Pack | Covers |
+| --- | --- |
+| `secrets` | Credentials by provider format, private keys, credential files, `.env` files with real values, URL credentials, high-entropy assignments. Values are always redacted; known dummy values are downgraded to notes. |
+| `security` | Injection and unsafe calls across languages: SQL, NoSQL, shell, eval, templates, deserialization, XML external entities, SSRF, open redirects, mass assignment, TLS and SSH verification, weak ciphers and TLS versions, archive extraction, XSS sinks, CSRF, cookies, JWT, CORS, debug mode, weak and fast password hashes, insecure randomness, permissions, model and agent code execution, Electron settings, open Firebase rules. |
+| `agent` | Instructions aimed at AI reviewers, injection phrases, hidden Unicode, confusable identifiers, agent instruction and tool settings, auto-approval, CodeVeto config and gate changes, `CODEOWNERS`, `.gitattributes`, ignore rules, added suppressions. |
+| `ci` | GitHub Actions and Forgejo workflows: untrusted checkout, script injection, cache poisoning, spoofable bot checks, always-true conditions, unpinned actions and images, permissions, persisted and hard-coded credentials, inherited and overexposed secrets, untrusted artifacts, re-enabled workflow commands, `curl \| sh`, secret echo, disabled checks. |
+| `deps` | Install scripts, Git and URL dependencies, registry overrides, lockfile source changes, manifest and lockfile mismatch, submodules, unpinned versions, new dependencies, Dependabot code execution. |
+| `tests` | Focused and skipped tests, removed or tautological assertions, deleted tests, test-environment branches in source, lowered coverage thresholds, source changed without tests. |
+| `python` | Python bug patterns. |
+| `js` | JavaScript, TypeScript, JSX and TSX bug patterns. |
+| `java` | Java bug patterns. |
+| `kotlin` | Kotlin bug patterns, including coroutines. |
+| `scala` | Scala bug patterns. |
+| `groovy` | Shell and credential interpolation in Jenkins pipelines, and Groovy bug patterns. |
+| `csharp` | C# bug patterns: async, locking and exception handling. |
+| `cpp` | C, C++ and Objective-C: unsafe C library calls, format strings and header hygiene. |
+| `go` | Go bug patterns. |
+| `rust` | Rust bug patterns. |
+| `swift` | Swift bug patterns and App Transport Security settings. |
+| `php` | Code execution, superglobal misuse, removed APIs and debug output in PHP. |
+| `ruby` | Debuggers, dynamic dispatch on request data and other Ruby bug patterns. |
+| `perl` | Perl bug patterns. |
+| `elixir` | Atom exhaustion and debug output in Elixir. |
+| `powershell` | `Invoke-Expression`, download-and-run, execution policy bypasses and plain-text secrets. |
+| `shell` | Shell script bug patterns. |
+| `sql` | Destructive and risky SQL statements, in `.sql` files and in code, and row-level security gaps: disabled RLS, permissive policies, grants to everyone, `SECURITY DEFINER` without a pinned `search_path`. |
+| `docker` | Risky Dockerfile and Containerfile instructions, including credential files copied into the image. |
+| `terraform` | Public buckets and databases, open admin ports, wildcard IAM, unencrypted storage and unpinned modules. |
+| `k8s` | Kubernetes manifests: privileged containers, host namespaces and paths, root users, added capabilities, `cluster-admin` bindings and unpinned images. |
+| `config` | JSON, JSONC, TOML and YAML syntax and duplicate keys. |
+| `hygiene` | Conflict markers, NUL bytes in source, debug artifacts, large and binary files, symlinks, TODOs, blanket suppressions, weakened lint and type gates, generated and minified edits, the executable bit. |
 
-That is 225 rules in 29 packs in CodeVeto 0.2.0; `codeveto rules` prints the current count. Rule IDs (`<pack>/<name>`) are permanent.
+`codeveto rules` prints every rule and the current count, and [the rule catalogue](/rules/) shows each one with examples. Rule IDs (`<pack>/<name>`) are permanent.
 
-Every rule but one is on by default: `python/print-call` is off until you list it in `[rules] enable`. Six rules that protect the review itself are [non-waivable](/docs/trust-model/#non-waivable-rules).
+Every rule but one is on by default: `python/print-call` is off until you list it in `[rules] enable`. The rules that protect the review itself are [non-waivable](/docs/trust-model/#non-waivable-rules).
 
 ## Turning rules down
 
