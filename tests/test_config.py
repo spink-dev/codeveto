@@ -37,6 +37,7 @@ from codeveto.git import (
     read_commit,
     read_range,
 )
+from codeveto.rules import load_rules
 from codeveto.rules.base import Registry, RuleMeta, Severity
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks and FIFOs")
@@ -1512,10 +1513,20 @@ def test_this_repository_config_stays_valid() -> None:
     path = Path(__file__).resolve().parents[1] / ".codeveto.toml"
     if not path.is_file():  # pragma: no cover - sdist without the policy file
         pytest.skip("repository policy file not present")
-    cfg = build_config([layer(path.read_text(encoding="utf-8"))], REG)
+    # The real registry: the policy names rules the fake registry does not have.
+    registry = load_rules()
+    src = "repository (test)"
+    parsed = parse_layer(
+        parse_toml(path.read_text(encoding="utf-8"), src),
+        source=src,
+        kind="repository",
+        registry=registry,
+    )
+    cfg = build_config([parsed], registry)
     assert cfg.fail_on == "error"
-    (note,) = cfg.config_notes
-    assert "tests/corpus/**" in note and "secrets/private-key" in note
+    assert any(
+        "tests/corpus/**" in note and "secrets/private-key" in note for note in cfg.config_notes
+    )
 
 
 # --- reasons and messages (review probes 2 and 6) ---------------------------------------
