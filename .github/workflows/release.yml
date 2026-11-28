@@ -1,0 +1,315 @@
+name: Release
+
+# Tag push vX.Y.Z: build, test, publish to PyPI, create the GitHub release,
+# move the vX.Y minor tag and redeploy the site.
+# workflow_dispatch: dry run of build and test only; nothing is published.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: "false"
+      - name: Resolve tag and commit
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            tagged=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
+            if [ "$tagged" != "$commit" ]; then
+              echo "::error::tag $tag points at $tagged, checkout is $commit"
+              exit 1
+            fi
+          else
+            version=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' src/codeveto/__init__.py)
+            tag="v$version"
+            echo "::notice::dry run for $tag at $commit; nothing will be published"
+          fi
+          if [ "$EVENT_NAME" = "push" ] && ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$commit is not an ancestor of origin/main"
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check versions and extract release notes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            mkdir -p notes
+            uv run --no-project python scripts/release_notes.py --tag "$TAG" --output notes/notes.md
+          elif uv run --no-project python scripts/release_notes.py --tag "$TAG" --check-only; then
+            echo "dry run: $TAG would be releasable"
+          else
+            echo "::warning::dry run: $TAG is not releasable yet (see the error above); continuing with build and test"
+          fi
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Check distributions
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          test -f "dist/codeveto-${VERSION}-py3-none-any.whl"
+          test -f "dist/codeveto-${VERSION}.tar.gz"
+          # uv build also writes dist/.gitignore; upload-artifact skips hidden files.
+          test "$(find dist -maxdepth 1 -type f ! -name '.*' | wc -l)" -eq 2
+          uvx twine@7.0.0 check --strict dist/*
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum -- *.whl *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes/notes.md
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: "false"
+          ignore-empty-workdir: "true"
+      - name: Install the wheel in a clean venv and run it
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/venv"
+          uv venv --python "$PYTHON_VERSION" "$venv"
+          uv pip install --python "$venv/bin/python" --no-deps \
+            "dist/codeveto-${VERSION}-py3-none-any.whl"
+          cd "$RUNNER_TEMP"
+          out=$("$venv/bin/codeveto" --version)
+          echo "$out"
+          if [[ "$out" != *"$VERSION"* ]]; then
+            echo "::error::expected the version to contain '$VERSION', got '$out'"
+            exit 1
+          fi
+          "$venv/bin/codeveto" version
+
+  publish-pypi:
+    needs: [build, test]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/codeveto/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: artifact
+      - name: Verify checksums and stage only the wheel and sdist
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd artifact && sha256sum -c SHA256SUMS)
+          mkdir dist
+          cp "artifact/codeveto-${VERSION}-py3-none-any.whl" "artifact/codeveto-${VERSION}.tar.gz" dist/
+          ls -l dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+
+  github-release:
+    needs: [build, publish-pypi]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+      - name: Create the release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          assets=(
+            "dist/codeveto-${VERSION}-py3-none-any.whl"
+            "dist/codeveto-${VERSION}.tar.gz"
+            "dist/SHA256SUMS"
+          )
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            echo "release $TAG exists; re-uploading assets"
+            gh release upload "$TAG" --repo "$REPO" --clobber "${assets[@]}"
+          else
+            gh release create "$TAG" --repo "$REPO" --verify-tag \
+              --title "$TAG" --notes-file notes/notes.md "${assets[@]}"
+          fi
+
+  move-tag:
+    needs: [build, github-release]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Move the minor tag forward
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          minor="${TAG%.*}"
+          new_patch="${TAG##*.}"
+
+          # Resolve a ref object (possibly an annotated tag) to its commit SHA.
+          deref() {
+            local type="$1" sha="$2"
+            while [ "$type" = "tag" ]; do
+              read -r type sha < <(gh api "repos/$REPO/git/tags/$sha" \
+                --jq '.object.type + " " + .object.sha')
+            done
+            if [ "$type" != "commit" ]; then
+              echo "::error::ref resolves to a $type, not a commit" >&2
+              return 1
+            fi
+            echo "$sha"
+          }
+
+          read -r t s < <(gh api "repos/$REPO/git/ref/tags/$TAG" \
+            --jq '.object.type + " " + .object.sha')
+          if [ "$(deref "$t" "$s")" != "$COMMIT" ]; then
+            echo "::error::$TAG no longer points at $COMMIT"
+            exit 1
+          fi
+
+          err="$RUNNER_TEMP/gh-err"
+          if current=$(gh api "repos/$REPO/git/ref/tags/$minor" \
+              --jq '.object.type + " " + .object.sha' 2> "$err"); then
+            read -r t s <<< "$current"
+            current_commit=$(deref "$t" "$s")
+          elif grep -q "HTTP 404" "$err"; then
+            echo "creating $minor at $COMMIT"
+            gh api -X POST "repos/$REPO/git/refs" \
+              -f ref="refs/tags/$minor" -f sha="$COMMIT" > /dev/null
+            exit 0
+          else
+            cat "$err" >&2
+            exit 1
+          fi
+
+          if [ "$current_commit" = "$COMMIT" ]; then
+            echo "$minor already points at $COMMIT"
+            exit 0
+          fi
+
+          # Highest vX.Y.Z (same minor) that points at the commit vX.Y is on now.
+          current_patch=-1
+          while IFS=$'\t' read -r ref t s; do
+            name="${ref#refs/tags/}"
+            if [[ ! "$name" =~ ^v[0-9]+\.[0-9]+\.([0-9]+)$ ]]; then
+              continue
+            fi
+            patch="${BASH_REMATCH[1]}"
+            if [ "$(deref "$t" "$s")" = "$current_commit" ] && [ "$patch" -gt "$current_patch" ]; then
+              current_patch="$patch"
+            fi
+          done < <(gh api --paginate "repos/$REPO/git/matching-refs/tags/$minor." \
+            --jq '.[] | [.ref, .object.type, .object.sha] | @tsv')
+
+          if [ "$current_patch" -lt 0 ]; then
+            echo "::error::$minor points at $current_commit, which has no $minor.N tag; refusing to move it"
+            exit 1
+          fi
+          if [ "$current_patch" -ge "$new_patch" ]; then
+            echo "::notice::$minor is at $minor.$current_patch, not moving it back to $TAG"
+            exit 0
+          fi
+          echo "moving $minor from $minor.$current_patch to $TAG ($COMMIT)"
+          gh api -X PATCH "repos/$REPO/git/refs/tags/$minor" \
+            -f sha="$COMMIT" -F force=true > /dev/null
+
+  site:
+    needs: github-release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Trigger the Vercel deploy hook
+        env:
+          HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HOOK" ]; then
+            echo "::notice::VERCEL_DEPLOY_HOOK is not set; site not redeployed"
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK" > /dev/null
+          echo "deploy hook triggered"
