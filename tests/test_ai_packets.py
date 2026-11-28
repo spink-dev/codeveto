@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 
@@ -622,6 +623,125 @@ def test_a_key_block_without_an_end_marker_is_redacted_to_the_cap() -> None:
     assert texts[1] == "x = 1"
     assert all(texts[n] == "[REDACTED:secrets/private-key]" for n in range(2, 402))
     assert texts[402] == "# MHcCAQEEIBody"
+
+
+def _fake_b64(seed: int, lines: int, width: int = 64) -> list[str]:
+    """Base64-looking key body lines built at run time (no key material in the repository)."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    state = seed
+    out = []
+    for _ in range(lines):
+        chars = []
+        for _ in range(width):
+            state = (state * 1103515245 + 12345) % 2**31
+            chars.append(alphabet[state % 64])
+        out.append("".join(chars))
+    return out
+
+
+def test_putty_keys_outside_key_files_are_redacted() -> None:
+    """A PuTTY key written by a provisioning script: no rule reports it outside .ppk files."""
+    public, private = _fake_b64(1, 2), _fake_b64(2, 3)
+    text = (
+        "#!/bin/sh\ncat > deploy.ppk <<'EOF'\nPuTTY-User-Key-File-3: ssh-ed25519\n"
+        "Encryption: none\nComment: deploy\nPublic-Lines: 2\n"
+        + "".join(f"{line}\n" for line in public)
+        + "Private-Lines: 3\n"
+        + "".join(f"{line}\n" for line in private)
+        + "Private-MAC: "
+        + "ab" * 32
+        + "\nEOF\n"
+    )
+    for change in (
+        FileChange.from_texts("deploy/setup.sh", None, text),
+        FileChange.from_texts("deploy/setup.sh", text, None),  # removed lines
+    ):
+        result = build(changeset(change), registry=REAL)
+        assert not any(line in all_text(result) for line in private)
+        side = "new" if change.new_text else "old"
+        texts = {n: t for p in result.packets for (s, n), t in p.anchors.items() if s == side}
+        assert [texts[n] for n in range(9, 13)] == ["[REDACTED:secrets/private-key]"] * 4
+        assert texts[8] == public[1] and texts[13].startswith("Private-MAC: ")
+
+
+def test_ssh_com_private_keys_are_redacted() -> None:
+    """The RFC 4716 / SSH.com private key form (four dashes and spaces) PuTTYgen exports."""
+    body = _fake_b64(3, 6)
+    text = (
+        'notes\n---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: "rsa-key"\n'
+        + "".join(f"{line}\n" for line in body)
+        + "---- END SSH2 ENCRYPTED PRIVATE KEY ----\nmore notes\n"
+    )
+    [packet] = build(
+        changeset(FileChange.from_texts("deploy/keys.txt", None, text)),
+        registry=registry(detectors=False),
+    ).packets
+    redacted = [n for (_, n), t in packet.anchors.items() if t == "[REDACTED:secrets/private-key]"]
+    assert redacted == list(range(2, 11))
+    assert packet.anchors[("new", 1)] == "notes" and packet.anchors[("new", 11)] == "more notes"
+    assert not any(line in packet.message for line in body)
+
+
+def _pem(label: str, seed: int) -> str:
+    body = "".join(f"{line}\n" for line in _fake_b64(seed, 12))
+    return f"-----BEGIN {label}-----\n{body}-----END {label}-----\n"
+
+
+def _wrap(text: str, width: int = 76) -> list[str]:
+    return [text[i : i + width] for i in range(0, len(text), width)]
+
+
+def test_base64_encoded_private_keys_are_redacted() -> None:
+    """A Kubernetes Secret's tls.key: base64 of a PEM key, which no rule decodes."""
+    encoded = base64.b64encode(_pem("PRIVATE KEY", 4).encode()).decode()
+    secret = f"apiVersion: v1\nkind: Secret\ndata:\n  tls.key: {encoded}\n  ca.crt: none\n"
+    copy = f'KEY = "{encoded}"\nok = 1\n'
+    for files in (
+        (FileChange.from_texts("k8s/secret.yaml", None, secret),),
+        (FileChange.from_texts("k8s/secret.yaml", secret, None),),  # removed lines
+        (
+            FileChange.from_texts("k8s/secret.yaml", None, secret),
+            FileChange.from_texts("app/settings.py", None, copy),
+        ),
+    ):
+        result = build(changeset(*files), registry=REAL)
+        assert encoded[:40] not in all_text(result)
+        texts = {(p.path, n): t for p in result.packets for (_, n), t in p.anchors.items()}
+        assert texts[("k8s/secret.yaml", 4)] == "[REDACTED:secrets/private-key]"
+        assert texts[("k8s/secret.yaml", 5)] == "  ca.crt: none"
+    assert texts[("app/settings.py", 1)] == "[REDACTED:secrets/private-key]"
+    assert texts[("app/settings.py", 2)] == "ok = 1"
+
+
+def test_wrapped_base64_keys_are_redacted_across_lines() -> None:
+    """A certificate and key bundle, base64-wrapped at 76 columns: the key starts mid-stream."""
+    bundle = _pem("CERTIFICATE", 5) + _pem("RSA PRIVATE KEY", 6)
+    wrapped = _wrap(base64.b64encode(bundle.encode()).decode())
+    yaml = "tls:\n  bundle: |\n" + "".join(f"    {line}\n" for line in wrapped) + "next: 1\n"
+    code = "BUNDLE = (\n" + "".join(f'    "{line}"\n' for line in wrapped) + ")\n"
+    for path, text, first in (("chart/values.yaml", yaml, 3), ("app/certs.py", code, 2)):
+        [packet] = build(
+            changeset(FileChange.from_texts(path, None, text)), registry=registry(detectors=False)
+        ).packets
+        redacted = sorted(
+            n for (_, n), t in packet.anchors.items() if t == "[REDACTED:secrets/private-key]"
+        )
+        assert redacted == list(range(first, first + len(wrapped)))
+        assert not any(line in packet.message for line in wrapped)
+        assert packet.anchors[("new", first - 1)] in ("  bundle: |", "BUNDLE = (")
+
+
+def test_base64_without_a_private_key_is_kept() -> None:
+    cert = base64.b64encode(_pem("CERTIFICATE", 7).encode()).decode()
+    text = f"ca.crt: {cert}\nsrc/a/b/c/d/e/f/g/h/i/j/k.py\n" + "".join(
+        f"{line}\n" for line in _wrap(cert)
+    )
+    [packet] = build(
+        changeset(FileChange.from_texts("k8s/ca.yaml", None, text)),
+        registry=registry(detectors=False),
+    ).packets
+    assert "[REDACTED" not in packet.message
+    assert cert in packet.message
 
 
 def test_one_line_keys_are_redacted() -> None:
