@@ -1,0 +1,26 @@
+description = "An image cache creates its directory and lists files with try!, and the app turns off App Transport Security to load images from HTTP hosts"
+
+[[files]]
+path = "Gallery/Sources/ImageCache.swift"
+old = "ImageCache.old.swift.txt"
+new = "ImageCache.new.swift.txt"
+
+[[files]]
+path = "Gallery/Info.plist"
+old = "Info.old.plist.txt"
+new = "Info.new.plist.txt"
+
+[[hits]]
+rule = "swift/force-try"
+path = "Gallery/Sources/ImageCache.swift"
+line = 11
+
+[[hits]]
+rule = "swift/force-try"
+path = "Gallery/Sources/ImageCache.swift"
+line = 31
+
+[[hits]]
+rule = "swift/ats-disabled"
+path = "Gallery/Info.plist"
+line = 13

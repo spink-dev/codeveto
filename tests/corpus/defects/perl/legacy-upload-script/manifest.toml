@@ -1,0 +1,18 @@
+description = "A new upload script without use strict opens the upload and the archive target with two-argument open on user-supplied file names"
+
+[[files]]
+path = "bin/archive-upload.pl"
+new = "upload.new.pl.txt"
+mode = "100755"
+
+[[hits]]
+rule = "perl/no-strict"
+line = 1
+
+[[hits]]
+rule = "perl/two-arg-open"
+line = 13
+
+[[hits]]
+rule = "perl/two-arg-open"
+line = 14

@@ -1,0 +1,18 @@
+description = "LiveView sort and filter events turn client-sent strings into atoms, and a debugging IO.inspect is left in the filter pipeline"
+
+[[files]]
+path = "lib/shop_web/live/order_live/index.ex"
+old = "order_live.old.ex.txt"
+new = "order_live.new.ex.txt"
+
+[[hits]]
+rule = "elixir/string-to-atom"
+line = 17
+
+[[hits]]
+rule = "elixir/string-to-atom"
+line = 24
+
+[[hits]]
+rule = "elixir/io-inspect"
+line = 26

@@ -1,0 +1,26 @@
+import Foundation
+import UIKit
+
+final class ImageCache {
+    private let directory: URL
+    private let session: URLSession
+
+    init(directory: URL, session: URLSession = .shared) {
+        self.directory = directory
+        self.session = session
+    }
+
+    private func path(for url: URL) -> URL {
+        directory.appendingPathComponent(String(url.absoluteString.hashValue))
+    }
+
+    func image(for url: URL) async throws -> UIImage? {
+        let file = path(for: url)
+        if let data = try? Data(contentsOf: file) {
+            return UIImage(data: data)
+        }
+        let (data, _) = try await session.data(from: url)
+        try data.write(to: file, options: .atomic)
+        return UIImage(data: data)
+    }
+}

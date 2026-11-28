@@ -1,0 +1,15 @@
+defmodule ShopWeb.OrderLive.Index do
+  use ShopWeb, :live_view
+
+  alias Shop.Orders
+
+  @impl true
+  def mount(_params, _session, socket) do
+    {:ok, assign(socket, orders: Orders.list_orders(), sort: :inserted_at)}
+  end
+
+  @impl true
+  def handle_event("refresh", _params, socket) do
+    {:noreply, assign(socket, orders: Orders.list_orders(sort: socket.assigns.sort))}
+  end
+end

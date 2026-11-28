@@ -1,0 +1,22 @@
+#!/usr/bin/perl
+# Copies uploaded reports into the archive and appends to the upload log.
+
+use warnings;
+use File::Basename qw(basename);
+use POSIX qw(strftime);
+
+my $archive = '/srv/reports/archive';
+my $log     = '/srv/reports/upload.log';
+
+for $upload (@ARGV) {
+    my $name = basename($upload);
+    open(IN, $upload) or die "cannot read $upload: $!";
+    open(OUT, ">$archive/$name") or die "cannot write $archive/$name: $!";
+    print OUT while <IN>;
+    close(OUT);
+    close(IN);
+
+    open(my $logfh, '>>', $log) or die "cannot append to $log: $!";
+    print {$logfh} strftime('%Y-%m-%d %H:%M:%S', localtime), " $name\n";
+    close($logfh);
+}

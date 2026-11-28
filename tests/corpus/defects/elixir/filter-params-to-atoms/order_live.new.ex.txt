@@ -1,0 +1,30 @@
+defmodule ShopWeb.OrderLive.Index do
+  use ShopWeb, :live_view
+
+  alias Shop.Orders
+
+  @impl true
+  def mount(_params, _session, socket) do
+    {:ok, assign(socket, orders: Orders.list_orders(), sort: :inserted_at, filters: %{})}
+  end
+
+  @impl true
+  def handle_event("refresh", _params, socket) do
+    {:noreply, assign(socket, orders: Orders.list_orders(sort: socket.assigns.sort))}
+  end
+
+  def handle_event("sort", params, socket) do
+    sort = String.to_atom(params["field"])
+    {:noreply, assign(socket, sort: sort, orders: Orders.list_orders(sort: sort))}
+  end
+
+  def handle_event("filter", %{"filters" => raw}, socket) do
+    filters =
+      raw
+      |> Enum.map(fn {key, value} -> {String.to_atom(key), value} end)
+      |> Map.new()
+      |> IO.inspect(label: "filters")
+
+    {:noreply, assign(socket, filters: filters, orders: Orders.list_orders(filters))}
+  end
+end
