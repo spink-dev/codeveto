@@ -9,13 +9,15 @@ const links = [
   { label: 'Changelog', href: '/changelog/' },
   { label: 'GitHub', href: GITHUB_URL },
 ];
+const path = Astro.url.pathname;
+const current = (href: string) => (href.startsWith('/') && path.startsWith(href) ? 'page' : undefined);
 ---
 
 <header class="nav">
   <div class="wrap nav-row">
     <Brand />
     <nav class="links" aria-label="Primary">
-      {links.map((l) => <a href={l.href}>{l.label}</a>)}
+      {links.map((l) => <a href={l.href} aria-current={current(l.href)}>{l.label}</a>)}
     </nav>
     <Button href="/#install" size="sm" class="nav-install">Install</Button>
   </div>
@@ -47,6 +49,10 @@ const links = [
 
   .links a {
     transition: color var(--duration-hover) ease;
+  }
+
+  .links a[aria-current='page'] {
+    color: var(--ink);
   }
 
   @media (hover: hover) and (pointer: fine) {
