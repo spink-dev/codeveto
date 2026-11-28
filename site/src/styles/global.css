@@ -72,6 +72,7 @@
   --sel: rgba(212, 49, 30, 0.16);
   --syn-key: #9ab4ff;
   --syn-str: #b4e0a0;
+  --syn-com: #7e858f; /* >= 4.99:1 on both terminal backgrounds */
 }
 
 @media (prefers-color-scheme: dark) {
@@ -241,7 +242,7 @@ section.block {
   color: var(--syn-str);
 }
 .c {
-  color: var(--term-faint);
+  color: var(--syn-com);
 }
 
 /* Scrollable code: keyboard focus ring sits inside the clipped box */
