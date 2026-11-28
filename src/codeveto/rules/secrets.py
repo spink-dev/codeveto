@@ -482,6 +482,58 @@ AWS_SECRET_KEY = Provider(
     canary=lambda value: value.endswith("EXAMPLEKEY"),
 )
 
+# Lines before an AWS secret literal that may hold its key ID: positional credentials in
+# one call (boto3.Session, BasicAWSCredentials) or the next attribute of one block.
+_AWS_PAIR_LINES = 3
+
+
+def _after_aws_key_id(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+    """Is a 40-character literal the secret that follows an AWS key ID literal?"""
+    value = match.group("value")
+    if _classes(value) < 3 or is_fake_token(value):
+        return False
+    if AWS_ACCESS_KEY.pattern.search(line, 0, match.start()) is not None:
+        return True
+    lines = ctx.lines
+    for before in lines[max(0, number - 1 - _AWS_PAIR_LINES) : number - 1]:
+        if AWS_ACCESS_KEY.pattern.search(before[:4000]) is not None:
+            return True
+    return False
+
+
+AWS_SECRET_AFTER_ID = Provider(
+    label="AWS secret access key",
+    pattern=re.compile(r"(?<![A-Za-z0-9/+=])(?P<q>[\"'])(?P<value>[A-Za-z0-9/+]{40})(?P=q)"),
+    needles=('"', "'"),
+    group="value",
+    valid=_after_aws_key_id,
+    canary=lambda value: value.endswith("EXAMPLEKEY"),
+    claims_shape=False,
+)
+
+
+def _lower_aws_id(pattern: str, needles: tuple[str, ...]) -> Provider:
+    return Provider(
+        label="AWS access key ID",
+        pattern=re.compile(pattern),
+        needles=needles,
+        group="value",
+        valid=lambda m, line, ctx, n: not is_fake_token(m.group("value").upper()[4:]),
+        canary=lambda value: value.endswith("example"),
+    )
+
+
+_LOWER_AWS_ID = r"(?P<q>[\"'`])(?P<value>(?:akia|asia)[a-z0-9]{16})(?P=q)"
+AWS_ACCESS_KEY_LOWER = (
+    _lower_aws_id(
+        _LOWER_AWS_ID + r"[ \t]{0,3}\)?\.(?:upper\(\)|toUpperCase\(\)|upcase\b)",
+        ("upper", "UpperCase", "upcase"),
+    ),
+    _lower_aws_id(r"ToUpper\([ \t]{0,3}" + _LOWER_AWS_ID, ("ToUpper",)),
+)
+"""A key ID written in lower case and upper-cased when the program runs."""
+
+
 _GITHUB_DOC_BODIES = frozenset({"16C7e42F292c6912E7710c838347Ae178B4a"})
 
 GITHUB_CLASSIC = Provider(
@@ -552,15 +604,36 @@ STRIPE_LIVE = Provider(
 )
 
 
+# The name a value is given just before it: ``NAME = "``, ``NAME: '``, ``"NAME": "``,
+# ``setdefault("NAME", "``, ``NAME=``.
+_NAME_BEFORE = re.compile(
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,80})[\"'\]]?[ \t]{0,3}(?::=|=>|[:=,(])?[ \t]{0,3}"
+    r"[\"'`]?[ \t]{0,3}$"
+)
+_FIREBASE_FILES = frozenset({"google-services.json", "googleservice-info.plist"})
+_FIREBASE_WINDOW = 20
+
+
 def _not_firebase(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
-    """Firebase and other browser API keys are public identifiers by Google's design."""
+    """Firebase and other browser API keys are public identifiers by Google's design.
+
+    A key is public when it is the value of a browser-exposed name (``VITE_``,
+    ``NEXT_PUBLIC_`` and the like) or of a Firebase name, sits in a Firebase
+    configuration file, or is the ``apiKey`` of a configuration with Firebase
+    nearby. A server key next to an unrelated ``firebase_admin`` import is not.
+    """
     if is_fake_token(match.group("body")):
         return False
-    prefix = line[: match.start()]
-    if any(p in prefix.upper() for p in _PUBLIC_PREFIXES):
+    if _basename(ctx.path).lower() in _FIREBASE_FILES:
         return False
+    named = _NAME_BEFORE.search(line, max(0, match.start() - 120), match.start())
+    name = named.group("name") if named is not None else ""
+    if is_public_name(name) or "firebase" in name.lower():
+        return False
+    if "".join(name_segments(name)) not in ("apikey", "currentkey"):
+        return True
     lines = ctx.lines
-    nearby = lines[max(0, number - 21) : number]
+    nearby = lines[max(0, number - 1 - _FIREBASE_WINDOW) : number + _FIREBASE_WINDOW]
     return not any("firebase" in item[:2000].lower() for item in nearby)
 
 
@@ -574,7 +647,7 @@ GOOGLE_API_KEY = Provider(
 OPENAI_KEY = Provider(
     label="OpenAI API key",
     pattern=re.compile(
-        r"(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-(?P<a>[A-Za-z0-9_-]{40,250})"
+        r"(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin|None)-(?P<a>[A-Za-z0-9_-]{40,250})"
         r"|(?P<b>[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}))(?![A-Za-z0-9_-])"
     ),
     needles=("sk-",),
@@ -617,13 +690,26 @@ def _b64json(segment: str) -> object:
         return None
 
 
-def _jwt_valid(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+def _signed_jwt_payload(match: re.Match[str]) -> dict[str, object] | None:
+    """The payload of a JWT match with a JSON header that names a signing algorithm."""
     header = _b64json(match.group("header"))
     payload = _b64json(match.group("payload"))
     if not isinstance(header, dict) or not isinstance(payload, dict):
-        return False
+        return None
     alg = header.get("alg")
-    return isinstance(alg, str) and alg.lower() != "none" and not is_fake_token(match.group("sig"))
+    if not isinstance(alg, str) or alg.lower() == "none" or is_fake_token(match.group("sig")):
+        return None
+    return payload
+
+
+def _is_service_role(payload: dict[str, object]) -> bool:
+    return payload.get("role") == "service_role"
+
+
+def _jwt_valid(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+    payload = _signed_jwt_payload(match)
+    # A Supabase service_role key is secrets/supabase-service-key's (an error, not a warning).
+    return payload is not None and not _is_service_role(payload)
 
 
 def _jwt_canary(value: str) -> bool:
@@ -648,9 +734,101 @@ JWT = Provider(
     canary=_jwt_canary,
 )
 
+# --- Supabase -----------------------------------------------------------------------
+
+
+def _supabase_service_jwt(match: re.Match[str], line: str, ctx: FileContext, number: int) -> bool:
+    payload = _signed_jwt_payload(match)
+    return payload is not None and _is_service_role(payload)
+
+
+def _supabase_demo(value: str) -> bool:
+    """The keys of a local ``supabase start`` stack (issuer ``supabase-demo``), published."""
+    parts = value.split(".")
+    payload = _b64json(parts[1]) if len(parts) == 3 else None
+    return isinstance(payload, dict) and payload.get("iss") == "supabase-demo"
+
+
+SUPABASE_SERVICE_JWT = Provider(
+    label="Supabase service_role key",
+    pattern=JWT.pattern,
+    needles=JWT.needles,
+    valid=_supabase_service_jwt,
+    canary=_supabase_demo,
+)
+
+# sb_secret_<22 random>_<8 checksum> (Supabase's self-hosting guide); the length range
+# leaves room for the hosted platform, which does not document one.
+SUPABASE_SECRET = Provider(
+    label="Supabase secret key",
+    pattern=re.compile(
+        r"(?<![A-Za-z0-9_-])sb_secret_(?P<body>[A-Za-z0-9_-]{28,64})(?![A-Za-z0-9_-])"
+    ),
+    needles=("sb_secret_",),
+    valid=_body_not_fake("body"),
+)
+
+
+# --- Other providers (secrets/provider-token) -----------------------------------------
+
+_BEFORE_PREFIX = r"(?<![A-Za-z0-9_.+/-])"
+_AFTER_BODY = r"(?![A-Za-z0-9_+/=-])"
+
+
+def _token(label: str, prefix: str, body: str, needle: str, **extra: object) -> Provider:
+    """A provider token: a fixed ``prefix`` and a ``body`` pattern, whole-token anchored."""
+    return Provider(
+        label=label,
+        pattern=re.compile(_BEFORE_PREFIX + prefix + "(?P<body>" + body + ")" + _AFTER_BODY),
+        needles=(needle,),
+        valid=_body_not_fake("body"),
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+# Formats as in the gitleaks default rule set (config/gitleaks.toml), each with a fixed
+# prefix. Formats documented by neither the provider nor gitleaks are left out (Docker
+# Hub dckr_pat_, Google GOCSPX-, Groq, OpenRouter, Replicate, xAI, Stripe whsec_).
+PROVIDER_TOKENS: tuple[Provider, ...] = (
+    _token("Hugging Face token", r"hf_", r"[A-Za-z0-9]{34}", "hf_"),
+    _token("SendGrid API key", r"SG\.", r"[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}", "SG."),
+    _token("Shopify access token", r"shp(?:at|ca|pa)_", r"[a-fA-F0-9]{32}", "shp"),
+    _token("Shopify shared secret", r"shpss_", r"[a-fA-F0-9]{32}", "shpss_"),
+    _token("DigitalOcean token", r"do[opr]_v1_", r"[a-f0-9]{64}", "_v1_"),
+    _token("Databricks token", r"dapi", r"[a-f0-9]{32}(?:-[0-9])?", "dapi"),
+    _token("HashiCorp Vault token", r"hvs\.", r"[A-Za-z0-9_-]{90,120}", "hvs."),
+    _token(
+        "Terraform Cloud token",
+        r"",
+        r"[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}",
+        ".atlasv1.",
+    ),
+    _token("Doppler token", r"dp\.pt\.", r"[A-Za-z0-9]{43}", "dp.pt."),
+    _token("Grafana service account token", r"glsa_", r"[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}", "glsa_"),
+    _token("Linear API key", r"lin_api_", r"[A-Za-z0-9]{40}", "lin_api_"),
+    _token("Postman API key", r"PMAK-", r"[A-Fa-f0-9]{24}-[A-Fa-f0-9]{34}", "PMAK-"),
+    _token("PlanetScale token", r"pscale_tkn_", r"[A-Za-z0-9_=.-]{32,64}", "pscale_tkn_"),
+    _token("Pulumi access token", r"pul-", r"[a-f0-9]{40}", "pul-"),
+    _token("RubyGems API key", r"rubygems_", r"[a-f0-9]{48}", "rubygems_"),
+    _token("Heroku API key", r"HRKU-AA", r"[0-9A-Za-z_-]{58}", "HRKU-AA"),
+    _token("Fly.io token", r"fo1_", r"[A-Za-z0-9_-]{43}", "fo1_"),
+    _token("Perplexity API key", r"pplx-", r"[A-Za-z0-9]{48}", "pplx-"),
+    Provider(
+        label="Azure AD client secret",
+        pattern=re.compile(
+            r"(?:^|(?<=[\\'\"`\s>=:(,)]))(?P<body>[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34})"
+            r"(?=$|[\\'\"`\s<),])"
+        ),
+        needles=("Q~",),
+        valid=_body_not_fake("body"),
+        severity="warning",  # a shorter, less distinctive shape than the prefixed tokens
+    ),
+)
+
+
 PROVIDERS: dict[str, tuple[Provider, ...]] = {
-    "secrets/aws-access-key": (AWS_ACCESS_KEY,),
-    "secrets/aws-secret-key": (AWS_SECRET_KEY,),
+    "secrets/aws-access-key": (AWS_ACCESS_KEY, *AWS_ACCESS_KEY_LOWER),
+    "secrets/aws-secret-key": (AWS_SECRET_KEY, AWS_SECRET_AFTER_ID),
     "secrets/github-token": (GITHUB_CLASSIC, GITHUB_FINE_GRAINED),
     "secrets/gitlab-token": (GITLAB,),
     "secrets/slack-token": (SLACK_TOKEN,),
@@ -662,23 +840,27 @@ PROVIDERS: dict[str, tuple[Provider, ...]] = {
     "secrets/npm-token": (NPM_TOKEN,),
     "secrets/pypi-token": (PYPI_TOKEN,),
     "secrets/jwt": (JWT,),
+    "secrets/supabase-service-key": (SUPABASE_SERVICE_JWT, SUPABASE_SECRET),
+    "secrets/provider-token": PROVIDER_TOKENS,
 }
 """Each provider rule and the token formats it reports."""
 
 
 def _provider_hits(ctx: FileContext, rule_id: str) -> Iterator[Hit]:
-    for provider in PROVIDERS[rule_id]:
-        for token, canary in provider.tokens(ctx):
-            yield token.hit(provider.label, canary=canary)
+    for provider, token, canary in _provider_tokens(ctx, PROVIDERS[rule_id]):
+        yield token.hit(provider.label, canary=canary, severity=provider.severity)
 
 
 def _provider_spans(ctx: FileContext) -> dict[int, list[tuple[int, int]]]:
     """Changed-line spans that a provider rule already reports (canaries included)."""
     spans: dict[int, list[tuple[int, int]]] = {}
-    for providers in PROVIDERS.values():
-        for provider in providers:
-            for number, _, match in _line_matches(ctx, provider.pattern, provider.needles):
-                spans.setdefault(number, []).append(match.span())
+    providers = tuple(p for group in PROVIDERS.values() for p in group)
+    shapes = tuple(p for p in providers if p.claims_shape)
+    for _, number, _, match in _provider_matches(ctx, shapes):
+        spans.setdefault(number, []).append(match.span())
+    contextual = tuple(p for p in providers if not p.claims_shape)
+    for _, token, _ in _provider_tokens(ctx, contextual):
+        spans.setdefault(token.line, []).append((token.start, token.end))
     return spans
 
 
@@ -1560,6 +1742,23 @@ _provider_rule(
     "secrets/pypi-token",
     "PyPI API token",
     "A PyPI (or TestPyPI) macaroon token can upload releases of the owner's projects.",
+)
+_provider_rule(
+    "secrets/provider-token",
+    "Provider access token",
+    "A token in a provider's documented format (Hugging Face, SendGrid, Shopify, "
+    "DigitalOcean, Databricks, Vault, Terraform Cloud, Doppler, Grafana, Linear, Postman, "
+    "PlanetScale, Pulumi, RubyGems, Heroku, Fly.io, Perplexity) acts as its owner at that "
+    "provider; the message names the provider. An Azure AD client secret has a less "
+    "distinctive shape and is a warning.",
+)
+_provider_rule(
+    "secrets/supabase-service-key",
+    "Supabase service key",
+    "A Supabase service_role JWT or sb_secret_ key bypasses row-level security and reads and "
+    "writes every table. Anon JWTs and sb_publishable_ keys are public by design and are not "
+    "reported here; the keys of a local supabase start stack (issuer supabase-demo) are "
+    "canaries and only a note.",
 )
 _provider_rule(
     "secrets/jwt",
