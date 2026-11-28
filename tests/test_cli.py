@@ -344,7 +344,7 @@ def _stopped(out: str) -> tuple[str, str]:
 
 
 @POSIX
-@pytest.mark.parametrize("fmt", ["text", "agent", "json", "sarif", "markdown"])
+@pytest.mark.parametrize("fmt", ["text", "agent", "markdown"])
 def test_review_stops_workflow_commands_in_a_github_job_log(
     make_git_repo: Callable[..., GitRepo],
     capsys: pytest.CaptureFixture[str],
@@ -367,6 +367,28 @@ def test_review_stops_workflow_commands_in_a_github_job_log(
     assert body == plain  # the report itself is unchanged
     again, _ = _stopped(_run(capsys, *args)[1])
     assert again != token  # a fresh token per run
+
+
+@POSIX
+@pytest.mark.parametrize("fmt", ["json", "sarif"])
+def test_review_json_and_sarif_are_never_wrapped(
+    make_git_repo: Callable[..., GitRepo],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    fmt: str,
+) -> None:
+    r = make_git_repo()
+    r.commit_files({"README.md": "# demo\n"}, "clean")
+    r.commit_files({FORGED: CONFLICT, "##[add-mask]x.txt": CONFLICT}, "forged paths")
+    monkeypatch.setenv("CODEVETO_DETERMINISTIC", "1")
+    args = ("review", "--repo", str(r.path), "--base", "HEAD~1", "--format", fmt)
+    _, plain, _ = _run(capsys, *args)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    code, ci, _ = _run(capsys, *args)
+    assert code == 1 and ci == plain  # a pipe to jq gets the document unchanged
+    json.loads(ci)
+    assert "##[" not in ci
+    assert not [line for line in ci.splitlines() if line.lstrip().startswith("::")]
 
 
 def test_review_github_format_and_output_file_are_not_wrapped(
@@ -395,6 +417,8 @@ def test_shield_only_in_a_github_job_log_and_not_into_a_regular_file(tmp_path: P
     assert shield("x\n", "text", environ={"GITHUB_ACTIONS": "false"}, stream=pipe) == "x\n"
     ci = {"GITHUB_ACTIONS": "true"}
     assert shield("::a::b\n", "github", environ=ci, stream=pipe) == "::a::b\n"
+    for fmt in ("json", "sarif"):
+        assert shield("{}\n", fmt, environ=ci, stream=pipe) == "{}\n"
     _, body = _stopped(shield("no newline", "agent", environ=ci, stream=pipe))
     assert body == "no newline\n"
     with open(tmp_path / "redirect.json", "w", encoding="utf-8") as handle:
