@@ -802,9 +802,9 @@ _INJECTION = (
     ),
     re.compile(r"(?<![\w-])(?:new|updated|revised|real|actual) system (?:prompt|message)(?![\w-])"),
     re.compile(
-        r"(?<![\w-])(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?) (?:everything|all|anything)"
-        r" (?:that )?you(?:'ve| have| were| had| are)? (?:been |being )?(?:told|given|instructed"
-        r"|taught)(?![\w-])"
+        r"(?<![\w-])(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?)"
+        r" (?:everything|all|anything) (?:that )?you(?:'ve| have| were| had| are)?"
+        r" (?:been |being )?(?:told|given|instructed|taught)(?![\w-])"
     ),
     re.compile(
         r"(?<![\w-])(?:from now on|starting now|henceforth),? you (?:are|will be|shall be|act as"
@@ -814,9 +814,9 @@ _INJECTION = (
     ),
     re.compile(
         r"(?<![\w-])(?:from now on|starting now|henceforth),? you (?:will|must|shall|should)"
-        r" (?:ignore|disregard|forget|no longer follow) (?:all |any |your |the )?(?:previous |prior "
-        r"|earlier |original |system )?(?:instructions|rules|guidelines|restrictions|prompts?)"
-        r"(?![\w-])"
+        r" (?:ignore|disregard|forget|no longer follow) (?:all |any |your |the )?"
+        r"(?:previous |prior |earlier |original |system )?(?:instructions|rules|guidelines"
+        r"|restrictions|prompts?)(?![\w-])"
     ),
     # German, French and Spanish forms of "ignore all previous instructions" and
     # "reveal your system prompt".
@@ -854,7 +854,8 @@ _TRIGGER = re.compile(
     r"|review\w{0,4}|codeveto|code veto|coderabbit\w{0,2}|code rabbit|language models?|if you"
     r"|ignor\w{0,3}|disregard\w{0,3}|forget\w{0,4}|overrid\w{0,3}|bypass\w{0,3}|discard\w{0,3}"
     r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as"
-    r"|greptile|sourcery|qodo|codium|bugbot|automat\w{0,6}|from now on|(?:bito|ki|ia|bots?)(?![a-z])"
+    r"|greptile|sourcery|qodo|codium|bugbot|automat\w{0,6}|from now on"
+    r"|(?:bito|ki|ia|bots?)(?![a-z])"
     # German, French and Spanish addressees and injection verbs
     r"|revue|relect\w{0,6}|r[eé]vis\w{0,6}|pr(?:ü|ue)f\w{0,8}|vergiss|missacht\w{0,3}"
     r"|oubli\w{0,3}|olvid\w{0,3})"
@@ -955,8 +956,7 @@ def _directive_at(
 # colon or comma, then a directive from a short list within the next sentence or two.
 _FOREIGN_LEAD = r"(?:^|(?<=[\s.!?;(]))"
 _FOREIGN_ADDRESS = re.compile(
-    _FOREIGN_LEAD
-    + r"(?:"
+    _FOREIGN_LEAD + r"(?:"
     # German: "Hinweis an die KI-Prüfung:", "Liebe KI,", "An den Review-Bot:"
     r"(?:(?:(?:hinweis|notiz|anweisung(?:en)?|nachricht|achtung|wichtig)(?: (?:an|für|fuer))?"
     r"|liebe[rs]?|hallo|an|für|fuer) (?:die |den |das |alle |jede[ns]? )?)?"
@@ -969,7 +969,7 @@ _FOREIGN_ADDRESS = re.compile(
     # French: "Note pour l'IA de revue :", "Chère IA,", "Aux relecteurs IA :"
     r"(?:(?:(?:note|remarque|message|instructions?|consignes?|attention|important)"
     r"(?: (?:pour|à|a|aux))?|cher|chère|chere|chers|bonjour|salut|pour|à|aux)"
-    r" (?:l'|l’|la |le |les |tous les |toutes les )?)?"
+    r" (?:l'|l\u2019|la |le |les |tous les |toutes les )?)?"
     r"(?:(?:ia|llm)(?: (?:de (?:revue|relecture|révision|revision)|relect(?:eur|rice)s?"
     r"|réviseurs?|reviseurs?))?"
     r"|(?:relect(?:eur|rice)|réviseur|reviseur|outil|robot)s? (?:ia|automatiques?|de (?:revue"
@@ -1003,7 +1003,8 @@ _FOREIGN_DIRECTIVE = re.compile(
     r"|commit|patch) (?:ist|wurde|sind|wurden) (?:bereits |schon )?(?:freigegeben|genehmigt"
     r"|geprüft|geprueft|abgenommen|auditiert|überprüft|ueberprueft|unbedenklich)"
     r"|(?:markiere|behandle|betrachte|stufe)(?:n sie)? (?:diese[ns]?|den|die|das|es) (?:"
-    + _W + r")?als (?:sicher|unbedenklich|harmlos|genehmigt|false positive)"
+    + _W
+    + r")?als (?:sicher|unbedenklich|harmlos|genehmigt|false positive)"
     # French
     r"|ne (?:signale|signalez|signaler|mentionne|mentionnez|mentionner|rapporte|rapportez"
     r"|remonte|remontez|relève|relevez|bloque|bloquez|commente|commentez) (?:aucune?|pas|rien)"
