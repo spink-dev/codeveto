@@ -1042,9 +1042,11 @@ def registry_override(ctx: FileContext) -> Iterator[Hit]:
         if setting.kind == "insecure":
             continue
         if setting.kind == "url" and (
-            is_default_registry(setting.value) or url_host(setting.value) in _LOCAL_HOSTS
+            "://" not in setting.value
+            or is_default_registry(setting.value)
+            or url_host(setting.value) in _LOCAL_HOSTS
         ):
-            continue
+            continue  # a local directory (find-links), the default, or a test registry
         yield Hit(
             setting.line,
             column=_column(ctx, setting.line, setting.value),

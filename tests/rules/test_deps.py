@@ -376,3 +376,8 @@ def test_binding_gyp_and_cargo_build_key() -> None:
         ("Cargo.toml", 4),
         ("native/binding.gyp", 0),
     ]
+
+
+def test_local_find_links_is_no_registry() -> None:
+    conf = "[global]\nfind-links = /opt/wheels\nindex-url = https://pypi.org/simple/\n"
+    assert _hits(_review(_change("pip.conf", None, conf)), "deps/registry-override") == []
