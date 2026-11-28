@@ -352,6 +352,14 @@ def test_groovy_unicode_escape_outside_strings_is_partial(text: str) -> None:
     unsure("groovy", text)
 
 
+def test_kotlin_lone_cr_is_partial_only_where_it_moves_a_boundary() -> None:
+    # A lone CR in a line comment: readers disagree (see the parametrized
+    # line-comment test). In a block comment or a string it moves nothing.
+    unsure("kotlin", "// note\rrun()\n")
+    exact("kotlin", "/* a\r */ run()\n", "run()")
+    exact("kotlin", 'val s = """a\rb"""; run()\n', "run()")
+
+
 # --- YAML --------------------------------------------------------------------------------
 
 
