@@ -4421,18 +4421,33 @@ def submodule_url_changed(ctx: FileContext) -> Iterator[Hit]:
 
     URLs are compared as host and path, so switching between HTTPS and SSH,
     adding ``.git`` or changing the host's case is not a change. New and
-    removed submodules are ``deps/submodule-changed``.
+    removed submodules are ``deps/submodule-changed``. A submodule renamed
+    and moved in the same change is paired with the one removed submodule
+    whose repository has the same name.
     """
     if _base(ctx.path) != ".gitmodules" or ctx.old_text is None or ctx.new_text is None:
         return
     old = gitmodules(ctx.old_lines)
+    new = gitmodules(ctx.lines)
     old_by_path = {v["path"][0]: v for v in old.values() if "path" in v}
-    for name, entry in gitmodules(ctx.lines).items():
+    new_paths = {v["path"][0] for v in new.values() if "path" in v}
+    # Old submodules with neither their name nor their path left, by repository name:
+    # a submodule renamed and moved in one change is paired with them.
+    gone: dict[str, list[dict[str, tuple[str, int]]]] = {}
+    for name, entry in old.items():
+        if name not in new and entry.get("path", ("",))[0] not in new_paths and "url" in entry:
+            repo = normalize_repo(entry["url"][0]).rsplit("/", 1)[-1].lower()
+            gone.setdefault(repo, []).append(entry)
+    for name, entry in new.items():
         if "url" not in entry:
             continue
         before = old.get(name)
         if before is None and "path" in entry:
             before = old_by_path.get(entry["path"][0])
+        if before is None:
+            repo = normalize_repo(entry["url"][0]).rsplit("/", 1)[-1].lower()
+            candidates = gone.get(repo, [])
+            before = candidates[0] if len(candidates) == 1 else None
         if before is None or "url" not in before:
             continue
         url, line = entry["url"]

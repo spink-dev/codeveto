@@ -870,6 +870,35 @@ lodash@^4.17.21:
 """
 
 _EXAMPLES_HARDENING: dict[str, list[Example]] = {
+    "deps/submodule-url-changed": [
+        bad(
+            ".gitmodules",
+            '[submodule "third_party/proto"]\n\tpath = third_party/proto\n'
+            "\turl = https://github.com/example-fork/protocol.git  # expect\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+            note="Renamed and moved in one change, and now from another owner.",
+        ),
+        bad(
+            ".gitmodules",
+            '[submodule "libs/protocol"]\n\tpath = libs/protocol\n'
+            "\turl = git@git.example.net:acme/protocol.git  # expect\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+        ),
+        good(
+            ".gitmodules",
+            '[submodule "third_party/proto"]\n\tpath = third_party/proto\n'
+            "\turl = git@github.com:acme/protocol.git\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+            note="Renamed and moved; the same repository over SSH.",
+        ),
+        good(
+            ".gitmodules",
+            '[submodule "vendor/schema"]\n\tpath = vendor/schema\n'
+            "\turl = https://github.com/acme/schema.git\n",
+            old=GITMODULES.format(url="https://github.com/acme/protocol.git"),
+            note="One submodule removed and another added (deps/submodule-changed).",
+        ),
+    ],
     "deps/lockfile-source-changed": [
         bad(
             "package-lock.json",
