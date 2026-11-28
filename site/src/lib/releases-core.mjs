@@ -1,7 +1,7 @@
 /**
  * Pure release helpers shared by the build (src/lib/releases.ts) and the browser
  * island (src/components/releases/ReleasePanel.tsx). No I/O here, so the logic can be
- * tested with `node --test` (src/lib/releases-core.test.mjs). Types: releases-core.d.mts.
+ * tested with `node --test` (site/tests/releases-core.test.mjs). Types: releases-core.d.mts.
  */
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
