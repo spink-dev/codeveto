@@ -23,10 +23,13 @@ never blocking. With ``blocking = false`` nothing an AI says blocks:
 ``high`` and ``medium`` are warnings, ``low`` notes. The message is the title
 and explanation, the hint is the suggestion, the snippet the cited (redacted)
 line. A verified finding on the same line (path, side, line) as a rule finding
-of the same category is merged into it: it counts as verified but is not
-reported twice. A rule finding's category is the first of its tags that is an
-AI category, else by pack (secrets, security, agent, ci, deps: security;
-tests: testing; hygiene: maintainability; everything else: correctness).
+of the same category is merged into it (it counts as verified but is not
+reported twice) only when the rule finding's effective severity is at least
+the AI finding's and it blocks whenever the AI finding would, so a note never
+absorbs a blocking AI veto. A rule finding's category is the first of its tags
+that is an AI category, else by pack (secrets, security, agent, ci, deps:
+security; tests: testing; hygiene: maintainability; everything else:
+correctness).
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from codeveto.ai.runner import Pass
 from codeveto.ai.verify import Verified
 from codeveto.engine import MAX_SNIPPET_CHARS, Finding, Issue, normalize
 from codeveto.report import ai_off
-from codeveto.rules.base import Registry
+from codeveto.rules.base import Registry, Severity
 
 __all__ = [
     "AI_RULE_PREFIX",
@@ -97,20 +100,21 @@ def ai_findings(
     registry: Registry | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Report findings for verified AI findings, and how many were merged into rule findings."""
-    covered: dict[tuple[str, str, int | None], set[str]] = {}
+    covered: dict[tuple[str, str, int | None, str], list[tuple[Severity, bool]]] = {}
     for f in rule_findings:
-        covered.setdefault((f.path, str(f.side), f.line), set()).add(
-            rule_category(f.rule, registry)
-        )
+        key = (f.path, str(f.side), f.line, rule_category(f.rule, registry))
+        covered.setdefault(key, []).append((f.severity, f.blocking))
     merged = 0
     out: list[dict[str, Any]] = []
     occurrences: dict[tuple[str, str, str], int] = {}
     for v in sorted(verified, key=lambda v: (v.path, v.line, v.side, v.category)):
-        if v.category in covered.get((v.path, v.side, v.line), ()):
-            merged += 1
+        severity, blocks = _severity(v.severity, blocking, fail_on)
+        rank = Severity(severity)
+        rules = covered.get((v.path, v.side, v.line, v.category), ())
+        if any(level >= rank and (stops or not blocks) for level, stops in rules):
+            merged += 1  # the rule finding already says as much, at least as strongly
             continue
         rule = f"{AI_RULE_PREFIX}{v.category}"
-        severity, blocks = _severity(v.severity, blocking, fail_on)
         text = normalize(v.text)
         key = (rule, v.path, text)
         index = occurrences.get(key, 0)

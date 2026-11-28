@@ -18,6 +18,7 @@ from codeveto.ai import harness, prompt
 from codeveto.cli import main
 
 SCHEMA = report.load_schema()
+REAL_LOAD_RULES = rules_pkg.load_rules
 POSIX = pytest.mark.skipif(os.name != "posix", reason="FIFOs and worktree mode are POSIX")
 
 
@@ -352,3 +353,40 @@ def test_read_responses_file_reads_up_to_the_cap(tmp_path: Path) -> None:
     path = tmp_path / "r.json"
     path.write_bytes(b"x" * harness.MAX_RESPONSES_BYTES)
     assert len(harness.read_responses_file(path)) == harness.MAX_RESPONSES_BYTES
+
+
+def test_a_note_rule_finding_does_not_erase_a_blocking_ai_veto(
+    make_git_repo: Callable[..., GitRepo],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review reproduction merge.py: python/eq-none (a note) on the line the AI blocks."""
+    monkeypatch.setattr(rules_pkg, "load_rules", REAL_LOAD_RULES)
+    r = make_git_repo()
+    r.commit_files(
+        {
+            ".codeveto.toml": "[ai]\nblocking = true\n",
+            "auth.py": "def allow(user):\n    return False\n",
+        },
+        "base",
+    )
+    r.commit_files(
+        {"auth.py": "def allow(user):\n    if user.token == None: return True\n    return False\n"},
+        "head",
+    )
+    doc = packets(capsys, r, "--base", "HEAD~1")
+    [auth] = [p for p in doc["packets"] if p["path"] == "auth.py"]
+    bypass = finding_for(auth, 2, severity="high", title="Authorisation bypass")
+    responses = {
+        "run_id": doc["run_id"],
+        "responses": [
+            {"packet_id": p["packet_id"], "findings": [bypass] if p is auth else []}
+            for p in doc["packets"]
+        ],
+    }
+    code, data = verify(capsys, r, write(tmp_path / "r.json", responses), "--base", "HEAD~1")
+    rules_hit = {(f["rule"], f["severity"], f["blocking"]) for f in data["findings"]}
+    assert ("python/eq-none", "note", False) in rules_hit
+    assert ("ai/correctness", "error", True) in rules_hit
+    assert code == 1 and data["verdict"] == "vetoed"

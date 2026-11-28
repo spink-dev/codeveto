@@ -165,12 +165,18 @@ def test_fingerprints_are_stable_and_count_occurrences() -> None:
     assert first[0]["fingerprint"] != first[1]["fingerprint"]
 
 
-def _rule_finding(rule: str, line: int = 3, side: Side = Side.NEW) -> Finding:
+def _rule_finding(
+    rule: str,
+    line: int = 3,
+    side: Side = Side.NEW,
+    severity: Severity = Severity.ERROR,
+    blocking: bool = True,
+) -> Finding:
     return Finding(
         fingerprint="0" * 16,
         rule=rule,
-        severity=Severity.ERROR,
-        blocking=True,
+        severity=severity,
+        blocking=blocking,
         path="src/a.py",
         old_path=None,
         side=side,
@@ -209,6 +215,29 @@ def test_findings_on_a_rule_finding_line_of_the_same_category_merge() -> None:
         registry=reg,
     )
     assert merged == 0 and len(other_side) == 1
+
+
+@pytest.mark.parametrize(
+    ("rule_severity", "rule_blocks", "ai_level", "blocking", "merges"),
+    [
+        (Severity.NOTE, False, "high", True, False),  # a note never absorbs a blocking veto
+        (Severity.WARNING, False, "high", True, False),
+        (Severity.ERROR, False, "high", True, False),  # fail_on would not block the rule
+        (Severity.ERROR, True, "high", True, True),
+        (Severity.NOTE, False, "low", True, True),
+        (Severity.NOTE, False, "medium", False, False),
+        (Severity.WARNING, False, "medium", False, True),
+        (Severity.WARNING, False, "high", False, True),  # advisory high is a warning
+    ],
+)
+def test_merging_never_weakens_an_ai_finding(
+    rule_severity: Severity, rule_blocks: bool, ai_level: str, blocking: bool, merges: bool
+) -> None:
+    rules = [_rule_finding("python/eq-none", severity=rule_severity, blocking=rule_blocks)]
+    found, merged = policy.ai_findings(
+        [verified(severity=ai_level)], blocking=blocking, fail_on="error", rule_findings=rules
+    )
+    assert (merged, len(found)) == ((1, 0) if merges else (0, 1))
 
 
 @pytest.mark.parametrize(
