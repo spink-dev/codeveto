@@ -745,6 +745,31 @@ EXAMPLES = {
             "      }\n    }\n  }\n}\n",
         ),
     ],
+    "security/llm-code-execution": [
+        bad(
+            "app/agent.py",
+            "from langchain_experimental.agents import create_pandas_dataframe_agent\n\n\n"
+            "def build(llm, df):\n"
+            "    return create_pandas_dataframe_agent(llm, df, allow_dangerous_code=True)"
+            "  # expect\n",
+        ),
+        bad(
+            "app/tools.py",
+            "from langchain_experimental.tools import PythonREPLTool\n\n"
+            "tools = [PythonREPLTool(), search]  # expect\n",
+        ),
+        good(
+            "app/coder.py",
+            "from autogen_ext.code_executors.docker import DockerCommandLineCodeExecutor\n\n"
+            'executor = DockerCommandLineCodeExecutor(image="python:3.12-slim", timeout=60)\n',
+        ),
+        good(
+            "app/sql.py",
+            "from langchain_community.agent_toolkits import create_sql_agent\n\n\n"
+            "def build(llm, db):\n"
+            '    return create_sql_agent(llm, db=db, agent_type="tool-calling")\n',
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",

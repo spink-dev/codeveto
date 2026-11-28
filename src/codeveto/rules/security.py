@@ -5091,6 +5091,114 @@ def open_database_rules(ctx: FileContext) -> Iterator[Hit]:
         yield from _firebase_rules(f)
 
 
+# --- security/llm-code-execution -----------------------------------------------------------------
+
+_LLM_MODULES = ("langchain", "llama_index", "autogen", "crewai", "smolagents")
+_LLM_TOOLS = frozenset(
+    {
+        "PythonREPLTool",
+        "PythonAstREPLTool",
+        "PythonREPL",
+        "ShellTool",
+        "BashProcess",
+        "LocalCommandLineCodeExecutor",
+    }
+)
+_LLM_TEXT = re.compile(
+    r"\ballow_dangerous_(?:code|requests)\s*=\s*True\b|(?<![\w.])(?:PythonREPLTool|PythonAstREPLTool|PythonREPL|ShellTool|BashProcess|LocalCommandLineCodeExecutor)\s*\(|\bcode_execution_mode\s*=\s*[\"']unsafe[\"']"
+)
+
+
+def _llm_call(call: ast.Call, env: _PyEnv, module: dict[str, ast.expr]) -> str | None:
+    """Why the call lets model output run on the host, or ``None``."""
+    for kw in call.keywords:
+        if kw.arg == "allow_dangerous_code" and _py_is_const(kw.value, True):
+            return "allow_dangerous_code=True runs model-written code on the host"
+        if kw.arg == "allow_dangerous_requests" and _py_is_const(kw.value, True):
+            return "allow_dangerous_requests=True lets the model send requests anywhere"
+        if kw.arg == "code_execution_mode" and _py_str(kw.value) == "unsafe":
+            return 'code_execution_mode="unsafe" runs model-written code on the host'
+        if kw.arg == "additional_authorized_imports":
+            for v in _py_values(kw.value, env, module):
+                elts = v.elts if isinstance(v, (ast.List, ast.Tuple, ast.Set)) else [v]
+                if any(_py_str(e) == "*" for e in elts):
+                    return "The code agent may import any module"
+        if kw.arg == "code_execution_config":
+            for v in _py_values(kw.value, env, module):
+                if isinstance(v, ast.Dict) and any(
+                    k is not None and _py_str(k) == "use_docker" and _py_is_const(val, False)
+                    for k, val in zip(v.keys, v.values, strict=True)
+                ):
+                    return "Model-written code runs on the host (use_docker=False)"
+    name = (_py_dotted(call.func) or "").rsplit(".", 1)[-1]
+    if name in _LLM_TOOLS:
+        return f"{name} runs model-written code or commands on the host"
+    if name == "load_tools" and call.args:
+        for v in _py_values(call.args[0], env, module):
+            if isinstance(v, (ast.List, ast.Tuple)) and any(
+                _py_str(e) in ("terminal", "python_repl") for e in v.elts
+            ):
+                return "load_tools gives the model a shell or Python REPL on the host"
+    return None
+
+
+@rule(
+    id="security/llm-code-execution",
+    severity="warning",
+    title="Agent runs model-written code on the host",
+    languages=_PY,
+    rationale=(
+        "Code or commands written by a model follow whatever the prompt, a retrieved document "
+        "or a tool result told it, so running them on the host gives that text the app's "
+        "rights."
+    ),
+    hint="Run model-written code in a sandbox (a container or remote executor), or drop the tool.",
+    tags={"security", "llm", "cwe-94", "cwe-77"},
+)
+def llm_code_execution(ctx: FileContext) -> Iterator[Hit]:
+    """Agent frameworks set up to execute model output on the host.
+
+    In modules importing LangChain, LlamaIndex, AutoGen, CrewAI or
+    smolagents: ``allow_dangerous_code=True``,
+    ``allow_dangerous_requests=True``, ``PythonREPLTool``/
+    ``PythonAstREPLTool``/``PythonREPL``/``ShellTool``/``BashProcess``,
+    ``load_tools([...])`` with ``"terminal"`` or ``"python_repl"``, AutoGen
+    ``LocalCommandLineCodeExecutor`` and ``code_execution_config`` with
+    ``"use_docker": False``, CrewAI ``code_execution_mode="unsafe"``, and
+    smolagents ``additional_authorized_imports`` holding ``"*"``.
+
+    Ignores: Docker and remote executors (``DockerCommandLineCodeExecutor``,
+    ``executor_type="e2b"``), ``allow_dangerous_code=False``, and modules
+    that import none of these frameworks.
+    """
+    f = _File(ctx)
+    if not any(m in f.source for m in _LLM_MODULES):
+        return
+    tree = _py_tree(f)
+    if tree is None:
+        for stmt in f.statements():
+            view = f.view(stmt)
+            m = _LLM_TEXT.search(view.code)
+            if m:
+                hit = f.stmt_hit(view, m.start(), "Model-written code runs on the host", m.group(0))
+                if hit is not None:
+                    yield hit
+        return
+    imported = any(q.split(".", 1)[0].startswith(_LLM_MODULES) for q in _py_imports(tree).values())
+    if not imported:
+        return
+    module = _py_module_values(tree)
+    for call, env in _py_scoped_calls(tree):
+        if not _py_touches(f, call):
+            continue
+        why = _llm_call(call, env, module)
+        if why is not None:
+            evidence = (_py_dotted(call.func) or "call").rsplit(".", 1)[-1]
+            hit = _py_hit(f, call, why, f"{evidence}: {why.split(' ', 1)[0]}")
+            if hit is not None:
+                yield hit
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------
