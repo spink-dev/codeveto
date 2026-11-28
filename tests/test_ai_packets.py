@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 
@@ -679,6 +680,68 @@ def test_ssh_com_private_keys_are_redacted() -> None:
     assert redacted == list(range(2, 11))
     assert packet.anchors[("new", 1)] == "notes" and packet.anchors[("new", 11)] == "more notes"
     assert not any(line in packet.message for line in body)
+
+
+def _pem(label: str, seed: int) -> str:
+    body = "".join(f"{line}\n" for line in _fake_b64(seed, 12))
+    return f"-----BEGIN {label}-----\n{body}-----END {label}-----\n"
+
+
+def _wrap(text: str, width: int = 76) -> list[str]:
+    return [text[i : i + width] for i in range(0, len(text), width)]
+
+
+def test_base64_encoded_private_keys_are_redacted() -> None:
+    """A Kubernetes Secret's tls.key: base64 of a PEM key, which no rule decodes."""
+    encoded = base64.b64encode(_pem("PRIVATE KEY", 4).encode()).decode()
+    secret = f"apiVersion: v1\nkind: Secret\ndata:\n  tls.key: {encoded}\n  ca.crt: none\n"
+    copy = f'KEY = "{encoded}"\nok = 1\n'
+    for files in (
+        (FileChange.from_texts("k8s/secret.yaml", None, secret),),
+        (FileChange.from_texts("k8s/secret.yaml", secret, None),),  # removed lines
+        (
+            FileChange.from_texts("k8s/secret.yaml", None, secret),
+            FileChange.from_texts("app/settings.py", None, copy),
+        ),
+    ):
+        result = build(changeset(*files), registry=REAL)
+        assert encoded[:40] not in all_text(result)
+        texts = {(p.path, n): t for p in result.packets for (_, n), t in p.anchors.items()}
+        assert texts[("k8s/secret.yaml", 4)] == "[REDACTED:secrets/private-key]"
+        assert texts[("k8s/secret.yaml", 5)] == "  ca.crt: none"
+    assert texts[("app/settings.py", 1)] == "[REDACTED:secrets/private-key]"
+    assert texts[("app/settings.py", 2)] == "ok = 1"
+
+
+def test_wrapped_base64_keys_are_redacted_across_lines() -> None:
+    """A certificate and key bundle, base64-wrapped at 76 columns: the key starts mid-stream."""
+    bundle = _pem("CERTIFICATE", 5) + _pem("RSA PRIVATE KEY", 6)
+    wrapped = _wrap(base64.b64encode(bundle.encode()).decode())
+    yaml = "tls:\n  bundle: |\n" + "".join(f"    {line}\n" for line in wrapped) + "next: 1\n"
+    code = "BUNDLE = (\n" + "".join(f'    "{line}"\n' for line in wrapped) + ")\n"
+    for path, text, first in (("chart/values.yaml", yaml, 3), ("app/certs.py", code, 2)):
+        [packet] = build(
+            changeset(FileChange.from_texts(path, None, text)), registry=registry(detectors=False)
+        ).packets
+        redacted = sorted(
+            n for (_, n), t in packet.anchors.items() if t == "[REDACTED:secrets/private-key]"
+        )
+        assert redacted == list(range(first, first + len(wrapped)))
+        assert not any(line in packet.message for line in wrapped)
+        assert packet.anchors[("new", first - 1)] in ("  bundle: |", "BUNDLE = (")
+
+
+def test_base64_without_a_private_key_is_kept() -> None:
+    cert = base64.b64encode(_pem("CERTIFICATE", 7).encode()).decode()
+    text = f"ca.crt: {cert}\nsrc/a/b/c/d/e/f/g/h/i/j/k.py\n" + "".join(
+        f"{line}\n" for line in _wrap(cert)
+    )
+    [packet] = build(
+        changeset(FileChange.from_texts("k8s/ca.yaml", None, text)),
+        registry=registry(detectors=False),
+    ).packets
+    assert "[REDACTED" not in packet.message
+    assert cert in packet.message
 
 
 def test_one_line_keys_are_redacted() -> None:

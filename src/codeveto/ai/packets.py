@@ -26,7 +26,9 @@
    SSH.com ``---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`` form) to its END
    marker is redacted whole, whatever comment leaders surround it, even when
    no rule reported it, and so are a PuTTY key's ``Private-Lines: N`` line
-   and the N lines after it. Sensitive files are scanned the same way, though
+   and the N lines after it, and base64 that encodes a private key (a
+   Kubernetes ``tls.key``, wrapped or not; see :func:`_encoded_key_blocks`).
+   Sensitive files are scanned the same way, though
    never packetized, so their values are known. A value of at least 8
    characters that a span or a key body covered is also replaced wherever
    else it occurs as a whole token (in any file), never inside a longer
@@ -64,6 +66,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -344,6 +347,98 @@ def _key_blocks(lines: Sequence[str], found: _Secrets, values: dict[str, str]) -
         index = stop + 1
 
 
+_B64 = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+_B64_RUN = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+_MIN_ENCODED = 16
+_TAIL_SYNTAX = " \t\"'`,;)]}"
+_HEAD_SYNTAX = " \t\"'`([{#/*;+-"
+
+
+def _encoded(*markers: bytes) -> tuple[str, ...]:
+    """The base64 text that encodes each marker, at each of the three byte alignments.
+
+    Only characters whose six bits all come from the marker are kept, so the
+    text appears in any base64 stream that holds the marker, wherever it sits.
+    """
+    needles = []
+    for marker in markers:
+        for skew in range(3):
+            encoded = base64.b64encode(b"\0" * skew + marker).decode("ascii")
+            first = -(-8 * skew // 6)
+            last = (8 * (skew + len(marker)) - 6) // 6
+            needles.append(encoded[first : last + 1])
+    return tuple(needles)
+
+
+_ENCODED_KEY = _encoded(b"PRIVATE KEY", b"Private-Lines")
+
+
+def _content_end(line: str) -> int:
+    """Where ``line``'s content ends: before closing quotes, brackets, commas, ``\\n``
+    escapes, a line continuation or a ``+`` concatenation."""
+    end = len(line)
+    while True:
+        before = end
+        while end and line[end - 1] in _TAIL_SYNTAX:
+            end -= 1
+        if line.endswith(("\\n", "\\r", "*/"), 0, end):
+            end -= 2  # a "\n" escape inside a string, or a closing block comment
+        elif line.endswith(("\\", " +", "\t+"), 0, end):
+            end -= 1  # a line continuation, or a string concatenation
+        if end == before:
+            return end
+
+
+def _tail_token(line: str) -> tuple[str, bool] | None:
+    """The base64 run that ends ``line``'s content, and whether it is all the line holds."""
+    end = _content_end(line)
+    start = end
+    while start > end - 2 and start and line[start - 1] == "=":
+        start -= 1
+    while start and line[start - 1] in _B64:
+        start -= 1
+    token = line[start:end]
+    if len(token.rstrip("=")) < _MIN_ENCODED:
+        return None
+    return token, not line[:start].strip(_HEAD_SYNTAX)
+
+
+def _encoded_key_blocks(lines: Sequence[str], found: _Secrets, values: dict[str, str]) -> None:
+    """Redact base64 that encodes a private key (a Kubernetes ``tls.key``, a CI variable).
+
+    A blob is the base64 run that ends a line together with the lines after it
+    that hold nothing but base64 (a wrapped value, up to :data:`_KEY_MAX_LINES`
+    lines); every other run of 16 or more base64 characters is checked on its
+    own. When a blob or run encodes ``PRIVATE KEY`` (any PEM or PGP private key)
+    or a PuTTY ``Private-Lines`` header at any byte alignment, its lines are
+    redacted whole and its runs recorded as secret values.
+    """
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        runs = [m.group() for m in _B64_RUN.finditer(line)]
+        blob: list[str] = []
+        stop = index
+        tail = _tail_token(line)
+        if tail is not None:
+            blob.append(tail[0])
+            while stop + 1 < len(lines) and stop - index + 1 < _KEY_MAX_LINES:
+                if blob[-1].endswith("="):
+                    break  # padding ends one encoded value
+                more = _tail_token(lines[stop + 1])
+                if more is None or not more[1]:
+                    break
+                blob.append(more[0])
+                stop += 1
+        joined = "".join(blob)
+        if any(needle in text for text in (joined, *runs) for needle in _ENCODED_KEY):
+            for n in range(index, stop + 1):
+                found.whole.setdefault(n + 1, _KEY_RULE)
+            for token in (*blob, *runs):
+                values.setdefault(token, _KEY_RULE)
+        index = stop + 1
+
+
 def _scan_side(
     path: str,
     text: str,
@@ -358,6 +453,7 @@ def _scan_side(
     if not lines:
         return found
     _key_blocks(lines, found, values)
+    _encoded_key_blocks(lines, found, values)
     if not detectors:
         return found
     change = FileChange.from_texts(path, None, text, new_mode=mode)
