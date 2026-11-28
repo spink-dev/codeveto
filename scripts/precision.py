@@ -83,7 +83,7 @@ TEXT_CAP = 200
 DEFAULT_EXCLUDES = ("**/.git/**", ".git/**", "**/__pycache__/**", "__pycache__/**", "**/*.pyc")
 _DIGITS = re.compile(r"\d+")
 _VERSION_PART = re.compile(r"\d+|[^\d]+")
-_SELECTORS = re.compile("[︀-️\U000e0100-\U000e01ef]")
+_SELECTORS = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
 # --- Policy ----------------------------------------------------------------------------
