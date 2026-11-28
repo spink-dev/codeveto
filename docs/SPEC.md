@@ -506,3 +506,13 @@ Section 6.4 applies to every new rule. In addition, each language is audited on 
 ### 14.5 Definition of done (0.2.0)
 
 Section 13 still holds; additionally every language in 14.1 is detected, lexed within the 14.2 bar and covered by the 14.3 rules; the precision report covers every new language; the website and docs list the languages; CI is green on every platform; 0.2.0 is released.
+
+### 14.6 Templated YAML (Helm)
+
+A Helm chart's `templates/` files are Go templates that render to YAML; they are not YAML, so the YAML reader cannot read them and, before 0.2.0, every change to one made the review `incomplete`. A file is a **YAML template** when all of these hold: its language is `yaml`, its class is `config` (never `workflow`, `agent-config`, `manifest` or `lockfile`), its path has a `templates` directory segment, and its text holds a Go template action (`{{` … `}}`, including `{{-`/`-}}` trim markers) outside quoted scalars. For a YAML template:
+
+- the YAML helpers return no document and report no syntax problem; rules that need a YAML document (the `config` YAML rules, `k8s`) do not run on it;
+- every rule that reads text (secrets, security, agent, hygiene, and the rest) still runs on it;
+- its coverage entry is `partial` with the reason `yaml template` (a Go template is not read as YAML), and `yaml template` joins the benign reasons, so the file alone does not make the review `incomplete`.
+
+A file that does not meet every condition is read as YAML as before; in particular, template actions in a workflow or agent-config file never make it a template, so they cannot be used to skip the `ci` and `agent` rules.
