@@ -172,3 +172,23 @@ def test_byte_order_mark_is_stripped_before_parsing() -> None:
     assert isinstance(root_map, YamlMap) and root_map.keys() == ("a", "b")
     assert root_map.entry("b").key_line == 2  # type: ignore[union-attr]
     assert [s.text for s in py.statements()] == ["x = 1", "y = 2"]
+
+
+def test_embedded_scripts_by_file_kind() -> None:
+    wf = _ctx(
+        ".github/workflows/ci.yml",
+        "yaml",
+        "jobs:\n  a:\n    steps:\n      - run: |\n          curl x | sh\n",
+        cls="workflow",
+    )
+    (script,) = wf.embedded_scripts()
+    assert (script.language, script.text, script.start_line) == ("shell", "curl x | sh\n", 5)
+    assert wf.embedded_scripts() is wf.embedded_scripts()
+    df = _ctx("Dockerfile", "dockerfile", "FROM x\nRUN a \\\n  b\n")
+    (run,) = df.embedded_scripts()
+    assert (run.text, run.start_line, run.end_line) == ("a   b", 2, 3)
+    # A YAML file that is not a workflow has no run scripts.
+    cfg = _ctx("conf.yml", "yaml", "steps:\n  - run: ls\n", cls="config")
+    assert cfg.embedded_scripts() == ()
+    assert _ctx("a.py", "python", "x = 1\n").embedded_scripts() == ()
+    assert _ctx("a.py", "python", None, old="x\n").embedded_scripts() == ()

@@ -26,10 +26,12 @@ from functools import cached_property
 from types import MappingProxyType
 from typing import Literal, TypeVar
 
+from codeveto import embedded as _embedded
 from codeveto import languages as _languages
 from codeveto import lexers as _lexers
 from codeveto import statements as _statements
 from codeveto import yamlish as _yamlish
+from codeveto.embedded import Embedded
 from codeveto.lexers import CommentSpan, LexResult, LineIndex, StringSpan
 from codeveto.model import (
     Changeset,
@@ -492,6 +494,26 @@ class FileContext:
     def old_yaml_error(self) -> YamlError | None:
         result = self._old_yaml
         return result.errors[0] if result is not None and result.errors else None
+
+    @cached_property
+    def _embedded(self) -> tuple[Embedded, ...]:
+        text = self._change.new_text
+        if not text:
+            return ()
+        if self._language == "dockerfile":
+            return _embedded.dockerfile_scripts(text, self.spans)
+        if self._language == "yaml" and self._file_class == "workflow":
+            return _embedded.workflow_scripts(self._yaml)
+        return ()
+
+    def embedded_scripts(self) -> tuple[Embedded, ...]:
+        """Scripts inside this file that ``masked_code`` blanks (new side).
+
+        Workflow ``run:`` values and Dockerfile ``RUN`` commands and heredoc
+        bodies, each with its language and an exact line map (see
+        :mod:`codeveto.embedded`). Empty for every other file.
+        """
+        return self._embedded
 
     @cached_property
     def test_regions(self) -> tuple[tuple[int, int], ...]:
