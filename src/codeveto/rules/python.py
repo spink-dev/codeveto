@@ -510,6 +510,31 @@ def _mentions_debug(test: ast.expr) -> bool:
     return False
 
 
+def _bound_in_function(src: _Source, node: ast.AST, name: str) -> bool:
+    """Does the function around ``node`` bind ``name`` itself, other than by an import?
+
+    ``pdb = Pdb(...)`` or a parameter named ``pdb`` makes ``pdb.set_trace()`` a
+    method call on a debugger object (the debugger's own implementation), even
+    when another function of the module imports the ``pdb`` module.
+    """
+    scope = src.parent(node)
+    while scope is not None and not isinstance(scope, (*_FUNCS, ast.Lambda)):
+        scope = src.parent(scope)
+    if scope is None:
+        return False  # module level: the module-wide check covers it
+    bound = imported = False
+    for n in ast.walk(scope):
+        if (isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store)) or (
+            isinstance(n, ast.arg) and n.arg == name
+        ):
+            bound = True
+        elif isinstance(n, (ast.Import, ast.ImportFrom)) and any(
+            (a.asname or a.name.split(".")[0]) == name for a in n.names
+        ):
+            imported = True
+    return bound and not imported
+
+
 def _debug_guarded(src: _Source, node: ast.AST) -> bool:
     """Is ``node`` inside the body of an ``if``/``while`` whose condition names debugging?"""
     current: ast.AST | None = node
@@ -543,7 +568,8 @@ def debugger(ctx: FileContext) -> Iterator[Hit]:
     (also via ``from pdb import set_trace``, an import alias or ``__import__("pdb")``)
     in non-test source.
 
-    Silent when the module binds ``breakpoint`` itself, for ``pdb.post_mortem`` and
+    Silent when the module binds ``breakpoint`` itself, when the function binds
+    ``pdb`` to a debugger object (``pdb = Pdb()``, a parameter), for ``pdb.post_mortem`` and
     ``pdb.run`` (deliberate tooling such as a ``--pdb`` flag), and inside an ``if``
     whose condition names debugging (``if __debug__``, ``if settings.DEBUG``,
     ``if os.environ.get("PDB")``): a guarded breakpoint is developer tooling.
@@ -580,7 +606,7 @@ def debugger(ctx: FileContext) -> Iterator[Hit]:
         elif isinstance(func, ast.Attribute) and func.attr in _DEBUG_FUNCS:
             base = func.value
             if isinstance(base, ast.Name):
-                found = base.id in modules
+                found = base.id in modules and not _bound_in_function(src, node, base.id)
             else:
                 found = (
                     isinstance(base, ast.Call)

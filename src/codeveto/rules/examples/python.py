@@ -190,6 +190,13 @@ EXAMPLES = {
             "HELP = 'Call breakpoint() where you want to stop.'\n",
             note="Mentioned in a string only.",
         ),
+        good(
+            "src/debugger.py",
+            "import sys\n\n\ndef set_trace(header=None):\n    pdb = Debugger()\n"
+            "    pdb.set_trace(sys._getframe().f_back)\n\n\ndef main():\n"
+            "    import pdb\n    pdb.main()\n",
+            note="A debugger's own set_trace on its debugger object, not the pdb module.",
+        ),
     ],
     "python/missing-raise": [
         bad(
