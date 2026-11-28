@@ -6894,15 +6894,89 @@ def _xss_html_safe(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFo
     return start, end, pieces
 
 
-def _xss_php_echo(_f: _File, view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
+def _php_unescaped_input(text: str) -> bool:
+    """Request input in ``text`` outside guard calls, with no escaping call (PHP)."""
+    text = _PHP_GUARD_CALL.sub(" ", text)
+    return _PHP_ECHO_INPUT.search(text) is not None and _PHP_ESCAPED.search(text) is None
+
+
+_PHP_VAR = re.compile(r"\$[A-Za-z_]\w{0,63}")
+_PHP_VAR_ONLY = re.compile(r"\{?\s{0,4}(\$[A-Za-z_]\w{0,63})\s{0,4}\}?")
+_PHP_MEMBER_NEXT = re.compile(r"\s{0,8}(?:\[|->|::|\()")
+_PHP_PASS_THROUGH = re.compile(
+    r"(?<![\w$>:\\])(?:wp_unslash|stripslashes|stripcslashes|trim|ltrim|rtrim|urldecode|"
+    r"rawurldecode|strval|strtolower|strtoupper|html_entity_decode|htmlspecialchars_decode)"
+    r"\s{0,4}\Z",
+    re.I,
+)
+"""Calls that return their argument's text: ``wp_unslash($_GET['q'])`` is still the input."""
+_CALL_OR_INDEX_BEFORE = re.compile(r"[\w$\])]\s{0,4}\Z")
+
+
+def _php_top_level(code: str, a: int, pos: int) -> bool:
+    """``code[pos]`` is in no bracket opened after ``a`` but groupings and pass-through calls."""
+    stack: list[bool] = []
+    for j in range(a, pos):
+        c = code[j]
+        if c in "([{":
+            before = code[max(a, j - 32) : j]
+            stack.append(
+                c == "("
+                and (
+                    _PHP_PASS_THROUGH.search(before) is not None
+                    or _CALL_OR_INDEX_BEFORE.search(before) is None
+                )
+            )
+        elif c in ")]}" and stack:
+            stack.pop()
+    return all(stack)
+
+
+def _php_input_value(f: _File, p: _Piece) -> bool:
+    """The value bound is request input itself, not escaped and not a call made with it."""
+    v = f.view(p.stmt)
+    text, code = v.text[p.start : p.end], v.code[p.start : p.end]
+    for g in _PHP_GUARD_CALL.finditer(text):
+        blank = " " * (g.end() - g.start())
+        text = text[: g.start()] + blank + text[g.end() :]
+        code = code[: g.start()] + blank + code[g.end() :]
+    if _PHP_ESCAPED.search(text):
+        return False
+    return any(_php_top_level(code, 0, i.start()) for i in _PHP_ECHO_INPUT.finditer(text))
+
+
+def _xss_php_echo(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
     """Request input echoed in the statement without an escaping call (PHP); the value is
-    what follows ``echo``, ``print``, ``printf`` or ``<?=``."""
-    text = _PHP_GUARD_CALL.sub(" ", view.text[m.end() :])
-    if not _PHP_ECHO_INPUT.search(text) or _PHP_ESCAPED.search(text):
-        return None
+    what follows ``echo``, ``print``, ``printf`` or ``<?=``.
+
+    A variable echoed whole (not an element, a property or a call argument) is followed
+    to its bindings in scope: ``$q = $_GET['q']; echo $q;``. A binding counts when its
+    value is the input itself, unescaped (``wp_unslash`` and the like pass it through).
+    """
     rest = view.text[m.end() :].rstrip()
     rest = rest.removesuffix("?>").rstrip().rstrip(";")
-    return m.end(), m.end() + max(len(rest), 0), []
+    span = (m.end(), m.end() + max(len(rest), 0))
+    if _php_unescaped_input(view.text[m.end() :]):
+        return *span, []
+    if _PHP_ESCAPED.search(_PHP_GUARD_CALL.sub(" ", view.text[m.end() :])):
+        return None
+    code, base = view.code, view.stmt.start
+    names = [
+        v.group(0)
+        for v in _PHP_VAR.finditer(code, m.end())
+        if _PHP_MEMBER_NEXT.match(code, v.end()) is None
+        and _php_top_level(code, m.end(), v.start())
+    ]
+    for s in view.strings:
+        if s.start - base >= m.end() and _php_top_level(code, m.end(), s.start - base):
+            names += [v.group(1) for c in f.interp_codes(s) if (v := _PHP_VAR_ONLY.fullmatch(c))]
+    pieces = [
+        p
+        for name in list(dict.fromkeys(names))[:16]
+        for p in (env.lookup(name) or [])[:16]
+        if _php_input_value(f, p)
+    ]
+    return (*span, pieces) if pieces else None
 
 
 _XSS_NEW = (
@@ -7188,10 +7262,10 @@ def xss_sink(ctx: FileContext) -> Iterator[Hit]:
     only to literals) and ``raw(x)`` (Ruby, unless Rails escaping helpers are
     applied); ``echo``/``print``/
     ``<?=`` of ``$_GET``/``$_POST``/``$_REQUEST``/``$_COOKIE`` or
-    client-controlled ``$_SERVER`` keys without ``htmlspecialchars``,
-    ``esc_html`` and the like (PHP); ``Html.Raw``, ``HtmlString`` and
-    ``MvcHtmlString`` (C#); Phoenix ``raw`` (Elixir). Template files
-    (``.erb``, ``.cshtml``, ``.heex``) are not read.
+    client-controlled ``$_SERVER`` keys (also through a variable bound to
+    one) without ``htmlspecialchars``, ``esc_html`` and the like (PHP);
+    ``Html.Raw``, ``HtmlString`` and ``MvcHtmlString`` (C#); Phoenix ``raw``
+    (Elixir). Template files (``.erb``, ``.cshtml``, ``.heex``) are not read.
     """
     f = _File(ctx)
     yield from _xss_scan(f, _XSS_PATS + _XSS_NEW + _xss_trusted(f))

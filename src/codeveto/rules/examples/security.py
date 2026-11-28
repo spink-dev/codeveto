@@ -2769,6 +2769,18 @@ _XSS_NEW = [
         "echo isset($_GET['q']) ? 'yes' : 'no';\n",
     ),
     bad(
+        "public/search.php",
+        "<?php\n$q = $_GET['q'];\necho \"Results for $q\";  // expect\n",
+        note="PHP: a variable echoed is followed to the request input it holds.",
+    ),
+    good(
+        "public/search.php",
+        "<?php\n"
+        "$q = htmlspecialchars($_GET['q'], ENT_QUOTES, 'UTF-8');\n"
+        "$page = (int) $_GET['page'];\n"
+        "echo \"Results for $q, page \" . $page;\n",
+    ),
+    bad(
         "app/helpers/profile_helper.rb",
         "module ProfileHelper\n"
         "  def bio(user)\n"

@@ -939,3 +939,38 @@ def test_php_lists_of_safe_values_are_silent(value: str) -> None:
 def test_php_lists_of_other_values_are_reported(value: str) -> None:
     text = _PHP_IN_LIST.replace("{value}", value)
     assert ("sql-interpolation", 3, "error") in _hits("app/a.php", text)
+
+
+@pytest.mark.parametrize(
+    ("binding", "echo"),
+    [
+        ("$q = $_GET['q'];", "echo $q;"),
+        ("$q = wp_unslash($_GET['q']);", "echo '<b>' . $q . '</b>';"),
+        ("$q = isset($_GET['q']) ? trim($_GET['q']) : '';", 'echo "<b>{$q}</b>";'),
+        ("$q = ($_POST['q']);", "print $q;"),
+        ("$q = $_COOKIE['q'];", "printf('<b>%s</b>', $q);"),
+    ],
+)
+def test_php_echo_follows_a_variable_to_request_input(binding: str, echo: str) -> None:
+    text = f"<?php\nif ($ok) {{\n  {binding}\n  {echo}\n}}\n"
+    assert ("xss-sink", 4, "warning") in _hits("public/a.php", text)
+
+
+@pytest.mark.parametrize(
+    ("binding", "echo"),
+    [
+        ("$q = htmlspecialchars($_GET['q']);", "echo $q;"),
+        ("$q = (int) $_GET['q'];", "echo $q;"),
+        ("$q = isset($_GET['q']);", "echo $q;"),
+        ("$q = $_GET['q'];", "echo esc_html($q);"),
+        ("$q = $_GET['q'];", "echo 'Hi $q';"),
+        ("$q = $_GET['q'];", "echo $labels[$q];"),
+        ("$q = $_GET['q'];", 'echo apply_filters("label_{$q}", $id);'),
+        ("$q = $_GET['q'];", "echo $q['name'];"),
+        ("$api = fetch_info(array('slug' => $_GET['slug']));", "echo $api;"),
+        ("$api = fetch_info(array('slug' => $_GET['slug']));", "echo $api->version;"),
+    ],
+)
+def test_php_echo_of_a_variable_not_holding_request_input_is_quiet(binding: str, echo: str) -> None:
+    text = f"<?php\nif ($ok) {{\n  {binding}\n  {echo}\n}}\n"
+    assert [h for h in _hits("public/a.php", text) if h[0] == "xss-sink"] == []

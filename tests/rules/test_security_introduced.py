@@ -314,6 +314,22 @@ BINDING = [
         4,
     ),
     (
+        "xss-sink",
+        "public/a.php",
+        "<?php\nif ($ok) {\n  $q = 'all';\n  echo $q;\n}\n",
+        "<?php\nif ($ok) {\n  $q = $_GET['q'];\n  echo $q;\n}\n",
+        3,
+        4,
+    ),
+    (
+        "xss-sink",
+        "public/a.php",
+        "<?php\nif ($ok) {\n  $q = 'all';\n  echo \"Results for $q\";\n}\n",
+        "<?php\nif ($ok) {\n  $q = $_GET['q'];\n  echo \"Results for $q\";\n}\n",
+        3,
+        4,
+    ),
+    (
         "sql-interpolation",
         "app/models/a.rb",
         "def f(name)\n  cond = 'active = 1'\n  User.where(cond)\nend\n",
@@ -397,6 +413,12 @@ def test_changed_binding_of_an_unchanged_sink_is_reported_there(
             "app/a.rb",
             "def f(p)\n  mode = 0644\n  File.chmod(mode, p)\nend\n",
             "def f(p)\n  mode = 0640\n  File.chmod(mode, p)\nend\n",
+        ),
+        (
+            "xss-sink",
+            "public/a.php",
+            "<?php\nif ($ok) {\n  $q = 'all';\n  echo $q;\n}\n",
+            "<?php\nif ($ok) {\n  $q = htmlspecialchars($_GET['q']);\n  echo $q;\n}\n",
         ),
     ],
 )
