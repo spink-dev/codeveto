@@ -94,3 +94,33 @@ export const featuredCases: ExampleCase[] = examplesData.cases.filter((c) => c.f
 export function casesInGroup(name: GroupName): ExampleCase[] {
   return examplesData.cases.filter((c) => c.group === name);
 }
+
+const SEVERITY_RANK: Record<Severity, number> = { error: 0, warning: 1, note: 2 };
+
+/** The rules that fired on a case, each once, most severe first (report order within a severity). */
+export function caseRules(c: ExampleCase): { rule: string; severity: Severity }[] {
+  const seen = new Map<string, Severity>();
+  for (const f of c.findings) {
+    const known = seen.get(f.rule);
+    if (!known || SEVERITY_RANK[f.severity] < SEVERITY_RANK[known]) seen.set(f.rule, f.severity);
+  }
+  return [...seen]
+    .map(([rule, severity]) => ({ rule, severity }))
+    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+}
+
+/** The severity of a case's most severe finding (a case without findings reads as a note). */
+export function caseSeverity(c: ExampleCase): Severity {
+  return caseRules(c)[0]?.severity ?? 'note';
+}
+
+/** The rule a case is about: the first rule its manifest expects. */
+export function primaryRule(c: ExampleCase): string {
+  return c.expect[0] ?? caseRules(c)[0]?.rule ?? '';
+}
+
+export const VERDICT_LABELS: Record<ExampleCase['verdict'], string> = {
+  vetoed: 'Vetoed',
+  clear: 'Clear',
+  incomplete: 'Incomplete',
+};

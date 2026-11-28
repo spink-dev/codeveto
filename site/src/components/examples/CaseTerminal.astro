@@ -1,0 +1,163 @@
+---
+/**
+ * A case's `codeveto review` text output as a static terminal: the same chrome, line kinds and
+ * colours as the hero terminal (home/Terminal.astro and TerminalPlayback.tsx), shown in its
+ * final state with no playback. Removed lines, which the hero never shows, take the dim
+ * terminal colour. Long lines scroll inside the panel, never the page.
+ */
+import type { ExampleCase } from '../../data/examples';
+
+interface Props {
+  case: ExampleCase;
+}
+
+const { case: c } = Astro.props;
+const lines = c.output;
+/** The CLI's finding symbols (SPEC 8); only blocking (error) findings take the veto colour. */
+const SYMBOLS = { error: '✕', warning: '▲', note: '·' } as const;
+const VERDICT_CLASS = { VETOED: 'veto', CLEAR: 'clear', INCOMPLETE: 'incomplete' } as const;
+// Align the message column across all findings, as the hero terminal does.
+const ruleWidth = Math.max(0, ...lines.map((l) => (l.kind === 'finding' ? l.rule.length : 0))) + 2;
+const stamped = c.exit_code === 1;
+---
+
+<figure class="cterm">
+  <div class="term-bar">
+    <span>{c.command}</span><span>exit <b class:list={[c.exit_code === 0 && 'ok']}>{c.exit_code}</b></span>
+  </div>
+  <pre tabindex="0" role="region" aria-label={`Terminal output: ${c.title}`} data-lenis-prevent-horizontal><code>{lines.map((l) => {
+    switch (l.kind) {
+      case 'command':
+        return <span class="l"><span class="faint">$</span> {l.text}</span>;
+      case 'meta':
+        return <span class="l dim">{l.text}</span>;
+      case 'blank':
+        return <span class="l"> </span>;
+      case 'file':
+        return <span class="l file">{l.text}</span>;
+      case 'added':
+        return <span class="l add"><span class="ln">{l.ln}</span><span class="code">+ {l.text}</span></span>;
+      case 'removed':
+        return <span class="l del"><span class="ln">{l.ln}</span><span class="code">- {l.text}</span></span>;
+      case 'finding':
+        return <span class="l"><span class="ln"></span>{'    '}<span class={l.severity === 'error' ? 'x' : 'dim'}>{SYMBOLS[l.severity]}</span> <span class="rid">{l.rule.padEnd(ruleWidth)}</span>{l.message}</span>;
+      case 'verdict':
+        return <span class="l">{stamped && l.label === 'VETOED' && (
+          <span class="stamp" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 22 22" focusable="false"><rect width="22" height="22" rx="6" fill="var(--veto)"></rect><rect x="5" y="9.5" width="12" height="3" rx="1.5" fill="#fff"></rect></svg></span>
+        )}<span class:list={['verdict', VERDICT_CLASS[l.label]]}>{l.label}</span>{l.text}</span>;
+    }
+  })}</code></pre>
+</figure>
+
+<style>
+  .cterm {
+    margin: 0;
+    min-width: 0;
+    background: var(--term);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--term-line);
+    color: var(--term-ink);
+    overflow: hidden;
+    font: 400 0.8125rem/1.7 var(--font-mono);
+    font-variant-ligatures: none;
+  }
+
+  .term-bar b.ok {
+    color: var(--pass);
+  }
+
+  pre {
+    margin: 0;
+    padding: 18px 0 20px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+
+  /* Let line backgrounds span the widest line when the output scrolls sideways. */
+  code {
+    display: block;
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .l {
+    display: block;
+    padding: 0 18px;
+    white-space: pre;
+    min-height: 1.7em;
+  }
+
+  .dim {
+    color: var(--term-dim);
+  }
+
+  .faint {
+    color: var(--term-faint);
+  }
+
+  .file {
+    color: var(--term-ink);
+    font-weight: 500;
+  }
+
+  .ln {
+    display: inline-block;
+    width: 2.4ch;
+    text-align: right;
+    color: var(--term-faint);
+    margin-right: 1.4ch;
+    user-select: none;
+  }
+
+  .l.add {
+    background: var(--add);
+  }
+
+  .l.add .code {
+    color: var(--add-ink);
+  }
+
+  .l.del .code {
+    color: var(--term-dim);
+  }
+
+  .x {
+    color: var(--x);
+  }
+
+  .rid {
+    color: var(--rid);
+  }
+
+  .verdict {
+    display: inline-block;
+    background: var(--x);
+    color: #160604;
+    font-weight: 500;
+    padding: 0 7px;
+    border-radius: 3px;
+    margin-right: 10px;
+  }
+
+  .verdict.clear {
+    background: var(--pass);
+  }
+
+  .verdict.incomplete {
+    background: var(--warn);
+  }
+
+  .stamp {
+    display: inline-block;
+    width: 1.25em;
+    height: 1.25em;
+    margin-right: 8px;
+    vertical-align: -0.25em;
+  }
+
+  .stamp svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
