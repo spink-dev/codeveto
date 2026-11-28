@@ -3711,7 +3711,9 @@ def autoescape_disabled(ctx: FileContext) -> Iterator[Hit]:
 _CSRF_PATS = (
     _Pat(
         _PY,
-        re.compile(r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\("),
+        re.compile(
+            r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\(|\bmethod_decorator\s*\(\s*\[?\s*csrf_exempt\b"
+        ),
         "CSRF protection is turned off for this view",
     ),
     _Pat(
@@ -3771,16 +3773,66 @@ _CSRF_PATS = (
 def csrf_disabled(ctx: FileContext) -> Iterator[Hit]:
     """CSRF protection switched off.
 
-    Django ``@csrf_exempt``, Flask-WTF ``@csrf.exempt`` and
+    Django ``@csrf_exempt`` (also under an import alias or passed to
+    ``method_decorator``), a ``MIDDLEWARE`` list without
+    ``CsrfViewMiddleware`` when the old side had it or the list holds the
+    session middleware, Flask-WTF ``@csrf.exempt`` and
     ``WTF_CSRF_ENABLED = False``; Spring Security ``csrf().disable()``,
     ``csrf(AbstractHttpConfigurer::disable)``, ``csrf { disable() }``;
     SvelteKit ``checkOrigin: false`` and ``csrf: false`` options; gorilla
     ``csrf.UnsafeSkipCheck``.
 
-    Ignores: removed middleware (removals are not read), framework defaults,
-    and ``CSRF_COOKIE_*`` settings (``insecure-cookie``).
+    Ignores: framework defaults, middleware lists without session
+    middleware that never had the CSRF middleware, and ``CSRF_COOKIE_*``
+    settings (``insecure-cookie``).
     """
-    yield from _scan(_File(ctx), _CSRF_PATS)
+    f = _File(ctx)
+    pats = _CSRF_PATS
+    if f.lang == "python":
+        aliases = sorted(set(_CSRF_ALIAS.findall(f.source)) - {"csrf_exempt"})[:16]
+        if aliases:
+            names = "|".join(re.escape(a) for a in aliases)
+            pats = (
+                *pats,
+                _Pat(
+                    _PY,
+                    re.compile(rf"@\s*(?:{names})\b|\bmethod_decorator\s*\(\s*\[?\s*(?:{names})\b"),
+                    "CSRF protection is turned off for this view",
+                ),
+            )
+        yield from _csrf_middleware_removed(f)
+    yield from _scan(f, pats)
+
+
+_CSRF_ALIAS = re.compile(r"\bcsrf_exempt\s+as\s+([A-Za-z_]\w{0,63})")
+_MIDDLEWARE = re.compile(r"\A\s*MIDDLEWARE(?:_CLASSES)?\s*(?::[^=\n]{1,80})?\+?=")
+_CSRF_MIDDLEWARE = "django.middleware.csrf.CsrfViewMiddleware"
+_SESSION_MIDDLEWARE = "django.contrib.sessions.middleware.SessionMiddleware"
+
+
+def _csrf_middleware_removed(f: _File) -> Iterator[Hit]:
+    """A Django ``MIDDLEWARE`` list without ``CsrfViewMiddleware``.
+
+    Reported when the old side had it, or when the list holds the session
+    middleware (cookie sessions, so CSRF matters).
+    """
+    if "CsrfViewMiddleware" in f.source:
+        return
+    old = f.ctx.old_text or ""
+    removed = _CSRF_MIDDLEWARE in old
+    if not removed and _SESSION_MIDDLEWARE in old:
+        return  # the list already went without it: not introduced here
+    for stmt in f.statements():
+        if _MIDDLEWARE.match(stmt.masked) and (removed or _SESSION_MIDDLEWARE in stmt.text):
+            hit = f.stmt_hit(
+                f.view(stmt),
+                0,
+                "MIDDLEWARE has no CsrfViewMiddleware",
+                "CsrfViewMiddleware missing",
+            )
+            if hit is not None:
+                yield hit
+            return
 
 
 # --- security/insecure-cookie --------------------------------------------------------------------

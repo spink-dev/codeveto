@@ -460,6 +460,13 @@ EXAMPLES = {
             "  }\n"
             "}\n",
         ),
+        bad(
+            "app/views.py",
+            "from django.utils.decorators import method_decorator\n"
+            "from django.views.decorators.csrf import csrf_exempt\n\n\n"
+            '@method_decorator(csrf_exempt, name="dispatch")  # expect\n'
+            "class Hook(View):\n    pass\n",
+        ),
     ],
     "security/insecure-cookie": [
         bad("app/settings.py", "SESSION_COOKIE_SECURE = False  # expect\n"),
