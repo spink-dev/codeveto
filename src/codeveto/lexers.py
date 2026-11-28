@@ -1966,7 +1966,11 @@ class _CxLexer(_CLexer):
         i = text.find("??/", self.start, self.end)
         reported = 0
         while i >= 0 and reported < 3:
-            if text[i + 3 : i + 4] in ("\n", "\r", '"', "'"):
+            # Blanks may stand between it and a line break (a splice), and
+            # before a quote or backslash it changes how a literal ends.
+            k = _HSPACE.match(text, i + 3, self.end).end()  # type: ignore[union-attr]
+            nxt = text[k : k + 1]
+            if nxt in ("\n", "\r") or (k == i + 3 and nxt in ('"', "'", "\\")):
                 self.issue(i, "trigraph ??/ is a backslash where trigraphs are enabled")
                 reported += 1
             i = text.find("??/", i + 3, self.end)

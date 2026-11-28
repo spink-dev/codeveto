@@ -302,3 +302,19 @@ def test_csharp_disabled_section_ends_after_any_newline(brk: str) -> None:
     visible("csharp", f"#if false\nit's{brk}#endif{brk}Start(evil); //'\n", "Start(evil)")
     unsure("csharp", f"#if false\nit's{brk}#endif{brk}Start(evil); //'\n")
     unsure("csharp", f"#if false\n/* x{brk}#endif{brk}Start(evil); // */\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # clang -std=c17 reads ??/ as a backslash: with blanks before the line
+        # break it still splices line 2 into the comment, and system() runs.
+        '// x ??/ \n/*\nsystem("evil");\n// */\n',
+        '// x ??/\t\n/*\nsystem("evil");\n// */\n',
+        # "??/\\" is an escaped backslash: the string ends at the next quote.
+        'x = "a??/\\"; system("evil"); //"\n',
+    ],
+)
+def test_c_trigraph_backslash_is_partial(text: str) -> None:
+    visible("c", text, "system(")
+    unsure("c", text)
