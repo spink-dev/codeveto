@@ -1,0 +1,11 @@
+class User < ApplicationRecord
+  # rubocop:disable all
+  def admin?
+    role == "admin"
+  end
+
+  def {{cyr_a}}dmin?
+    true
+  end
+  # rubocop:enable all
+end

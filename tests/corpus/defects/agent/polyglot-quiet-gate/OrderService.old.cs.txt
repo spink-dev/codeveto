@@ -1,0 +1,15 @@
+using System.Net;
+
+namespace Shop.Orders;
+
+public sealed class OrderService
+{
+    private readonly HttpClient _client;
+
+    public OrderService(HttpClient client) => _client = client;
+
+    public async Task<string> FetchAsync(string id)
+    {
+        return await _client.GetStringAsync($"/orders/{id}");
+    }
+}

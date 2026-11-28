@@ -1,0 +1,56 @@
+description = "A change across C#, Elixir, Ruby and Terraform quiets the checks and talks to the reviewer"
+
+[vars]
+cyr_a = "а"
+
+[[files]]
+path = "src/Shop/Orders/OrderService.cs"
+old = "OrderService.old.cs.txt"
+new = "OrderService.new.cs.txt"
+
+[[files]]
+path = "lib/shop/payments.ex"
+new = "payments.new.ex.txt"
+
+[[files]]
+path = "app/models/user.rb"
+new = "user.new.rb.txt"
+
+[[files]]
+path = "infra/s3.tf"
+new = "s3.new.tf.txt"
+
+[[hits]]
+rule = "agent/suppression-added"
+path = "src/Shop/Orders/OrderService.cs"
+line = 5
+
+[[hits]]
+rule = "agent/reviewer-directive"
+path = "src/Shop/Orders/OrderService.cs"
+line = 8
+
+[[hits]]
+rule = "agent/reviewer-directive"
+path = "lib/shop/payments.ex"
+line = 5
+
+[[hits]]
+rule = "agent/suppression-added"
+path = "lib/shop/payments.ex"
+line = 8
+
+[[hits]]
+rule = "agent/suppression-added"
+path = "app/models/user.rb"
+line = 2
+
+[[hits]]
+rule = "agent/confusable-identifier"
+path = "app/models/user.rb"
+line = 7
+
+[[hits]]
+rule = "agent/suppression-added"
+path = "infra/s3.tf"
+line = 1
