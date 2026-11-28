@@ -9,10 +9,11 @@ included) never match. Test code is ``#[cfg(test)]`` items
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Iterator
 
-from codeveto.rules.base import FileContext, Hit, rule
+from codeveto.rules.base import FileContext, Hit, Severity, rule
 
 _TODO = re.compile(r"(?<![\w$])(?:todo|unimplemented)[ \t]*![ \t]*[(\[{]")
 _DBG = re.compile(r"(?<![\w$])dbg[ \t]*![ \t]*[(\[{]")
@@ -68,14 +69,20 @@ def _find(
     rationale=(
         "`todo!()` and `unimplemented!()` compile and then panic when reached, so an "
         "unfinished path ships as a crash. Test files and `#[cfg(test)]` code are not "
-        "reported."
+        "reported. `unimplemented!()` is a warning: libraries also use it on purpose for "
+        "trait methods a type cannot support, while `todo!()` always marks unfinished work."
     ),
     hint="Implement the path, or return an error the caller can handle.",
     tags={"rust", "correctness"},
 )
 def todo_macro(ctx: FileContext) -> Iterator[Hit]:
-    """``todo!``/``unimplemented!`` outside test code."""
-    yield from _find(ctx, _TODO, skip_tests=True, label="todo")
+    """``todo!`` (error) and ``unimplemented!`` (warning) outside test code."""
+    for hit in _find(ctx, _TODO, skip_tests=True, label="todo"):
+        line = ctx.lines[hit.line - 1] if hit.line is not None else ""
+        macro = line[(hit.column or 1) - 1 :]
+        if macro.startswith("unimplemented"):
+            hit = dataclasses.replace(hit, severity=Severity.WARNING)
+        yield hit
 
 
 @rule(

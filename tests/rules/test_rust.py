@@ -29,6 +29,22 @@ def test_whole_file_cfg_test_module_is_test_code() -> None:
         assert _lines(text, rule, path="src/test_util.rs") == []
 
 
+def test_unimplemented_is_a_warning_and_todo_an_error() -> None:
+    # Precision audit: libc and serde use unimplemented!() on purpose in trait impls.
+    text = (
+        "impl Clone for Raw {\n"
+        '    fn clone(&self) -> Raw { unimplemented!("traits") }\n'
+        "}\n"
+        "pub fn later() -> u8 { todo!() }\n"
+    )
+    found = [
+        (f.line, f.severity.value)
+        for f in _review(F("src/lib.rs", None, text)).findings
+        if f.rule == "rust/todo-macro"
+    ]
+    assert found == [(2, "warning"), (4, "error")]
+
+
 def test_cfg_all_test_region() -> None:
     text = (
         "pub fn f() -> u8 { 1 }\n"
