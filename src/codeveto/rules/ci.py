@@ -511,6 +511,56 @@ class Script:
         groups = [Group(kind, outer, after[g]) for g, (kind, outer) in enumerate(opened)]
         return tuple(groups[g] if g >= 0 else None for g in owner)
 
+    def chain(self, k: int) -> tuple[int, bool, Command | None]:
+        """The simple command ``segments[k]`` belongs to, across substitutions.
+
+        A segment that starts where a ``$( )`` or backtick substitution
+        closes continues the command that opened it (``echo $(date) "$S"``),
+        back through chained substitutions. Returns the index of the
+        command's first segment, whether a segment of it before ``k``
+        redirects standard output, and the command once its name has been
+        reached by ``k`` (else ``None``); its ``args`` are the whole
+        command's.
+        """
+        return self._chains[k]
+
+    @cached_property
+    def _chains(self) -> tuple[tuple[int, bool, Command | None], ...]:
+        segments = self.segments
+        first: list[int] = []  # the chain's first segment, per segment
+        redirected: list[bool] = []  # a stdout redirect before this segment
+        counts: list[int] = []  # words of the chain up to this segment
+        words: dict[int, list[tuple[int, int]]] = {}  # every word of each chain
+        for k, seg in enumerate(segments):
+            prev = -1
+            if k > 0 and segments[k - 1].sep in (")", "`"):
+                group = self.enclosing(k - 1)
+                if group is not None and group.kind in ("$(", "`") and group.after == k:
+                    prev = group.outer
+            if prev < 0:
+                first.append(k)
+                redirected.append(False)
+                counts.append(0)
+            else:
+                p = segments[prev]
+                first.append(first[prev])
+                redirected.append(
+                    redirected[prev] or _stdout_redirected(self.masked[p.start : p.end])
+                )
+                counts.append(counts[prev])
+            words.setdefault(first[k], []).extend(seg.words)
+            counts[k] += len(seg.words)
+        cmds: dict[int, Command | None] = {}
+        for o, ws in words.items():
+            last = segments[o]
+            cmds[o] = command(self, Segment(last.start, last.end, last.sep, tuple(ws)))
+        out = []
+        for k in range(len(segments)):
+            cmd = cmds[first[k]]
+            reached = cmd is not None and cmd.index < counts[k]
+            out.append((first[k], redirected[k], cmd if reached else None))
+        return tuple(out)
+
 
 _VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]{0,100})|([A-Za-z_][A-Za-z0-9_]{0,100}))")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,100}=")
@@ -1058,26 +1108,13 @@ def _group_output(script: Script, segments: Sequence[Segment], k: int) -> int | 
 
 
 def _command_of(script: Script, segments: Sequence[Segment], k: int) -> Command | None:
-    """The simple command ``segments[k]`` belongs to.
+    """The simple command ``segments[k]`` belongs to (see ``Script.chain``).
 
-    A segment that starts where a ``$( )`` or backtick substitution closes
-    continues the command that opened it (``echo $(date) "$S"``), back
-    through chained substitutions. ``None`` when a piece before
-    ``segments[k]`` already sends standard output to a file
-    (``echo > f $(date) "$S"``).
+    ``None`` when a piece before ``segments[k]`` already sends standard
+    output to a file (``echo > f $(date) "$S"``).
     """
-    pieces = [segments[k]]
-    j = k
-    while j > 0 and segments[j - 1].sep in (")", "`"):
-        group = script.enclosing(j - 1)
-        if group is None or group.kind not in ("$(", "`") or group.after != j:
-            break
-        j = group.outer
-        pieces.insert(0, segments[j])
-    if any(_stdout_redirected(script.masked[p.start : p.end]) for p in pieces[:-1]):
-        return None
-    words = tuple(w for p in pieces for w in p.words)
-    return command(script, Segment(pieces[0].start, pieces[-1].end, pieces[-1].sep, words))
+    _first, redirected, cmd = script.chain(k)
+    return None if redirected else cmd
 
 
 def _reaches_log(script: Script, segments: Sequence[Segment], k: int) -> bool:

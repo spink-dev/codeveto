@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from codeveto.embedded import Embedded
@@ -194,6 +196,14 @@ def test_secret_echo_after_a_substitution_belongs_to_the_outer_command() -> None
         'X=$(date) echo "$T"\n'  # 18: printed by echo
     )
     assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [11, 12, 13, 14, 18]
+
+
+def test_secret_echo_after_many_substitutions_stays_linear() -> None:
+    script = _script("echo " + "$(x) " * 10_000 + '"$T"\n')
+    started = time.perf_counter()
+    hits = list(ci._secret_echoes(script, {"T": "secrets.T"}))
+    assert time.perf_counter() - started < 2.0  # about 0.03 s; walking back each time took ~30 s
+    assert [h.evidence for h in hits] == ["echo secrets.T"]
 
 
 def test_secret_echo_in_unbalanced_groups_is_reported() -> None:
