@@ -4948,6 +4948,149 @@ def host_key_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
             yield hit
 
 
+# --- security/open-database-rules ----------------------------------------------------------------
+
+_FB_RULES_NAME = re.compile(r"(?:\A|/)(?:firestore|storage)\.rules\Z")
+_FB_RULES_HEAD = re.compile(
+    r"\A\s{0,2000}(?:rules_version\b|service\s+(?:cloud\.firestore|firebase\.storage)\b)"
+)
+_FB_TOKEN = re.compile(
+    r"\bmatch\s+(/\S{0,300})\s*\{|"
+    r"\ballow\s+([a-z][a-z,\s]{0,80}?)\s*(?::\s*if\b([^;]{0,4000}))?;|[{}]"
+)
+_FB_WRITES = frozenset({"write", "create", "update", "delete"})
+_FB_DATE = re.compile(r"\A\(?\s*request\s*\.\s*time\s*<\s*timestamp\s*\.\s*date\s*\(")
+_FB_AUTH_ONLY = re.compile(r"\A\(?\s*request\s*\.\s*auth\s*!=\s*null\s*\)?\Z")
+_FB_RECURSIVE = re.compile(r"\A/\{\w{1,40}=\*\*\}\Z")
+_RTDB_OPEN = re.compile(r"\"\.(read|write)\"\s*:\s*(?:true|\"\s*true\s*\")(?![\w.])")
+
+
+def _blank_comments(text: str) -> str:
+    """``//`` and ``/* */`` comments replaced by spaces (newlines kept)."""
+    out = list(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        j = text.find("/", i)
+        if j < 0 or j + 1 >= n:
+            break
+        if text[j + 1] == "/":
+            end = text.find("\n", j)
+            end = n if end < 0 else end
+        elif text[j + 1] == "*":
+            end = text.find("*/", j + 2)
+            end = n if end < 0 else end + 2
+        else:
+            i = j + 1
+            continue
+        for k in range(j, end):
+            if out[k] != "\n":
+                out[k] = " "
+        i = end
+    return "".join(out)
+
+
+def _firebase_rules(f: _File) -> Iterator[Hit]:
+    text = _blank_comments(f.source)
+    stack: list[str | None] = []
+    for m in _FB_TOKEN.finditer(text):
+        lexeme = m.group(0)
+        if m.group(1) is not None:
+            stack.append(m.group(1))
+            continue
+        if lexeme == "{":
+            stack.append(None)
+            continue
+        if lexeme == "}":
+            if stack:
+                stack.pop()
+            continue
+        perms = set(re.split(r"[\s,]+", m.group(2).strip()))
+        cond = None if m.group(3) is None else " ".join(m.group(3).split())
+        paths = [p for p in stack if p]
+        public = any("/public/" in f"{p}/" for p in paths)
+        severity: str | None
+        writes = sorted(perms & _FB_WRITES)
+        if cond is None or cond.strip("() ") == "true":
+            if writes:
+                severity, message = None, f"Security rules let anyone {'/'.join(writes)}"
+            else:
+                severity = "note" if public else "warning"
+                message = "Security rules let anyone read"
+        elif _FB_DATE.match(cond):
+            severity, message = "warning", "Security rules are open to everyone until a date"
+        elif _FB_AUTH_ONLY.match(cond) and paths and _FB_RECURSIVE.match(paths[-1]):
+            severity, message = "warning", "Any signed-in user can read and change every document"
+        else:
+            continue
+        lo = f.ctx.line_index.position(m.start())[0]
+        hi = f.ctx.line_index.position(m.end() - 1)[0]
+        at = f.first_changed(lo, hi)
+        if at is None:
+            continue
+        if severity is None and f.ctx.file_class in _CAPPED_CLASSES:
+            severity = "warning"
+        yield Hit(at, message=message, evidence=_norm(m.group(0)), severity=severity)
+
+
+def _rtdb_rules(f: _File) -> Iterator[Hit]:
+    data = f.ctx.json
+    if not isinstance(data, dict) or set(data) != {"rules"}:
+        return
+    for number, text in f.ctx.changed_lines():
+        for m in _RTDB_OPEN.finditer(text):
+            write = m.group(1) == "write"
+            yield Hit(
+                number,
+                column=text.column(m.start()),
+                message=f"Database rules let anyone {m.group(1)}",
+                evidence=f".{m.group(1)}: true",
+                severity=None if write and f.ctx.file_class not in _CAPPED_CLASSES else "warning",
+            )
+
+
+@rule(
+    id="security/open-database-rules",
+    severity="error",
+    title="Firebase security rules open to everyone",
+    languages={"text", "json"},
+    rationale=(
+        "Firebase databases and storage are reached straight from the browser, so rules that "
+        "allow everyone let any visitor read or overwrite the data."
+    ),
+    hint="Require request.auth and check the user owns the document (auth.uid) in each rule.",
+    tags={"security", "firebase", "cwe-284", "cwe-862"},
+)
+def open_database_rules(ctx: FileContext) -> Iterator[Hit]:
+    """Firestore, Storage and Realtime Database rules that let everyone in.
+
+    Rules files (``firestore.rules``, ``storage.rules``, or a ``*.rules``
+    file starting with ``rules_version`` or ``service cloud.firestore``/
+    ``firebase.storage``): an ``allow`` granting ``write``, ``create``,
+    ``update`` or ``delete`` with ``if true`` or no condition is an error;
+    the same for reads only is a warning (a note under a ``public`` path
+    segment); "test mode" ``request.time < timestamp.date(...)`` and
+    ``request.auth != null`` alone on a recursive ``{document=**}`` match
+    are warnings. ``database.rules.json`` (a JSON file holding only
+    ``rules``): ``".write": true`` is an error, ``".read": true`` a warning.
+
+    Ignores: emulator rules (``*.emulator.rules``), test files, and
+    conditions that check anything beyond these forms.
+    """
+    if ctx.file_class == "test":
+        return
+    f = _File(ctx)
+    path = ctx.path
+    if f.lang == "json":
+        if path.endswith("rules.json"):
+            yield from _rtdb_rules(f)
+        return
+    if not path.endswith(".rules") or path.endswith(".emulator.rules"):
+        return
+    if _FB_RULES_NAME.search(path) or _FB_RULES_HEAD.match(_blank_comments(f.source[:4000])):
+        yield from _firebase_rules(f)
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------

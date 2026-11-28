@@ -709,6 +709,42 @@ EXAMPLES = {
             note="accept-new trusts on first use and still rejects changed keys.",
         ),
     ],
+    "security/open-database-rules": [
+        bad(
+            "firestore.rules",
+            "rules_version = '2';\n"
+            "service cloud.firestore {\n"
+            "  match /databases/{database}/documents {\n"
+            "    match /{document=**} {\n"
+            "      allow read, write: if true;  // expect\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        ),
+        bad(
+            "database.rules.json",
+            '{\n  "rules": {\n    ".read": true,  // expect\n    ".write": true  // expect\n'
+            "  }\n}\n",
+            note='".write": true is an error, ".read": true a warning.',
+        ),
+        good(
+            "firestore.rules",
+            "rules_version = '2';\n"
+            "service cloud.firestore {\n"
+            "  match /databases/{database}/documents {\n"
+            "    match /users/{userId} {\n"
+            "      allow read, write: if request.auth != null && request.auth.uid == userId;\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        ),
+        good(
+            "database.rules.json",
+            '{\n  "rules": {\n    "users": {\n      "$uid": {\n'
+            '        ".write": "auth != null && auth.uid === $uid"\n'
+            "      }\n    }\n  }\n}\n",
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",
