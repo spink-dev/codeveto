@@ -115,7 +115,7 @@ def _short(text: str, limit: int = 120) -> str:
 # --- Look-alike letters and invisible characters -------------------------------------
 
 # Letters that render like ASCII letters in common fonts (a subset of Unicode
-# confusables: Cyrillic, Greek, Armenian and Latin look-alikes).
+# confusables: Cyrillic, Greek, Armenian, Cherokee, Lisu and Latin look-alikes).
 _CONFUSABLE: dict[str, str] = {
     # Cyrillic lower case
     "\u0430": "a",
@@ -184,6 +184,52 @@ _CONFUSABLE: dict[str, str] = {
     # Latin look-alikes
     "\u0251": "a",
     "\u0261": "g",
+    # Cherokee capitals
+    "\u13a0": "D",
+    "\u13a1": "R",
+    "\u13a2": "T",
+    "\u13a9": "Y",
+    "\u13aa": "A",
+    "\u13ab": "J",
+    "\u13ac": "E",
+    "\u13b3": "W",
+    "\u13b7": "M",
+    "\u13bb": "H",
+    "\u13c0": "G",
+    "\u13c3": "Z",
+    "\u13d9": "V",
+    "\u13da": "S",
+    "\u13de": "L",
+    "\u13df": "C",
+    "\u13e2": "P",
+    "\u13e6": "K",
+    "\u13f4": "B",
+    # Lisu (Fraser alphabet)
+    "\ua4d0": "B",
+    "\ua4d1": "P",
+    "\ua4d3": "D",
+    "\ua4d4": "T",
+    "\ua4d6": "G",
+    "\ua4d7": "K",
+    "\ua4d9": "J",
+    "\ua4da": "C",
+    "\ua4dc": "Z",
+    "\ua4dd": "F",
+    "\ua4df": "M",
+    "\ua4e0": "N",
+    "\ua4e1": "L",
+    "\ua4e2": "S",
+    "\ua4e3": "R",
+    "\ua4e6": "V",
+    "\ua4e7": "H",
+    "\ua4ea": "W",
+    "\ua4eb": "X",
+    "\ua4ec": "Y",
+    "\ua4ee": "A",
+    "\ua4f0": "E",
+    "\ua4f2": "I",
+    "\ua4f3": "O",
+    "\ua4f4": "U",
 }
 
 _HANGUL_FILLERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
@@ -1614,12 +1660,12 @@ def _script_of(ch: str) -> str:
     scope="line",
     languages=CODE_LANGUAGES,
     rationale=(
-        "An identifier that mixes ASCII letters with Cyrillic, Greek or Armenian letters that "
-        "look the same, that is spelled only with look-alikes of another identifier in the "
-        "file, or that uses fullwidth or mathematical letters (Python folds those to ASCII "
-        "with NFKC) is a different name that reads like a familiar one, a way to shadow a "
-        "function or check without a visible change. Identifiers written wholly in one "
-        "non-Latin script are not reported."
+        "An identifier that mixes ASCII letters with Cyrillic, Greek, Armenian, Cherokee or "
+        "Lisu letters that look the same, that is spelled only with look-alikes of another "
+        "identifier in the file, or that uses fullwidth or mathematical letters (Python "
+        "folds those to ASCII with NFKC) is a different name that reads like a familiar one, "
+        "a way to shadow a function or check without a visible change. Identifiers written "
+        "wholly in one non-Latin script are not reported."
     ),
     hint="Spell the identifier in one script; rename it if the look-alike was not intended.",
     tags={"agent", "unicode"},
