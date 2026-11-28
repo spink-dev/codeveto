@@ -529,8 +529,10 @@ def test_local_action_in_a_codeveto_directory_and_repeated_steps() -> None:
         ("*.ipynb -diff\n", None, [(1, "new", "error")]),
         ("vendor/** linguist-vendored\n", None, [(1, "new", "warning")]),
         ("lib/** linguist-vendored=true\n", None, [(1, "new", "error")]),
-        # Precision audit (legacy code): package archives are binary assets.
+        # Precision audit (legacy code, module cache): package archives and encrypted
+        # files are binary assets.
         ("*.crate binary\n", None, [(1, "new", "warning")]),
+        ("*.age binary\n", None, [(1, "new", "warning")]),
         ("*.rs binary\n", None, [(1, "new", "error")]),
     ],
 )

@@ -2611,6 +2611,8 @@ _ASSET_EXTENSIONS = frozenset(
         "whl",
         "egg",
         "crate",
+        "age",
+        "gpg",
         "gem",
         "nupkg",
         "woff",
