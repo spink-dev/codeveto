@@ -1,0 +1,31 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { getDocs, groupDocs, neighbours, type DocEntry } from '../../lib/docs';
+import { renderDoc } from '../../lib/docs-markdown';
+
+export async function getStaticPaths() {
+  const entries = await getDocs();
+  return entries.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+
+interface Props {
+  entry: DocEntry;
+}
+
+const { entry } = Astro.props;
+const entries = await getDocs();
+const { html, headings } = renderDoc(entry.body ?? '');
+const { prev, next } = neighbours(entries, entry);
+const overview = { href: '/docs/', title: 'Overview', description: '' };
+---
+
+<Docs
+  title={entry.data.title}
+  description={entry.data.description}
+  groups={groupDocs(entries)}
+  headings={headings}
+  prev={prev ?? overview}
+  next={next}
+>
+  <Fragment set:html={html} />
+</Docs>

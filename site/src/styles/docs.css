@@ -1,0 +1,602 @@
+/*
+ * Documentation layout and prose (src/layouts/Docs.astro). Global, because the page
+ * body is rendered Markdown. Tokens come from global.css; no motion beyond the 200 ms
+ * state feedback the rest of the site uses.
+ */
+
+/* Layout: one column, then navigation + content, then navigation + content + contents. */
+
+.docs {
+  padding: 40px 0 96px;
+}
+
+.docs-side,
+.toc-side {
+  display: none;
+}
+
+.docs-main {
+  min-width: 0;
+  max-width: 70ch;
+}
+
+@media (min-width: 800px) {
+  .docs {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 0 48px;
+    align-items: start;
+    padding-top: 56px;
+  }
+
+  .docs-menu {
+    display: none;
+  }
+
+  .docs-side {
+    display: block;
+    position: sticky;
+    top: 84px;
+    max-height: calc(100vh - 100px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 24px;
+  }
+}
+
+@media (min-width: 1180px) {
+  .docs {
+    grid-template-columns: 200px minmax(0, 1fr) 200px;
+  }
+
+  .toc-inline {
+    display: none;
+  }
+
+  .toc-side {
+    display: block;
+    position: sticky;
+    top: 84px;
+    max-height: calc(100vh - 100px);
+    overflow-y: auto;
+  }
+}
+
+/* Section navigation */
+
+.docs-nav {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+
+.docs-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.docs-nav a {
+  display: block;
+  padding: 6px 10px;
+  margin-left: -10px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  transition:
+    background-color var(--duration-hover) ease,
+    color var(--duration-hover) ease;
+}
+
+.docs-nav a[aria-current='page'] {
+  background: var(--bg-2);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.docs-nav-section {
+  margin: 24px 0 6px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .docs-nav a:hover {
+    background: var(--bg-2);
+    color: var(--ink);
+  }
+}
+
+/* Disclosures (menu on small screens, contents on medium ones): plain, bordered. */
+
+.docs-menu,
+.toc-inline {
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-md);
+}
+
+.docs-menu {
+  margin-bottom: 32px;
+}
+
+.toc-inline {
+  margin: 0 0 40px;
+}
+
+.docs-menu > summary,
+.toc-inline > summary {
+  padding: 12px 16px;
+  min-height: 44px;
+  box-sizing: border-box;
+  font-weight: 500;
+  font-size: 0.9375rem;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.docs-menu > summary:focus-visible,
+.toc-inline > summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.docs-menu .docs-nav {
+  padding: 0 16px 16px;
+}
+
+.docs-menu .docs-nav a {
+  padding: 10px;
+}
+
+.toc-inline ol {
+  margin: 0;
+  padding: 0 16px 16px 36px;
+  font-size: 0.9375rem;
+}
+
+.toc-inline li {
+  padding: 4px 0;
+}
+
+.toc-inline a,
+.toc-side a {
+  color: var(--ink-2);
+  transition: color var(--duration-hover) ease;
+}
+
+/* On-page contents (wide screens) */
+
+.toc-side {
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+.toc-title {
+  margin: 0 0 10px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.toc-side ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-left: 1px solid var(--line);
+}
+
+.toc-side li a {
+  display: block;
+  padding: 5px 0 5px 14px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .toc-inline a:hover,
+  .toc-side a:hover {
+    color: var(--ink);
+  }
+}
+
+/* Page head */
+
+.docs-title {
+  font-size: clamp(1.9rem, 1.4rem + 1.6vw, 2.75rem);
+  line-height: 1.08;
+  letter-spacing: -0.018em;
+  margin: 0 0 14px;
+}
+
+.docs-lead {
+  margin: 0 0 40px;
+  font-size: 1.125rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+
+/* Prose */
+
+.prose {
+  font-size: 1.0625rem;
+  line-height: 1.65;
+}
+
+.prose > :first-child {
+  margin-top: 0;
+}
+
+.prose p,
+.prose ul,
+.prose ol {
+  margin: 0 0 18px;
+  text-wrap: pretty;
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 1.3em;
+}
+
+.prose ul {
+  list-style: disc;
+}
+
+.prose ol {
+  list-style: decimal;
+}
+
+.prose li::marker {
+  color: var(--ink-3);
+}
+
+.prose li {
+  margin: 6px 0;
+}
+
+.prose li > p {
+  margin: 0;
+}
+
+.prose h2,
+.prose h3 {
+  max-width: none;
+  scroll-margin-top: 84px;
+}
+
+.prose h2 {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin: 56px 0 16px;
+}
+
+.prose h3 {
+  font-size: 1.1875rem;
+  line-height: 1.3;
+  letter-spacing: 0;
+  margin: 36px 0 12px;
+}
+
+.prose h4 {
+  font-size: 1.0625rem;
+  margin: 28px 0 8px;
+}
+
+.prose .h-link {
+  color: inherit;
+}
+
+.prose .h-mark {
+  margin-left: 0.35em;
+  color: var(--ink-3);
+  font-weight: 400;
+  opacity: 0;
+  transition: opacity var(--duration-hover) ease;
+}
+
+.prose .h-link:focus-visible .h-mark {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prose .h-link:hover .h-mark {
+    opacity: 1;
+  }
+}
+
+.prose a:not(.h-link) {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+  transition: text-decoration-color var(--duration-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prose a:not(.h-link):hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+.prose :not(pre) > code {
+  padding: 0.1em 0.25em;
+  border-radius: 4px;
+  background: var(--bg-2);
+  overflow-wrap: anywhere;
+}
+
+.prose strong {
+  font-weight: 600;
+}
+
+.prose hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 40px 0;
+}
+
+/* Tables scroll in their own box, never the page. */
+
+.prose .table-wrap {
+  margin: 8px 0 24px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.prose .table-wrap:focus-visible {
+  outline-offset: 2px;
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+/* Three or more columns get room to read and scroll sideways on narrow screens. */
+.prose table:has(th:nth-child(3)) {
+  min-width: 32rem;
+}
+
+.prose th,
+.prose td {
+  padding: 10px 16px 10px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose th {
+  font-weight: 600;
+  border-bottom-color: var(--line-2);
+  white-space: nowrap;
+}
+
+.prose td:first-child code {
+  white-space: nowrap;
+}
+
+/* Notes: a plain bordered box, no icon, no stripe. */
+
+.prose .callout {
+  margin: 24px 0;
+  padding: 16px 20px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-md);
+}
+
+.prose .callout > :last-child {
+  margin-bottom: 0;
+}
+
+.prose .callout-label {
+  margin: 0 0 6px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.prose .callout-warning .callout-label {
+  color: var(--warn);
+}
+
+.prose blockquote {
+  margin: 24px 0;
+  padding-left: 20px;
+  color: var(--ink-2);
+}
+
+/* Code: the dark terminal surface of the site, a language label and the copy button. */
+
+.prose .code {
+  margin: 20px 0 24px;
+  min-width: 0;
+  background: var(--term);
+  color: var(--term-ink);
+  border: 1px solid var(--term-line);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.prose .code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 40px;
+  padding: 0 6px 0 16px;
+  border-bottom: 1px solid var(--term-line);
+  color: var(--term-dim);
+  font: 400 0.75rem/1 var(--font-mono);
+}
+
+.prose .code pre {
+  margin: 0;
+  padding: 16px 20px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  white-space: pre;
+  font: 400 0.8125rem/1.7 var(--font-mono);
+  font-variant-ligatures: none;
+}
+
+.prose .code pre code {
+  font-size: inherit;
+}
+
+.prose .code .copy {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  border-radius: var(--radius-md);
+  color: var(--term-dim);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--duration-hover) ease,
+    color var(--duration-hover) ease,
+    transform var(--duration-press) ease-out;
+}
+
+/* A 44 px touch target around the 32 px button. */
+.prose .code .copy {
+  position: relative;
+}
+
+.prose .code .copy::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+.prose .code .copy:active {
+  transform: scale(0.97);
+}
+
+.prose .code .copy:focus-visible {
+  outline-color: var(--term-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prose .code .copy:hover {
+    background: var(--term-line);
+    color: var(--term-ink);
+  }
+}
+
+.prose .code .icon {
+  grid-area: 1 / 1;
+  transition: opacity var(--duration-icon) var(--ease-icon);
+}
+
+.prose .code .icon-check,
+.prose .code .copy[data-copied] .icon-copy {
+  opacity: 0;
+}
+
+.prose .code .copy[data-copied] .icon-check {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .prose .code .icon {
+    transition:
+      opacity var(--duration-icon) var(--ease-icon),
+      transform var(--duration-icon) var(--ease-icon),
+      filter var(--duration-icon) var(--ease-icon);
+  }
+
+  .prose .code .icon-check,
+  .prose .code .copy[data-copied] .icon-copy {
+    transform: scale(0.25);
+    filter: blur(4px);
+  }
+
+  .prose .code .copy[data-copied] .icon-check {
+    transform: none;
+    filter: none;
+  }
+}
+
+.prose .code-output .code-bar {
+  height: 32px;
+}
+
+/* Previous / next */
+
+.pager {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 64px;
+  padding-top: 32px;
+  border-top: 1px solid var(--line);
+}
+
+.pager-link {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 18px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-md);
+  min-width: 0;
+  transition: background-color var(--duration-hover) ease;
+}
+
+.pager-next {
+  grid-column: 2;
+  text-align: right;
+}
+
+.pager-dir {
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+.pager-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pager-link:hover {
+    background: var(--bg-2);
+  }
+}
+
+/* Docs index */
+
+.docs-index-group h2 {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  margin: 48px 0 8px;
+}
+
+.prose .docs-index {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.prose .docs-index li {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.prose .docs-index a {
+  font-weight: 500;
+  justify-self: start;
+}
+
+.docs-index span {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+  text-wrap: pretty;
+}

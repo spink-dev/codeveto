@@ -1,0 +1,106 @@
+---
+/**
+ * Documentation page: section navigation (a disclosure on small screens, no script),
+ * title and lead, an on-page table of contents for long pages, the prose body and
+ * previous/next links. Docs are read, not presented: no motion beyond state feedback.
+ */
+import Base from './Base.astro';
+import DocsNav from '../components/docs/DocsNav.astro';
+import type { DocGroup, DocLink } from '../lib/docs';
+import type { DocHeading } from '../lib/docs-markdown';
+import '../styles/docs.css';
+
+interface Props {
+  title: string;
+  description: string;
+  groups: DocGroup[];
+  /** h2/h3 headings of the body; a table of contents is shown when there are 3 or more h2. */
+  headings?: DocHeading[];
+  prev?: DocLink;
+  next?: DocLink;
+}
+
+const { title, description, groups, headings = [], prev, next } = Astro.props;
+const current = Astro.url.pathname.endsWith('/') ? Astro.url.pathname : `${Astro.url.pathname}/`;
+const toc = headings.filter((h) => h.depth === 2);
+const showToc = toc.length >= 3;
+---
+
+<Base title={`${title} · CodeVeto docs`} description={description}>
+  <div class="wrap docs">
+    <details class="docs-menu">
+      <summary>Documentation menu</summary>
+      <DocsNav groups={groups} current={current} label="Documentation" />
+    </details>
+
+    <aside class="docs-side">
+      <DocsNav groups={groups} current={current} label="Documentation" />
+    </aside>
+
+    <article class="docs-main">
+      <header class="docs-head">
+        <h1 class="docs-title">{title}</h1>
+        <p class="docs-lead">{description}</p>
+      </header>
+
+      {
+        showToc && (
+          <details class="toc-inline">
+            <summary>On this page</summary>
+            <ol>
+              {toc.map((h) => (
+                <li>
+                  <a href={`#${h.slug}`}>{h.text}</a>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )
+      }
+
+      <div class="prose">
+        <slot />
+      </div>
+
+      {
+        (prev || next) && (
+          <nav class="pager" aria-label="Previous and next page">
+            {prev ? (
+              <a class="pager-link pager-prev" href={prev.href} rel="prev">
+                <span class="pager-dir">Previous</span>
+                <span class="pager-title">{prev.title}</span>
+              </a>
+            ) : (
+              <span />
+            )}
+            {next && (
+              <a class="pager-link pager-next" href={next.href} rel="next">
+                <span class="pager-dir">Next</span>
+                <span class="pager-title">{next.title}</span>
+              </a>
+            )}
+          </nav>
+        )
+      }
+    </article>
+
+    {
+      showToc && (
+        <nav class="toc-side" aria-label="On this page">
+          <p class="toc-title">On this page</p>
+          <ol>
+            {toc.map((h) => (
+              <li>
+                <a href={`#${h.slug}`}>{h.text}</a>
+              </li>
+            ))}
+          </ol>
+        </nav>
+      )
+    }
+  </div>
+</Base>
+
+<script>
+  import '../scripts/copy';
+</script>

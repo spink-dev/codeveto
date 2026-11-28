@@ -1,0 +1,34 @@
+---
+/** Documentation navigation: pages grouped by section, the current page marked. */
+import type { DocGroup } from '../../lib/docs';
+
+interface Props {
+  groups: DocGroup[];
+  /** Path of the current page, such as /docs/configuration/. */
+  current: string;
+  label: string;
+}
+
+const { groups, current, label } = Astro.props;
+const here = (href: string) => (href === current ? 'page' : undefined);
+---
+
+<nav class="docs-nav" aria-label={label}>
+  <a class="docs-nav-home" href="/docs/" aria-current={here('/docs/')}>Overview</a>
+  {
+    groups.map((group) => (
+      <div class="docs-nav-group">
+        <p class="docs-nav-section">{group.section}</p>
+        <ul>
+          {group.pages.map((page) => (
+            <li>
+              <a href={page.href} aria-current={here(page.href)}>
+                {page.title}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))
+  }
+</nav>

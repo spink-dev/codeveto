@@ -1,11 +1,36 @@
 ---
-import Base from '../../layouts/Base.astro';
-import Placeholder from '../../components/Placeholder.astro';
+import Docs from '../../layouts/Docs.astro';
+import { getDocs, groupDocs } from '../../lib/docs';
 
-const title = 'Documentation';
-const description = 'Install CodeVeto, review changes locally, and wire it into Git hooks, agent harnesses and pull requests.';
+const entries = await getDocs();
+const groups = groupDocs(entries);
+const first = groups[0]?.pages[0];
 ---
 
-<Base title={`${title} · CodeVeto`} description={description}>
-  <Placeholder title={title} description={description} note="The documentation is being written and lands here soon." />
-</Base>
+<Docs
+  title="Documentation"
+  description="Install CodeVeto, review changes locally, and make it the required check on pull requests."
+  groups={groups}
+  next={first}
+>
+  <p>
+    CodeVeto reviews a Git change with deterministic rules first and an optional AI pass second. It exits 0 when the
+    change is clear, 1 when a finding blocks it and 2 when it could not check everything. The change under review can
+    never configure or switch off its own review.
+  </p>
+  {
+    groups.map((group) => (
+      <section class="docs-index-group" aria-labelledby={`group-${group.section.toLowerCase()}`}>
+        <h2 id={`group-${group.section.toLowerCase()}`}>{group.section}</h2>
+        <ul class="docs-index">
+          {group.pages.map((page) => (
+            <li>
+              <a href={page.href}>{page.title}</a>
+              <span>{page.description}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ))
+  }
+</Docs>
