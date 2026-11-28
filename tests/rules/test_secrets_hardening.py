@@ -315,6 +315,9 @@ def test_google_key_public_only_by_its_own_name(line: str, reported: bool) -> No
         ("postgres://app:k9Q2x%40s7Zr4Kp@db.acme.io/app", True),
         ("postgres://app:{{password}}@db.acme.io/app", False),
         ("postgres://app:my-test-password@db.acme.io/app", False),
+        # Prose describing the form: "host..." is one label, and "value." a word.
+        ("scheme://host...?password=value.", False),
+        ("jdbc:mysql://db.acme.io.?user=app&password={pw}", True),
     ],
 )
 def test_url_and_connection_string_passwords(line: str, reported: bool) -> None:

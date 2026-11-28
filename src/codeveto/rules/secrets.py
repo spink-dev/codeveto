@@ -1169,9 +1169,10 @@ def _real_password(user: str, password: str, host: str, strict_hosts: bool = Tru
         return True
     if _local_or_example(host):
         return False
-    if "." not in host and not host.startswith("["):
+    if "." not in host.rstrip(".") and not host.startswith("["):
         # A single-label host is a compose or cluster service name: local
-        # development defaults are common there, real secrets are strong.
+        # development defaults are common there, real secrets are strong
+        # ("host..." in prose is one too).
         return looks_random(password)
     return True
 
