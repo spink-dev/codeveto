@@ -594,27 +594,51 @@ _BASE64_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0
 _PEM_MAX_LINES = 400
 _PEM_MIN_BODY = 64
 _DECORATION = " \t\"'`+,;()\\"
+# Comment leaders a key pasted into a comment block carries on every line: none of
+# them is base64 except "//", which therefore needs whitespace (or nothing) after it.
+_COMMENT_LEADERS = ("<!--", "/*", "--", "#", ";", "*")
+_COMMENT_CLOSERS = ("*/", "-->")
 
 
-def _body_core(line: str) -> tuple[int, int] | None:
-    """Span of the base64 content of a key body line, or ``None`` if it is not one.
+def _content_span(line: str) -> tuple[int, int]:
+    """Span of a body line without string syntax and comment leaders around it.
 
-    The content may be wrapped in string syntax: quotes, ``\\n`` escapes,
-    ``+`` concatenation, a trailing comma or backslash.
+    Removed: quotes, ``\\n`` escapes, ``+`` concatenation, a trailing comma or
+    backslash, and one comment leader (``#``, ``//``, ``/*``, ``*``, ``;``,
+    ``--``, ``<!--``) with a closing ``*/`` or ``-->``.
     """
     lo, hi = 0, len(line)
     changed = True
     while changed and lo < hi:
         changed = False
-        for suffix in ("\\n", "\\r", "\n", "\r"):
+        for suffix in ("\\n", "\\r", "\n", "\r", *_COMMENT_CLOSERS):
             if line.endswith(suffix, lo, hi):
                 hi -= len(suffix)
                 changed = True
         while hi > lo and line[hi - 1] in _DECORATION:
             hi -= 1
             changed = True
+    while lo < hi and line[lo] in " \t":
+        lo += 1
+    if line.startswith("//", lo, hi) and (lo + 2 == hi or line[lo + 2] in " \t"):
+        lo += 2
+    else:
+        for leader in _COMMENT_LEADERS:
+            if line.startswith(leader, lo, hi):
+                lo += len(leader)
+                break
     while lo < hi and line[lo] in _DECORATION:
         lo += 1
+    return lo, hi
+
+
+def _body_core(line: str) -> tuple[int, int] | None:
+    """Span of the base64 content of a key body line, or ``None`` if it is not one.
+
+    The content may be wrapped in string syntax or a comment (see
+    :func:`_content_span`).
+    """
+    lo, hi = _content_span(line)
     if lo < hi and line[lo] == "b" and hi - lo > 1 and line[lo + 1] in "\"'":
         lo += 2
     if lo >= hi:
@@ -686,9 +710,10 @@ def _multi_line_key(
             break
         if "-----BEGIN " in line:
             break
-        if not line.replace("\\n", "").replace("\\r", "").strip(_DECORATION + "\r\n"):
-            continue
-        if not parts and _PEM_HEADER.match(line.strip(_DECORATION)):
+        lo, hi = _content_span(line)
+        if lo >= hi:
+            continue  # a blank line, or a bare comment leader
+        if not parts and _PEM_HEADER.match(line, lo, hi):
             continue  # Proc-Type, DEK-Info, Version, Comment
         core = _body_core(line)
         if core is None:

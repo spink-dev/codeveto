@@ -177,6 +177,32 @@ EXAMPLES = {
             ),
             note="An OpenSSH key in a YAML block scalar.",
         ),
+        bad(
+            "src/billing/legacy.py",
+            "x = 1\n"
+            + "".join(
+                f"# {line}{'  # expect' if i == 0 else ''}\n" for i, line in enumerate(KEY_LINES)
+            ),
+            note="A key commented out in Python is still in the history; each line is redacted.",
+        ),
+        bad(
+            "src/deploy/key.js",
+            "".join(
+                f"// {line}{'  // expect' if i == 0 else ''}\n"
+                for i, line in enumerate(OPENSSH_LINES)
+            )
+            + "export const host = 'deploy.acme.io';\n",
+            note="A key in // line comments.",
+        ),
+        bad(
+            "src/deploy/signer.ts",
+            "/*\n"
+            + "".join(
+                f" * {line}{'  // expect' if i == 0 else ''}\n" for i, line in enumerate(KEY_LINES)
+            )
+            + " */\nexport const signer = 'ops';\n",
+            note="A key in a /* */ block comment with * leaders.",
+        ),
         good(
             "src/crypto/pem.py",
             f'PRIVATE_HEADER = "{BEGIN_PKCS8}"\n'
@@ -189,6 +215,18 @@ EXAMPLES = {
             "docs/deploy.md",
             f"Paste the key into the secret store:\n\n```\n{BEGIN_RSA}\n...\n{END_RSA}\n```\n",
             note="A documentation placeholder body is not a key.",
+        ),
+        good(
+            "src/crypto/detect.py",
+            f"# A PEM key starts with {BEGIN_RSA} and ends with {END_RSA}.\n"
+            "def is_pem(text):\n    return text.startswith('-----')\n",
+            note="A comment that only names the markers.",
+        ),
+        good(
+            "src/deploy/key.js",
+            f"// {BEGIN_RSA}\n// <paste the deploy key here>\n// {END_RSA}\n"
+            "export const host = 'deploy.acme.io';\n",
+            note="A commented key header with a placeholder body.",
         ),
         good(
             "certs/ca.pem",

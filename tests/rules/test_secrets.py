@@ -465,3 +465,41 @@ def test_credentials_file_names() -> None:
     assert pack.credential_kind("client_secret_123.apps.googleusercontent.com.json") == (
         "credentials.json"
     )
+
+
+# --- Keys in comment blocks (adversarial review of the AI layer) -----------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "leader", "closer", "before", "after"),
+    [
+        ("src/a.py", "# ", "", "", ""),
+        ("src/a.js", "// ", "", "", ""),
+        ("src/a.ts", " * ", "", "/*\n", " */\n"),
+        ("src/a.c", "/* ", " */", "", ""),
+        ("conf/a.ini", "; ", "", "", ""),
+        ("db/a.sql", "-- ", "", "", ""),
+        ("docs/a.html", "<!-- ", " -->", "", ""),
+    ],
+)
+def test_commented_key_is_found_and_every_body_line_redacted(
+    path: str, leader: str, closer: str, before: str, after: str
+) -> None:
+    text = before + "".join(f"{leader}{line}{closer}\n" for line in ex.KEY_LINES) + after
+    result = _added(path, text)
+    found = [f for f in result.findings if f.rule == "secrets/private-key"]
+    assert [f.line for f in found] == [1 + before.count("\n")]
+    lines = tuple(text.split("\n"))
+    body = ex.KEY_LINES[1:-1]
+    [block] = pack.private_key_blocks(lines)
+    assert [lines[n - 1][lo - 1 : hi - 1] for n, lo, hi in block.spans] == body
+    for finding in result.findings:
+        for part in body:
+            assert part not in _visible(finding)
+
+
+def test_double_slash_without_space_is_base64_not_a_comment() -> None:
+    # "//" is base64, so only "// " (or a bare "//") counts as a comment leader.
+    assert pack._body_core("//8AAAB3NzaC1yc2EAAAADAQABAAABAQ") == (0, 32)
+    assert pack._body_core("// 8AAAB3NzaC1yc2EAAAADAQABAAABAQ") == (3, 33)
+    assert pack._body_core("#") is None
