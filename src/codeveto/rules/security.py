@@ -6745,35 +6745,80 @@ _PHP_GUARD_CALL = re.compile(
 )
 
 
-def _ruby_html_safe(f: _File, view: _View, m: re.Match[str]) -> bool:
-    """``x.html_safe`` on a value that is not a plain literal and not escaped."""
+def _open_before(code: str, i: int) -> int | None:
+    """Index of the bracket opening the one closed at ``code[i]``, or ``None`` nearby."""
+    depth = 0
+    for j in range(i, max(i - 4000, -1), -1):
+        c = code[j]
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+def _receiver_start(code: str, end: int) -> int:
+    """Start of the receiver ending at ``code[end]``: names, ``.``/``::`` paths, calls, indexes."""
+    j = end
+    floor = max(end - 400, 0)
+    while j > floor:
+        c = code[j - 1]
+        if c in ")]}":
+            opened = _open_before(code, j - 1)
+            if opened is None:
+                break
+            j = opened
+        elif c.isalnum() or c in "_@$?!.:":
+            j -= 1
+        else:
+            break
+    return j
+
+
+def _xss_html_safe(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
+    """``x.html_safe`` on a value that is not a plain literal and not escaped (Ruby).
+
+    The value is the receiver: a string, or an expression whose bindings in
+    scope are followed (a name bound only to literals or escaped values is safe).
+    """
     base = view.stmt.start
-    before = view.code[: m.start()].rstrip()
-    span = next((s for s in view.strings if s.end - base == len(before)), None)
+    end = len(view.code[: m.start()].rstrip())
+    span = next((s for s in view.strings if s.end - base == end), None)
     if span is not None:
-        codes = f.interp_codes(span)
-        return any(
+        unsafe = any(
             not _interp_safe(f, c) and not _RUBY_ESCAPED.search(c) and not _SANITIZED.search(c)
-            for c in codes
+            for c in f.interp_codes(span)
         )
+        return (span.start - base, end, []) if unsafe else None
+    before = view.code[:end]
     if not before or before.endswith(("(", ",", "=")):
-        return False
-    return not (_RUBY_ESCAPED.search(view.text) or _SANITIZED.search(view.text))
+        return None
+    if _RUBY_ESCAPED.search(view.text) or _SANITIZED.search(view.text):
+        return None
+    start = _receiver_start(view.code, end)
+    if start >= end:
+        return m.start(), m.end(), []
+    pieces = env.lookup(view.code[start:end].strip()) or []
+    if pieces:
+        texts = [f.view(p.stmt).text[p.start : p.end] for p in pieces]
+        if any(_RUBY_ESCAPED.search(t) or _SANITIZED.search(t) for t in texts):
+            return None
+        if all(_lkind(f, x) is None for x in _binding_exprs(f, pieces)):
+            return None
+    return start, end, pieces
 
 
-def _php_echo_input(_f: _File, view: _View, m: re.Match[str]) -> bool:
-    """Request input echoed in the statement without an escaping call."""
+def _xss_php_echo(_f: _File, view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
+    """Request input echoed in the statement without an escaping call (PHP); the value is
+    what follows ``echo``, ``print``, ``printf`` or ``<?=``."""
     text = _PHP_GUARD_CALL.sub(" ", view.text[m.end() :])
-    return bool(_PHP_ECHO_INPUT.search(text)) and not _PHP_ESCAPED.search(text)
-
-
-def _xss_flag(check: Callable[[_File, _View, re.Match[str]], bool]) -> _XssCheck:
-    """A yes-or-no check of the whole match (no value to follow), as an ``_XssCheck``."""
-
-    def wrapped(f: _File, view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
-        return (m.start(), m.end(), []) if check(f, view, m) else None
-
-    return wrapped
+    if not _PHP_ECHO_INPUT.search(text) or _PHP_ESCAPED.search(text):
+        return None
+    rest = view.text[m.end() :].rstrip()
+    rest = rest.removesuffix("?>").rstrip().rstrip(";")
+    return m.end(), m.end() + max(len(rest), 0), []
 
 
 _XSS_NEW = (
@@ -6781,7 +6826,7 @@ _XSS_NEW = (
         _RUBY,
         re.compile(r"\.\s*html_safe\b(?!\?)"),
         "Value marked html_safe skips escaping",
-        _xss_flag(_ruby_html_safe),
+        _xss_html_safe,
     ),
     _XssPat(
         _RUBY,
@@ -6793,7 +6838,7 @@ _XSS_NEW = (
         _PHP,
         re.compile(r"<\?=|(?<![\w$>:\\])(?:echo|print)\b|(?<![\w$>:\\])printf\s*\("),
         "Request input echoed into the page without escaping",
-        _xss_flag(_php_echo_input),
+        _xss_php_echo,
         view="text",
     ),
     _XssPat(
@@ -7055,8 +7100,9 @@ def xss_sink(ctx: FileContext) -> Iterator[Hit]:
     ``sanitize*(...)``, ``escape*(...)``), ``format_html``, responses without
     markup or without a request value, and server templates.
 
-    New languages: ``html_safe`` on a built or variable value and ``raw(x)``
-    (Ruby, unless Rails escaping helpers are applied); ``echo``/``print``/
+    New languages: ``html_safe`` on a built or variable value (not one bound
+    only to literals) and ``raw(x)`` (Ruby, unless Rails escaping helpers are
+    applied); ``echo``/``print``/
     ``<?=`` of ``$_GET``/``$_POST``/``$_REQUEST``/``$_COOKIE`` or
     client-controlled ``$_SERVER`` keys without ``htmlspecialchars``,
     ``esc_html`` and the like (PHP); ``Html.Raw``, ``HtmlString`` and
