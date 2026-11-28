@@ -534,6 +534,12 @@ def test_local_action_in_a_codeveto_directory_and_repeated_steps() -> None:
         ("*.crate binary\n", None, [(1, "new", "warning")]),
         ("*.age binary\n", None, [(1, "new", "warning")]),
         ("*.rs binary\n", None, [(1, "new", "error")]),
+        # Precision audit (phase F corpora): certificate stores, BSON, Netpbm images and
+        # binary model and database files.
+        ("*.pfx binary\n", None, [(1, "new", "warning")]),
+        ("*.bson\tbinary\n", None, [(1, "new", "warning")]),
+        ("*.ppm     binary\n", None, [(1, "new", "warning")]),
+        ("*.cs binary\n", None, [(1, "new", "error")]),
     ],
 )
 def test_gitattributes_lines(new: str, old: str | None, hits: list[tuple[int, str, str]]) -> None:

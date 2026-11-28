@@ -2648,6 +2648,14 @@ _HIDING = re.compile(
 )
 _ASSET_EXTENSIONS = frozenset(
     {
+        "pfx",
+        "p12",
+        "bson",
+        "ppm",
+        "pgm",
+        "pbm",
+        "mdj",
+        "sdf",
         "png",
         "jpg",
         "jpeg",
