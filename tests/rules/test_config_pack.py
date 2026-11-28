@@ -54,7 +54,7 @@ def test_error_is_anchored_after_or_nearest() -> None:
 
 
 def test_bom_and_empty_files() -> None:
-    assert _hits("c/a.json", '﻿{"a": 1}\n') == []
+    assert _hits("c/a.json", '\ufeff{"a": 1}\n') == []
     assert _hits("c/a.json", "") == []
     assert _hits("c/a.json", "  \n") == []
 

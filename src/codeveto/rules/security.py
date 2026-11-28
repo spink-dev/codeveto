@@ -1214,7 +1214,7 @@ def _py_offset(f: _File, node: ast.AST) -> int:
     lines = f.ctx.lines
     text = lines[line - 1] if 0 < line <= len(lines) else ""
     chars = len(text.encode("utf-8", "surrogatepass")[:col].decode("utf-8", "ignore"))
-    if line == 1 and text.startswith("﻿"):
+    if line == 1 and text.startswith("\ufeff"):
         chars += 1
     return f.ctx.line_index.line_start(line) + chars
 

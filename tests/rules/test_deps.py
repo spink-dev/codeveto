@@ -485,7 +485,7 @@ def test_manifest_and_lockfile_kinds(path: str, manifest: str | None, lock: str 
 
 def test_xml_reader_never_expands_entities() -> None:
     text = (
-        '﻿<?xml version="1.0"?>\n<!DOCTYPE project [\n  <!ENTITY v "LATEST">\n]>\n'
+        '\ufeff<?xml version="1.0"?>\n<!DOCTYPE project [\n  <!ENTITY v "LATEST">\n]>\n'
         "<project>\n  <!-- <dependency><artifactId>hidden</artifactId></dependency> -->\n"
         "  <name><![CDATA[a < b]]> &amp; &#65;&v;</name>\n</project>\n"
     )

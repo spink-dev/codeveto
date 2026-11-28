@@ -226,7 +226,7 @@ def dockerfile_scripts(text: str, result: LexResult) -> tuple[Embedded, ...]:
     out: list[Embedded] = []
     posix = True
     owner: tuple[str, str] | None = None  # (keyword, command) of the last instruction
-    pos = 1 if text.startswith("﻿") else 0
+    pos = 1 if text.startswith("\ufeff") else 0
     n = len(text)
     while pos < n:
         k = bisect.bisect_left(body_starts, pos)

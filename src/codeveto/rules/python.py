@@ -166,7 +166,7 @@ class _Source:
             return None
         text = self.lines[ast_line - 1]
         extra = 0
-        if ast_line == 1 and text.startswith("﻿"):
+        if ast_line == 1 and text.startswith("\ufeff"):
             text, extra = text[1:], 1  # the parser never saw the byte order mark
         prefix = text.encode("utf-8", "surrogateescape")[:col_offset]
         return len(prefix.decode("utf-8", "replace")) + 1 + extra
@@ -1680,7 +1680,7 @@ def _cli_file(path: str, tree: ast.Module, first_line: str) -> bool:
         return True
     if stem.startswith("cli_") or stem.endswith("_cli"):
         return True
-    if first_line.lstrip("﻿").startswith("#!"):
+    if first_line.lstrip("\ufeff").startswith("#!"):
         return True
     for stmt in tree.body:
         if (

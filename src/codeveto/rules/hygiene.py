@@ -859,7 +859,7 @@ def _eslint_data(path: str, text: str | None) -> object:
             return data
         if path.endswith(".json"):
             return None
-    result = yamlish.parse(text.removeprefix("﻿"))
+    result = yamlish.parse(text.removeprefix("\ufeff"))
     if result.errors or not result.documents:
         return None
     return yamlish.to_python(result.documents[0].root)
@@ -1719,7 +1719,7 @@ def executable_bit(ctx: FileContext) -> Iterator[Hit]:
         or ctx.new_text is None
     ):
         return
-    if ctx.new_text.removeprefix("﻿").startswith("#!"):
+    if ctx.new_text.removeprefix("\ufeff").startswith("#!"):
         return
     if _extension(_basename(ctx.path)) in _SCRIPT_EXTENSIONS:
         return
