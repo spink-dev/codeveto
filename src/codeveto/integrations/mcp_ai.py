@@ -45,11 +45,33 @@ def _function(name: str) -> Callable[..., Any]:
     return function  # type: ignore[no-any-return]
 
 
+def _harness_kwargs(revision: Mapping[str, Any]) -> dict[str, Any]:
+    """The server's bound revision as ``codeveto.ai.harness`` keyword arguments.
+
+    The harness selects the mode like ``codeveto review`` does: ``base``/``head``
+    for a range, ``commit`` for one commit, ``staged=True`` for the index, and
+    none of them for the working tree.
+    """
+    mode = revision.get("mode")
+    kwargs: dict[str, Any] = {"anchor": revision.get("anchor")}
+    if mode == "range":
+        kwargs.update(
+            base=revision.get("base"),
+            head=revision.get("head"),
+            comparison=revision.get("comparison"),
+        )
+    elif mode == "commit":
+        kwargs["commit"] = revision.get("commit")
+    elif mode == "staged":
+        kwargs["staged"] = True
+    return kwargs
+
+
 def build_packets(revision: Mapping[str, Any]) -> Any:
     """Packets for the bound revision (harness step 1)."""
-    return _function("build_packets")(**revision)
+    return _function("build_packets")(revision["repo"], **_harness_kwargs(revision))
 
 
 def verify_responses(revision: Mapping[str, Any], responses: Mapping[str, Any]) -> Any:
     """Verify the harness's responses against freshly built packets (harness step 2)."""
-    return _function("verify_responses")(**revision, responses=responses)
+    return _function("verify_responses")(revision["repo"], responses, **_harness_kwargs(revision))

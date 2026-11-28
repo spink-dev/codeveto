@@ -311,12 +311,12 @@ def fake_harness(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, A
     calls: list[tuple[str, dict[str, Any]]] = []
     module = types.ModuleType("codeveto.ai.harness")
 
-    def build_packets(**kwargs: Any) -> dict[str, Any]:
-        calls.append(("build", kwargs))
+    def build_packets(repo: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append(("build", {"repo": repo, **kwargs}))
         return {"protocol": 1, "run_id": "r1", "packets": [{"packet_id": "p1"}]}
 
-    def verify_responses(**kwargs: Any) -> dict[str, Any]:
-        calls.append(("verify", kwargs))
+    def verify_responses(repo: str, responses: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(("verify", {"repo": repo, "responses": responses, **kwargs}))
         return REPORT
 
     module.build_packets = build_packets  # type: ignore[attr-defined]
@@ -339,14 +339,34 @@ def test_ai_tools_call_the_harness_with_the_bound_revision(
     assert verified["content"][0]["text"].endswith("verdict vetoed exit 1\n")
     revision = {
         "repo": "/nowhere",
-        "mode": "range",
         "base": "b" * 40,
         "head": "HEAD",
         "comparison": "direct",
-        "commit": None,
         "anchor": "a" * 40,
     }
     assert fake_harness == [("build", revision), ("verify", {**revision, "responses": responses})]
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        {"mode": "range", "base": "b" * 40, "head": "HEAD", "comparison": "direct"},
+        {"mode": "commit", "commit": "c" * 40},
+        {"mode": "staged"},
+        {"mode": "worktree"},
+    ],
+)
+def test_the_adapter_matches_the_real_harness_signatures(revision: dict[str, Any]) -> None:
+    import inspect
+
+    from codeveto.ai import harness
+    from codeveto.integrations import mcp_ai
+
+    bound = {"repo": "/nowhere", "anchor": "a" * 40, **revision}
+    kwargs = mcp_ai._harness_kwargs(bound)
+    inspect.signature(harness.build_packets).bind(bound["repo"], **kwargs)
+    inspect.signature(harness.verify_responses).bind(bound["repo"], {}, **kwargs)
+    assert kwargs.get("staged", False) is (revision["mode"] == "staged")
 
 
 @pytest.mark.parametrize(
