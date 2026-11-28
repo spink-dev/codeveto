@@ -109,15 +109,31 @@ def test_hit_defaults() -> None:
     hit = Hit(3)
     assert (hit.line, hit.end_line, hit.column) == (3, None, None)
     assert hit.side is Side.NEW
-    assert (hit.message, hit.evidence, hit.redact) == (None, None, ())
+    assert (hit.message, hit.evidence, hit.redact, hit.path) == (None, None, (), None)
+
+
+def test_hit_field_order_matches_spec() -> None:
+    names = [f.name for f in dataclasses.fields(Hit)]
+    assert names == [
+        "line",
+        "end_line",
+        "column",
+        "side",
+        "message",
+        "evidence",
+        "redact",
+        "path",
+    ]
 
 
 def test_hit_is_frozen_and_hashable() -> None:
-    hit = Hit(1, message="m")
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        hit.line = 2  # type: ignore[misc]
-    assert hit == Hit(1, message="m")
-    assert len({hit, Hit(1, message="m")}) == 1
+    hit = Hit(1, message="m", redact=((1, 2, None),), path="a.py")
+    for name in ("line", "path", "redact", "side"):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(hit, name, None)
+    assert hit == Hit(1, message="m", redact=((1, 2, None),), path="a.py")
+    assert len({hit, Hit(1, message="m", redact=((1, 2, None),), path="a.py")}) == 1
+    assert hit != dataclasses.replace(hit, path="b.py")
 
 
 def test_hit_coerces_side_string() -> None:
@@ -126,33 +142,82 @@ def test_hit_coerces_side_string() -> None:
 
 def test_hit_file_level_and_span() -> None:
     assert Hit(None).line is None
-    hit = Hit(2, end_line=4, column=5, redact=((0, 3), (5, 9)))
-    assert hit.redact == ((0, 3), (5, 9))
+    hit = Hit(2, end_line=4, column=5, message="m", evidence="e", path="src/a.py")
+    assert (hit.line, hit.end_line, hit.column) == (2, 4, 5)
+    assert (hit.message, hit.evidence, hit.path) == ("m", "e", "src/a.py")
+    assert Hit(2, end_line=2).end_line == 2
+
+
+def test_hit_redact_spans() -> None:
+    # A two-line secret: from column 9 to the end of line 2, then columns 1-4 of line 3.
+    hit = Hit(2, end_line=3, redact=((2, 9, None), (3, 1, 5)))
+    assert hit.redact == ((2, 9, None), (3, 1, 5))
+
+
+def test_hit_redact_lists_are_frozen_into_tuples() -> None:
+    hit = Hit(1, redact=[[1, 1, 3], (1, 5, None)])  # type: ignore[arg-type]
+    assert hit.redact == ((1, 1, 3), (1, 5, None))
+    assert all(type(span) is tuple for span in hit.redact)
+    assert isinstance(hash(hit), int)
+
+
+def test_hit_engine_fills_path_with_replace() -> None:
+    hit = Hit(4, message="m")
+    filled = dataclasses.replace(hit, path="pkg/x.py")
+    assert filled.path == "pkg/x.py" and hit.path is None
+    assert dataclasses.replace(filled, path=None) == hit
 
 
 @pytest.mark.parametrize(
     "kwargs",
     [
         {"line": 0},
-        {"line": True},
+        {"line": -1},
         {"line": 3, "end_line": 2},
+        {"line": 1, "end_line": 0},
         {"line": 1, "column": 0},
         {"line": None, "column": 1},
         {"line": None, "end_line": 2},
         {"line": 1, "side": "middle"},
-        {"line": 1, "redact": ((3, 3),)},
-        {"line": 1, "redact": ((-1, 2),)},
-        {"line": 1, "redact": ((1, 2, 3),)},
+        {"line": 1, "path": ""},
+        {"line": 1, "redact": ((0, 1, 2),)},
+        {"line": 1, "redact": ((1, 0, 2),)},
+        {"line": 1, "redact": ((1, 3, 3),)},
+        {"line": 1, "redact": ((1, 3, 2),)},
+        {"line": 1, "redact": ((1, 2),)},
+        {"line": 1, "redact": ((1, 2, 3, 4),)},
     ],
 )
-def test_hit_rejects_invalid(kwargs: dict[str, object]) -> None:
+def test_hit_rejects_invalid_values(kwargs: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         Hit(**kwargs)  # type: ignore[arg-type]
 
 
-def test_hit_redact_must_be_tuple() -> None:
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"line": True},
+        {"line": "1"},
+        {"line": 1.0},
+        {"line": 1, "end_line": False},
+        {"line": 1, "column": "2"},
+        {"line": 1, "message": 3},
+        {"line": 1, "message": b"m"},
+        {"line": 1, "evidence": ["e"]},
+        {"line": 1, "path": 7},
+        {"line": 1, "redact": {(1, 1, 2)}},
+        {"line": 1, "redact": "1,1,2"},
+        {"line": 1, "redact": None},
+        {"line": 1, "redact": (span for span in [(1, 1, 2)])},
+        {"line": 1, "redact": ({1, 2, 3},)},
+        {"line": 1, "redact": ((True, 1, 2),)},
+        {"line": 1, "redact": ((1, 1.0, 2),)},
+        {"line": 1, "redact": ((1, 1, "end"),)},
+    ],
+)
+def test_hit_rejects_invalid_types(kwargs: dict[str, object]) -> None:
     with pytest.raises(TypeError):
-        Hit(1, redact=[(0, 1)])  # type: ignore[arg-type]
+        Hit(**kwargs)  # type: ignore[arg-type]
 
 
 # --- @rule and Registry -----------------------------------------------------------
@@ -650,6 +715,22 @@ def test_change_context_files_by_class() -> None:
     assert [f.path for f in ctx.files_by_class("source")] == ["src/a.py", "src/b.py"]
     assert [f.path for f in ctx.files_by_class("test")] == ["tests/test_a.py"]
     assert ctx.files_by_class("docs") == ()
+
+
+def test_change_rule_yields_hits_that_name_their_file() -> None:
+    src = FileChange.from_texts("src/a.py", None, "x\n")
+    cs = _changeset(src)
+    reg = Registry()
+
+    @reg.rule(id="tests/untested", scope="change", **_REQUIRED)  # type: ignore[arg-type]
+    def untested(ctx: ChangeContext) -> Iterator[Hit]:
+        for f in ctx.files_by_class("source"):
+            yield Hit(None, path=f.path, message="no test changed")
+
+    entry = reg.get("tests/untested")
+    assert entry is not None and entry.meta.scope is Scope.CHANGE
+    hits = list(entry.func(ChangeContext(cs, [FileContext(src, "python", "source", cs)])))  # type: ignore[arg-type]
+    assert hits == [Hit(None, path="src/a.py", message="no test changed")]
 
 
 def test_public_names_exist() -> None:

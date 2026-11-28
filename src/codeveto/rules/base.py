@@ -1,13 +1,15 @@
 """Frozen public rule API (SPEC 5.3).
 
-Rules are pure functions decorated with :func:`rule`. ``line`` and ``file``
-scope rules take a :class:`FileContext` and yield :class:`Hit` values;
-``change`` scope rules take a :class:`ChangeContext` and yield ``(path, Hit)``
-pairs, because a change-level finding still has to name the file it is about.
+Rules are pure functions decorated with :func:`rule` that yield :class:`Hit`
+values. ``line`` and ``file`` scope rules take a :class:`FileContext` and leave
+``Hit.path`` ``None``; the engine fills it in. ``change`` scope rules take a
+:class:`ChangeContext` and set ``Hit.path`` to the changed file each hit is
+about.
 
 Line numbers are 1-based and follow Git (:func:`codeveto.model.git_lines`).
-``Hit.column`` is 1-based; ``Hit.redact`` spans are 0-based, end-exclusive
-character offsets into the text of ``Hit.line`` on ``Hit.side``.
+Columns are 1-based too. A ``Hit.redact`` span is ``(line, start_col,
+end_col)`` on ``Hit.side``: ``end_col`` is exclusive and ``None`` means to the
+end of the line, so a multi-line secret redacts each of its lines.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ __all__ = [
     "FileContext",
     "FileRule",
     "Hit",
+    "RedactSpan",
     "Registry",
     "Rule",
     "RuleMeta",
@@ -112,9 +115,49 @@ class Scope(StrEnum):
 # --- Hit ---------------------------------------------------------------------
 
 
-def _optional_positive(name: str, value: int | None) -> None:
-    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
-        raise ValueError(f"Hit.{name} must be None or an int >= 1, got {value!r}")
+RedactSpan = tuple[int, int, int | None]
+"""``(line, start_col, end_col)``: 1-based, ``end_col`` exclusive or ``None``."""
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _optional_positive(name: str, value: object) -> None:
+    if value is None:
+        return
+    if not _is_int(value):
+        raise TypeError(f"Hit.{name} must be None or an int, got {value!r}")
+    if value < 1:  # type: ignore[operator]
+        raise ValueError(f"Hit.{name} must be None or >= 1, got {value!r}")
+
+
+def _optional_text(name: str, value: object) -> None:
+    if value is not None and not isinstance(value, str):
+        raise TypeError(f"Hit.{name} must be None or a str, got {type(value).__name__}")
+
+
+def _redact_spans(value: object) -> tuple[RedactSpan, ...]:
+    # Lists are accepted and frozen into tuples so a Hit stays hashable;
+    # any other container is a mistake worth surfacing at the rule.
+    if not isinstance(value, (tuple, list)):
+        raise TypeError(f"Hit.redact must be a tuple of spans, got {type(value).__name__}")
+    spans: list[RedactSpan] = []
+    for span in value:
+        if not isinstance(span, (tuple, list)):
+            raise TypeError(f"Hit.redact span must be a tuple, got {span!r}")
+        if len(span) != 3:
+            raise ValueError(f"Hit.redact span must be (line, start_col, end_col), got {span!r}")
+        line, start, end = span
+        if not _is_int(line) or not _is_int(start) or not (end is None or _is_int(end)):
+            raise TypeError(f"Hit.redact span needs ints (end_col may be None), got {span!r}")
+        if line < 1 or start < 1 or (end is not None and end <= start):
+            raise ValueError(
+                f"Hit.redact span needs line >= 1, start_col >= 1, end_col > start_col, "
+                f"got {span!r}"
+            )
+        spans.append((line, start, end))
+    return tuple(spans)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +166,8 @@ class Hit:
 
     ``line..end_line`` is the span; the engine anchors it to the first changed
     line inside. ``line=None`` is a file-level hit (``file`` scope only).
+    ``path`` is set only by ``change`` scope rules and must name a file in the
+    changeset. A wrong type raises ``TypeError``, a wrong value ``ValueError``.
     """
 
     line: int | None
@@ -131,7 +176,8 @@ class Hit:
     side: Side = Side.NEW
     message: str | None = None
     evidence: str | None = None
-    redact: tuple[tuple[int, int], ...] = ()
+    redact: tuple[RedactSpan, ...] = ()
+    path: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "side", Side(self.side))
@@ -142,16 +188,12 @@ class Hit:
             raise ValueError("a file-level Hit (line=None) has no end_line or column")
         if self.end_line is not None and self.line is not None and self.end_line < self.line:
             raise ValueError("Hit.end_line must be >= Hit.line")
-        if not isinstance(self.redact, tuple):
-            raise TypeError("Hit.redact must be a tuple of (start, end) pairs")
-        for span in self.redact:
-            if (
-                not isinstance(span, tuple)
-                or len(span) != 2
-                or not all(isinstance(v, int) and not isinstance(v, bool) for v in span)
-                or not 0 <= span[0] < span[1]
-            ):
-                raise ValueError(f"Hit.redact span needs 0 <= start < end, got {span!r}")
+        _optional_text("message", self.message)
+        _optional_text("evidence", self.evidence)
+        _optional_text("path", self.path)
+        if self.path == "":
+            raise ValueError("Hit.path must be None or a non-empty path")
+        object.__setattr__(self, "redact", _redact_spans(self.redact))
 
 
 # --- Contexts ----------------------------------------------------------------
@@ -401,7 +443,7 @@ class ChangeContext:
 # --- Rule metadata and registry ---------------------------------------------
 
 FileRule = Callable[[FileContext], Iterable[Hit]]
-ChangeRule = Callable[[ChangeContext], Iterable[tuple[str, Hit]]]
+ChangeRule = Callable[[ChangeContext], Iterable[Hit]]
 _F = TypeVar("_F", bound=FileRule | ChangeRule)
 
 
