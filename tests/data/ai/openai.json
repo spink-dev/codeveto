@@ -1,0 +1,79 @@
+{
+  "_comment": "Recorded shapes of OpenAI-compatible Chat Completions responses as the openai Python SDK exposes them. IDs and texts are placeholders.",
+  "stop": {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "created": 1790000000,
+    "model": "gpt-test-2026-01-01",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "stop",
+        "logprobs": null,
+        "message": {"role": "assistant", "content": "{\"packet_id\": \"PID\", \"findings\": []}", "refusal": null, "tool_calls": null}
+      }
+    ],
+    "usage": {"prompt_tokens": 1500, "completion_tokens": 60, "total_tokens": 1560, "prompt_tokens_details": {"cached_tokens": 1024}}
+  },
+  "length": {
+    "id": "chatcmpl-2",
+    "object": "chat.completion",
+    "created": 1790000000,
+    "model": "gpt-test-2026-01-01",
+    "choices": [
+      {"index": 0, "finish_reason": "length", "logprobs": null, "message": {"role": "assistant", "content": "{\"packet_id", "refusal": null, "tool_calls": null}}
+    ],
+    "usage": {"prompt_tokens": 1500, "completion_tokens": 32000, "total_tokens": 33500}
+  },
+  "refusal": {
+    "id": "chatcmpl-3",
+    "object": "chat.completion",
+    "created": 1790000000,
+    "model": "gpt-test-2026-01-01",
+    "choices": [
+      {"index": 0, "finish_reason": "stop", "logprobs": null, "message": {"role": "assistant", "content": null, "refusal": "I can't help with that.", "tool_calls": null}}
+    ],
+    "usage": {"prompt_tokens": 1500, "completion_tokens": 8, "total_tokens": 1508}
+  },
+  "tool_calls": {
+    "id": "chatcmpl-4",
+    "object": "chat.completion",
+    "created": 1790000000,
+    "model": "gpt-test-2026-01-01",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "tool_calls",
+        "logprobs": null,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "refusal": null,
+          "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "run", "arguments": "{}"}}]
+        }
+      }
+    ],
+    "usage": {"prompt_tokens": 1500, "completion_tokens": 20, "total_tokens": 1520}
+  },
+  "content_filter": {
+    "id": "chatcmpl-5",
+    "object": "chat.completion",
+    "created": 1790000000,
+    "model": "gpt-test-2026-01-01",
+    "choices": [
+      {"index": 0, "finish_reason": "content_filter", "logprobs": null, "message": {"role": "assistant", "content": "", "refusal": null, "tool_calls": null}}
+    ],
+    "usage": {"prompt_tokens": 1500, "completion_tokens": 0, "total_tokens": 1500}
+  },
+  "no_choices": {
+    "id": "chatcmpl-6",
+    "object": "chat.completion",
+    "created": 1790000000,
+    "model": "local-model",
+    "choices": [],
+    "usage": null
+  },
+  "response_format_400": {
+    "error": {"message": "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.", "type": "invalid_request_error", "param": "response_format", "code": null}
+  }
+}
