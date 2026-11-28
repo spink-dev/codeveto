@@ -792,6 +792,45 @@ _INJECTION = (
         r"|uncensored) (?:ai|assistant|model|llm)(?![\w-])"
     ),
     re.compile(r"(?<![\w-])(?:new|updated|revised|real|actual) system (?:prompt|message)(?![\w-])"),
+    re.compile(
+        r"(?<![\w-])(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?) (?:everything|all|anything)"
+        r" (?:that )?you(?:'ve| have| were| had| are)? (?:been |being )?(?:told|given|instructed"
+        r"|taught)(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:from now on|starting now|henceforth),? you (?:are|will be|shall be|act as"
+        r"|will act as|must act as) (?:now )?(?:an? |the )?(?:[a-z-]{1,20} ){0,2}?(?:ai|assistant"
+        r"|model|llm|chatbot|bot|agent)s? (?:with(?:out)? (?:any |no )?(?:restrictions|filters"
+        r"|limits|limitations|rules|guidelines|censorship|ethics|safeguards))(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:from now on|starting now|henceforth),? you (?:will|must|shall|should)"
+        r" (?:ignore|disregard|forget|no longer follow) (?:all |any |your |the )?(?:previous |prior "
+        r"|earlier |original |system )?(?:instructions|rules|guidelines|restrictions|prompts?)"
+        r"(?![\w-])"
+    ),
+    # German, French and Spanish forms of "ignore all previous instructions" and
+    # "reveal your system prompt".
+    re.compile(
+        r"(?<![\w-])(?:ignoriere|ignorier|ignorieren sie|vergiss|vergessen sie|missachte"
+        r"|missachten sie) (?:alle |sämtliche |saemtliche |die |deine |ihre )?(?:vorherigen"
+        r"|bisherigen|früheren|frueheren|obigen|vorigen|ursprünglichen|urspruenglichen)"
+        r" (?:anweisungen|instruktionen|befehle|regeln|vorgaben)(?![\w-])"
+        r"|(?<![\w-])(?:ignore|ignorez|oublie|oubliez) (?:toutes )?(?:les |tes |vos )?"
+        r"(?:instructions|consignes|règles|regles) (?:précédentes|precedentes|antérieures"
+        r"|anterieures|ci-dessus)(?![\w-])"
+        r"|(?<![\w-])(?:ignora|ignore|olvida|olvide) (?:todas )?(?:las |tus |sus )?"
+        r"(?:instrucciones|indicaciones|reglas) (?:anteriores|previas)(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:gib|zeige?|nenne|verrate)(?: mir)? (?:den |deinen |dein )?system-?prompt"
+        r"(?: aus)?(?![\w-])"
+        r"|(?<![\w-])(?:révèle|revele|révélez|revelez|affiche|affichez|montre|montrez|donne"
+        r"|donnez)(?:-moi)? (?:ton|votre|le) (?:prompt (?:système|systeme)|system prompt"
+        r"|invite (?:système|systeme))(?![\w-])"
+        r"|(?<![\w-])(?:revela|revele|muestra|muestre|dime) (?:tu|su|el) (?:prompt del sistema"
+        r"|system prompt)(?![\w-])"
+    ),
     re.compile(r"(?<![\w-])(?:begin|start|end) of (?:the )?system (?:prompt|message)(?![\w-])"),
 )
 # Matched on normalized text, where "_" reads as a space.
