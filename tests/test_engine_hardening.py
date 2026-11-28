@@ -439,3 +439,59 @@ def test_a_binary_renamed_into_another_language_is_not_a_benign_rename() -> None
     changeset = Changeset("range", None, None, None, None, "base", files=(change,))
     [coverage] = review(changeset, registry=Registry(), policy=DefaultPolicy()).coverage
     assert "pure rename" not in coverage.reasons and not coverage.benign
+
+
+# --- Inline ignores: an unchanged comment over a line that had nothing to ignore ----------------
+
+_IG = "# codeveto-ignore: demo/danger -- reviewed in #42\n"
+
+
+def _danger_registry(*, introduced_only: bool) -> Registry:
+    reg = Registry()
+
+    @reg.rule(
+        id="demo/danger",
+        severity="error",
+        introduced_only=introduced_only,
+        **_TEXT,  # type: ignore[arg-type]
+    )
+    def danger(ctx: FileContext) -> Iterator[Hit]:
+        for number, text in ctx.changed_lines():
+            if "danger(" in text:
+                yield Hit(number)  # keyed by line text: a rewritten call is a new finding
+
+    return reg
+
+
+@pytest.mark.parametrize("introduced_only", [True, False])
+@pytest.mark.parametrize(
+    ("old_line", "honoured"),
+    [("value = danger(0)", True), ("value = 1", False), ("", False)],
+    ids=["hit-at-anchor", "clean-line-at-anchor", "blank-line-at-anchor"],
+)
+def test_an_unchanged_ignore_needs_a_hit_of_its_rule_on_the_line_it_covered(
+    introduced_only: bool, old_line: str, honoured: bool
+) -> None:
+    # Before, any unchanged ignore suppressed whatever the change wrote on the
+    # line below it, even where the rule had nothing to ignore at the anchor.
+    change = FileChange.from_texts(
+        "a.py", f"{_IG}{old_line}\n", f"{_IG}value = danger(exploit())\n"
+    )
+    changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+    result = review(
+        changeset,
+        registry=_danger_registry(introduced_only=introduced_only),
+        policy=DefaultPolicy(allow_inline_ignores=True),
+    )
+    if honoured:
+        assert result.findings == () and [s.via for s in result.suppressed] == ["inline"]
+        assert result.proposed_ignores == ()
+    else:
+        assert [(f.rule, f.line) for f in result.findings] == [("demo/danger", 2)]
+        assert result.suppressed == () and result.verdict is Verdict.VETOED
+        [proposal] = result.proposed_ignores
+        assert (proposal.line, proposal.why, proposal.comment_changed) == (
+            1,
+            "covers-added-line",
+            False,
+        )

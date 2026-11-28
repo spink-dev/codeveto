@@ -495,8 +495,10 @@ IG = "# codeveto-ignore: demo/w -- legacy\n"
 
 
 def _ignore_registry(rule_id: str = "demo/w") -> Registry:
+    # Keyed by line text, so a rewritten bad(...) line is a new finding the
+    # introduced-only filter keeps and an inline ignore can act on.
     reg = Registry()
-    text_rule(reg, rule_id, r"bad\(")
+    text_rule(reg, rule_id, r"bad\(", evidence=False)
 
     @reg.rule(id="agent/suppression-added", severity="error", **T)  # type: ignore[arg-type]
     def never(ctx: FileContext) -> Iterator[Hit]:
@@ -508,7 +510,8 @@ def _ignore_registry(rule_id: str = "demo/w") -> Registry:
 @pytest.mark.parametrize(
     ("path", "old", "new", "suppressed", "why", "suppression_line"),
     [
-        ("a.py", IG + "ok()\n", IG + "bad(1)\n", True, None, None),
+        ("a.py", IG + "bad(0)\n", IG + "bad(1)\n", True, None, None),
+        ("a.py", IG + "ok()\n", IG + "bad(1)\n", False, "covers-added-line", None),
         ("a.py", IG + "x = 1\n", IG + "bad(2)\nx = 1\n", False, "covers-added-line", None),
         ("a.py", "x\n", "x\nbad(3)  " + IG, False, "added-by-change", 2),
         ("a.py", 's = "' + IG.strip()[2:] + '"\nok()\n', 's = "' + IG.strip()[2:] + '"\nbad(4)\n',
@@ -528,12 +531,13 @@ def _ignore_registry(rule_id: str = "demo/w") -> Registry:
          "<!--\ncodeveto-ignore: demo/w -- legacy\n-->bad(11)\n", False, None, None),
         ("a.py", "# codeveto-ignore: demo/w\nok()\n", "# codeveto-ignore: demo/w\nbad(12)\n",
          False, "malformed", None),
-        ("a.py", "# codeveto-ignore: demo/v -- a codeveto-ignore: demo/w -- b\nok()\n",
+        ("a.py", "# codeveto-ignore: demo/v -- a codeveto-ignore: demo/w -- b\nbad(0)\n",
          "# codeveto-ignore: demo/v -- a codeveto-ignore: demo/w -- b\nbad(13)\n", True, None,
          None),
     ],
     ids=[
         "1-unchanged-above-target-replaced",
+        "1b-unchanged-above-but-no-hit-at-the-anchor",
         "2-inserted-line-below-old-ignore",
         "3-same-line-added",
         "4-in-a-string",
@@ -581,8 +585,8 @@ def test_e8_moved_ignore_is_not_honoured() -> None:
 def test_e9_inline_ignorable_packs(rule_id: str, honoured: bool) -> None:
     ig = f"# codeveto-ignore: {rule_id} -- legacy\n"
     reg = Registry()
-    text_rule(reg, rule_id, r"bad\(")
-    result = run(cs(F("a.py", ig + "ok()\n", ig + "bad(1)\n")), reg, policy=ALLOW)
+    text_rule(reg, rule_id, r"bad\(", evidence=False)
+    result = run(cs(F("a.py", ig + "bad(0)\n", ig + "bad(1)\n")), reg, policy=ALLOW)
     assert [s.via for s in result.suppressed] == (["inline"] if honoured else [])
     assert [p.why for p in result.proposed_ignores] == ([] if honoured else ["not-ignorable"])
 

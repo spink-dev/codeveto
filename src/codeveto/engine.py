@@ -88,7 +88,10 @@ Order of work:
    :func:`inline_ignorable`, the old side had the same ignore comment at the
    paired line covering the same lines (a comment created around an
    unchanged line does not count, nor one an edit above widened from its own
-   line to the next), and the covered line is not a pure insertion. Any other ignore next to a
+   line to the next), the covered line is not a pure insertion, and the line
+   it covered at the anchor had a hit of the same rule (the rule runs on the
+   old side to find out; an ignore that suppressed nothing there cannot
+   suppress what the change writes under it). Any other ignore next to a
    finding becomes a :class:`ProposedIgnore` and the finding stays; when
    ``agent/suppression-added`` is registered and enabled, each added or
    edited one also raises that rule at the finding's severity. When the rule
@@ -390,8 +393,9 @@ class ProposedIgnore:
     ``line`` is the comment's line; ``rule`` and ``reason`` are the comment's
     text as written (bounded, redacted). ``why`` is ``malformed``,
     ``not-ignorable``, ``added-by-change`` (the old side had no such
-    comment at this line), ``covers-added-line`` (an unchanged comment above
-    a newly inserted line) or ``inline-ignores-disabled``;
+    comment at this line), ``covers-added-line`` (an unchanged comment whose
+    covered line is new: inserted by the change, or rewritten where the rule
+    had no hit at the anchor) or ``inline-ignores-disabled``;
     ``comment_changed`` says whether the change added or edited the comment.
     """
 
@@ -748,6 +752,7 @@ class _FileState:
         self._ignores: dict[int, list[tuple[_Ignore, bool]]] | None = None
         self.old_unscanned = False  # removed lines not fully scanned for secrets
         self.reclassified = False  # a rename into another language or class
+        self.old_hits: dict[str, frozenset[int] | None] = {}  # rule id -> old anchored lines
 
     def mark(self, status: CoverageStatus, reason: str) -> None:
         if _STATUS_RANK[status] > _STATUS_RANK[self.status]:
@@ -1110,6 +1115,8 @@ class _Review:
         ]
         if result.timed_out:
             self.timed_out(rule, fs)
+        if result.error is None and not result.timed_out:
+            fs.old_hits.setdefault(rule.id, frozenset(r.line for r in old if r.line is not None))
         if result.error is not None or result.overflow or result.timed_out or not old:
             return raws  # old side unknown or empty: keep every new hit
         new_code, old_code = _CodeText(fs.ctx), _CodeText(old_ctx)
@@ -1117,6 +1124,33 @@ class _Review:
             fs, fresh, old, self.effective, lambda r: new_code(r.line), lambda r: old_code(r.line)
         )
         return [r for r in raws if id(r) not in dropped]
+
+    def old_hit_lines(self, rule: Rule, fs: _FileState) -> frozenset[int] | None:
+        """Old-side lines where ``rule`` has a hit (anchored as in step 4), ``None`` if unknown.
+
+        Reuses the introduced-only run when there was one; otherwise runs the
+        rule on the old side. Unknown when the rule cannot run there (change
+        scope, no old text, not applicable, out of time) or failed.
+        """
+        if rule.id in fs.old_hits:
+            return fs.old_hits[rule.id]
+        lines: frozenset[int] | None = None
+        old_ctx = self.old_context(fs)
+        if (
+            rule.meta.scope is not Scope.CHANGE
+            and old_ctx is not None
+            and FileKind.TEXT in rule.meta.kinds
+            and _applies(rule.meta, old_ctx.language, old_ctx.file_class)
+            and self.schedulable(rule, None)
+        ):
+            result = self.call(rule, old_ctx)
+            raws = self.anchor_all(rule, fs, result.hits, old_ctx, old_run=True)
+            if result.timed_out:
+                self.timed_out(rule, fs)
+            elif result.error is None:
+                lines = frozenset(r.line for r in raws if r.side is Side.NEW and r.line is not None)
+        fs.old_hits[rule.id] = lines
+        return lines
 
     # Runs.
 
@@ -1456,19 +1490,7 @@ class _Finisher:
                 continue
             ignorable = inline_ignorable(raw.rule.meta)
             inserted = raw.file.pure_insertion(raw.line)
-            for ignore, changed in comments:
-                if (
-                    allow
-                    and ignorable
-                    and ignore.valid
-                    and ignore.token == raw.rule.id
-                    and not changed
-                    and not inserted
-                ):
-                    honoured[id(raw)] = ignore.reason or ""
-                    break
-            if id(raw) in honoured:
-                continue
+            refused: list[tuple[_Ignore, bool, str]] = []
             for ignore, changed in comments:
                 if ignore.token != raw.rule.id and "*" not in ignore.token:
                     continue
@@ -1480,8 +1502,17 @@ class _Finisher:
                     why = "added-by-change"
                 elif inserted:
                     why = "covers-added-line"
-                else:
+                elif not allow:
                     why = "inline-ignores-disabled"
+                elif not self.covered_at_anchor(raw, ignore):
+                    why = "covers-added-line"
+                else:
+                    honoured[id(raw)] = ignore.reason or ""
+                    break
+                refused.append((ignore, changed, why))
+            if id(raw) in honoured:
+                continue
+            for ignore, changed, why in refused:
                 self.proposed.append(
                     _Proposal(
                         ignore,
@@ -1494,6 +1525,18 @@ class _Finisher:
                     )
                 )
         return honoured
+
+    def covered_at_anchor(self, raw: _Raw, ignore: _Ignore) -> bool:
+        """Did the line ``ignore`` covered at the anchor have a hit of ``raw``'s rule?
+
+        The comment is unchanged, so that line is the comment's old line plus
+        the same offset as ``raw.line`` from the comment's new line.
+        """
+        fs = raw.file
+        lines = self.review.old_hit_lines(raw.rule, fs)
+        if lines is None or raw.line is None:
+            return False
+        return _old_line_of(fs.change, ignore.line) + (raw.line - ignore.line) in lines
 
     def suppression_findings(self) -> list[_Raw]:
         review = self.review
