@@ -5955,12 +5955,20 @@ _PARSE_OCTAL = re.compile(r"\A\s*(?:Number\s*\.\s*)?parseInt\s*\(\s*\x01\s*,\s*8
 
 
 def _text_mode(
-    f: _File, view: _View, a: int, b: int, env: _Env | None = None, depth: int = 0
+    f: _File,
+    view: _View,
+    a: int,
+    b: int,
+    env: _Env | None = None,
+    depth: int = 0,
+    used: list[_Piece] | None = None,
 ) -> int | None:
+    """The permission bits at ``view.code[a:b]``; a name is read through its bindings in
+    ``env``, which are added to ``used``."""
     code = view.code[a:b]
     wrap = _MODE_WRAP.match(code)
     if wrap and depth < 4:
-        return _text_mode(f, view, a + wrap.start(1), a + wrap.end(1), env, depth + 1)
+        return _text_mode(f, view, a + wrap.start(1), a + wrap.end(1), env, depth + 1, used)
     e = _expr(f, view, a, b)
     if e.strings:
         literal = e.literal.strip()
@@ -5974,6 +5982,8 @@ def _text_mode(
         pieces = env.lookup(name.group(1))
         if not pieces:
             return None
+        if used is not None:
+            used.extend(pieces)
         modes = [_text_mode(f, f.view(p.stmt), p.start, p.end, None, depth + 1) for p in pieces]
         ww = [m for m in modes if m is not None and _world_writable(m)]
         return ww[0] if ww else next((m for m in modes if m is not None), None)
@@ -6095,10 +6105,11 @@ def _ww_text(f: _File) -> Iterator[Hit]:
     if sink is None and umask is None:
         return
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        touched = f.touched(stmt)
+        if not touched and (sink is None or not sink.search(stmt.masked)):
             continue
         view = f.view(stmt)
-        if umask is not None:
+        if umask is not None and touched:
             for m in umask.finditer(view.code):
                 parsed = _call_args(f, view, m.end() - 1)
                 if parsed is None or len(parsed[1]) != 1:
@@ -6118,7 +6129,7 @@ def _ww_text(f: _File) -> Iterator[Hit]:
         if sink is None:
             continue
         for m in sink.finditer(view.code):
-            parsed = _call_args(f, view, m.end() - 1)
+            parsed = _call_args(f, view, m.end() - 1, strict=touched)
             if parsed is None:
                 continue
             for a, b in reversed(parsed[1]):
@@ -6126,7 +6137,8 @@ def _ww_text(f: _File) -> Iterator[Hit]:
                     named = re.match(r"\s*\w{1,16}\s*=(?![=>])", view.code[a:b])
                     if named:  # R: Sys.chmod(path, mode = "777")
                         a += named.end()
-                mode = _text_mode(f, view, a, b, env)
+                used: list[_Piece] = []
+                mode = _text_mode(f, view, a, b, env, used=used)
                 shown = None if mode is None else f"{mode:o}"
                 if mode is None and f.lang == "ruby":  # FileUtils.chmod("a+w", path)
                     e = _expr(f, view, a, b)
@@ -6136,11 +6148,16 @@ def _ww_text(f: _File) -> Iterator[Hit]:
                 if not mode:
                     continue  # no mode, or 0: a flags argument (fchmodat(fd, p, 0666, 0))
                 if _world_writable(mode):
-                    hit = f.stmt_hit(
-                        view,
-                        m.start(),
+                    text = ", ".join(_norm(view.text[x:y]) for x, y in parsed[1])
+                    bound = [p for p in used if p.stmt is not stmt]
+                    if bound:
+                        text = f"{text} ({_norm(view.text[a:b])} = {_binding_text(f, bound)})"
+                    hit = f.hit(
+                        stmt.start + m.start(),
+                        _piece_ranges(stmt, used),
                         f"chmod to {shown} lets every user write the file",
-                        f"chmod {shown}",
+                        f"chmod {shown}: {_arg_key(text)}",
+                        name_sink=True,
                     )
                     if hit is not None:
                         yield hit
@@ -6250,7 +6267,10 @@ def world_writable(ctx: FileContext) -> Iterator[Hit]:
     ``a=rwx``), and ``mkdir -m``/``install -m``, in shell files, Dockerfile
     ``RUN`` and workflow ``run:`` scripts. Warning: a umask that clears the
     others-write bit (``umask 000``, ``os.umask(0)``, ``process.umask(0)``,
-    ``syscall.Umask(0)``).
+    ``syscall.Umask(0)``). Outside Python, the evidence of a ``chmod``-style
+    call names its arguments, so a changed path reports again, and when only
+    the variable holding the mode changed, the finding is reported there and
+    names the sink's line.
 
     Ignores: modes with the sticky bit (``1777``: a shared ``/tmp``-style
     directory), creation modes the umask still applies to (``os.makedirs``,
