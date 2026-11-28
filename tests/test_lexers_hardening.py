@@ -319,6 +319,39 @@ def test_swift_regex_without_a_custom_slash_operator_stays_exact(text: str) -> N
     assert "canary" not in mask(text, result)
 
 
+# --- Groovy ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'def s = "a\\u0022"; run()\n',
+        "def s = 'a\\u0027'; run()\n",
+        'def s = """a\\u0022"""; run()\n',
+        'def s = "\\u00e9 ${x}"; run()\n',
+        "// caf\\u00e9\nrun()\n",
+    ],
+)
+def test_groovy_unicode_escape_inside_a_string_is_string_content(text: str) -> None:
+    # Inside a string a \u escape is an escape sequence: "\u0022" never ends it.
+    exact("groovy", text, "run()")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Outside strings Groovy decodes \u escapes before lexing: the
+        # comment ends at the decoded "*/" or line break and run() is code.
+        "/* x \\u002a/ run() /* */\n",
+        "// x \\u000a run()\n",
+        "def \\u0061 = run()\n",
+    ],
+)
+def test_groovy_unicode_escape_outside_strings_is_partial(text: str) -> None:
+    visible("groovy", text, "run()")
+    unsure("groovy", text)
+
+
 # --- YAML --------------------------------------------------------------------------------
 
 

@@ -1274,18 +1274,23 @@ class _CLexer(_Base):
             return pos + 1 if m2 is None else m2.end()
         return pos + 1
 
-    def _unicode_escapes(self) -> None:
+    def _unicode_escapes(self, *, in_strings: bool = True) -> None:
         """Java (and Kotlin) read ``\\uXXXX`` escapes the lexer does not decode.
 
         One outside a string or comment, or one decoding to a line break,
         quote, ``*``, ``/`` or backslash, can move a comment or string boundary
-        the compiler sees, so the result is partial.
+        the compiler sees, so the result is partial. Groovy (``in_strings``
+        false) decodes them outside strings only: inside one, an escape is
+        string content and never ends it.
         """
         text, end = self.text, self.end
         pos = text.find("\\u", self.start, end)
         if pos < 0:
             return
         masked = mask(text, LexResult(tuple(self.out)))
+        comments = masked
+        if not in_strings:
+            comments = mask(text, LexResult(flatten(LexResult(tuple(self.out)))[1]))
         reported = 0
         while pos >= 0 and reported < 3:
             run = 1
@@ -1297,7 +1302,7 @@ class _CLexer(_Base):
             digits = text[u : u + 4]
             if run % 2 == 1 and len(digits) == 4 and all(c in _HEX for c in digits):
                 decoded = chr(int(digits, 16))
-                if masked[pos] != " " or decoded in "\n\r\"'*/\\":
+                if masked[pos] != " " or (comments[pos] == " " and decoded in "\n\r\"'*/\\"):
                     self.issue(pos, f"\\u{digits} escape the compiler decodes before lexing")
                     reported += 1
             pos = text.find("\\u", u, end)
@@ -1594,6 +1599,8 @@ class _CxLexer(_CLexer):
             self._cs_conditionals()
         elif self.lang == "scala":
             self._unicode_escapes()
+        elif self.lang == "groovy":
+            self._unicode_escapes(in_strings=False)
         elif self.lang == "swift":
             m = _SWIFT_SLASH_OPERATOR.search(self.text, self.start, self.end)
             if m is not None:
