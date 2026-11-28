@@ -3,7 +3,7 @@
 Usage:
     uv run python scripts/site_data.py [--check] [--out DIR]
 
-Writes two files into ``site/src/data/`` (or ``--out DIR``):
+Writes these files into ``site/src/data/`` (or ``--out DIR``):
 
 - ``demo.json``: the home page terminal (the ``TerminalDemo`` shape in
   ``site/src/data/home.ts``). The demo repository in ``examples/demo/`` is
@@ -14,18 +14,29 @@ Writes two files into ``site/src/data/`` (or ``--out DIR``):
   ``COLUMNS``, ``CODEVETO_DETERMINISTIC=1`` and an isolated home directory and
   Git config. The terminal lines are parsed from the text output and checked
   against the JSON report.
-- ``rules.json``: every registered rule with its metadata, its examples
-  rendered as diffs (expected hit lines marked) and the packs with their rule
-  counts by severity. Secret values in examples are replaced by the engine's
-  redaction marker: each example is reviewed by the engine, and every secret
-  any hit marks (``Hit.redact``, resolved by ``codeveto.redact``) is redacted
-  in every example, so a value redacted in one example is hidden everywhere.
+- ``rules.json``: the rule index: the total, the counts by severity and the
+  packs (in page order) with their rule counts by severity.
+- ``rules-<pack>.json``, one per pack in ``rules.json``: the pack's rules in ID
+  order, each with its metadata and its examples rendered as diffs (expected
+  hit lines marked). The website concatenates them in pack order. Secret
+  values in examples are replaced by the engine's redaction marker: each
+  example is reviewed by the engine, and every secret any hit marks
+  (``Hit.redact``, resolved by ``codeveto.redact``) is redacted in every
+  example, so a value redacted in one example is hidden everywhere.
   Token-shaped values the engine does not report (a fake with a bad checksum,
   say) are redacted too, by provider prefix, so the website never prints a
   string that looks like a credential (a provider prefix or a JWT shape).
 
-``--check`` regenerates both files in memory and exits 1 with a diff summary
-when the committed files differ. Two runs produce byte-identical files.
+The rules are split by pack because CodeVeto reviews its own repository and
+its intake skips any file over ``codeveto.git.Limits.max_file_bytes``, which
+makes the review incomplete. Generation fails when any generated file exceeds
+three quarters of that limit, so growth fails ``--check`` in CI instead.
+
+``--check`` regenerates every file in memory and exits 1 with a diff summary
+when a committed file differs, or when a ``rules-*.json`` file in the target
+directory is no longer generated (a removed pack). Writing deletes such
+orphans, and only ``rules-*.json`` files in the target directory. Two runs
+produce byte-identical files.
 Standard library only (plus the ``codeveto`` package from ``src/``).
 """
 
@@ -55,6 +66,7 @@ if str(SRC) not in sys.path:
 from codeveto import redact, rules  # noqa: E402
 from codeveto.cli_rules import meta_dict  # noqa: E402
 from codeveto.engine import DefaultPolicy, review  # noqa: E402
+from codeveto.git import Limits  # noqa: E402
 from codeveto.model import FileChange, FileKind, Side, git_lines  # noqa: E402
 from codeveto.render import safe  # noqa: E402
 from codeveto.rules.base import Change, Example, Registry, Severity  # noqa: E402
@@ -64,6 +76,12 @@ DEMO = ROOT / "examples" / "demo"
 DATA = ROOT / "site" / "src" / "data"
 COLUMNS = "100"
 SEVERITIES = ("error", "warning", "note")
+# The largest generated file: three quarters of the size CodeVeto's own intake
+# reviews, so the self-review never skips a generated file.
+MAX_FILE_BYTES = Limits().max_file_bytes * 3 // 4
+# Per-pack rule files; any other match in the target directory is an orphan.
+PACK_FILES = "rules-*.json"
+_PACK_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 # Website copy for each pack, in page order. A pack registered without an entry
 # here fails the run, so a new pack never reaches the site without a description.
@@ -165,7 +183,7 @@ class SiteDataError(Exception):
 
 def _encode(value: object, depth: int) -> str:
     # Indented like ``json.dumps(indent=2)``, except that a diff line (a dict with
-    # "op") stays on one line: rules.json is mostly diff lines.
+    # "op") stays on one line: the rule files are mostly diff lines.
     pad = "  " * depth
     if isinstance(value, dict) and value and "op" not in value:
         items = [f"{pad}  {json.dumps(k)}: {_encode(v, depth + 1)}" for k, v in value.items()]
@@ -368,7 +386,7 @@ def demo_data() -> dict[str, Any]:
     }
 
 
-# --- rules.json --------------------------------------------------------------------
+# --- rules.json and rules-<pack>.json ---------------------------------------------
 
 
 @contextlib.contextmanager
@@ -488,7 +506,7 @@ def _example_data(example: Example, secrets: Sequence[str]) -> dict[str, Any]:
 
 
 def rules_data() -> dict[str, Any]:
-    """``rules.json``: every registered rule, its examples as diffs, and the packs."""
+    """Every registered rule, its examples as diffs, and the packs (split by ``generate``)."""
     registry = rules.load_rules()
     entries = registry.all()
     packs = sorted({r.meta.pack for r in entries})
@@ -537,14 +555,58 @@ def rules_data() -> dict[str, Any]:
 # --- main --------------------------------------------------------------------------
 
 
+def pack_file(pack: str) -> str:
+    """The name of the file that holds the rules of ``pack`` (a plain name in the target)."""
+    if not _PACK_NAME.fullmatch(pack):
+        raise SiteDataError(f"pack name {pack!r} cannot name a file")
+    return f"rules-{pack}.json"
+
+
+def split_rules(data: Mapping[str, Any]) -> dict[str, Any]:
+    """``rules_data()`` as files: ``rules.json`` (the index) and one ``rules-<pack>.json`` each."""
+    index = {key: data[key] for key in ("total", "counts", "packs")}
+    files: dict[str, Any] = {"rules.json": index}
+    for pack in index["packs"]:
+        files[pack_file(pack["name"])] = [r for r in data["rules"] if r["pack"] == pack["name"]]
+    if sum(len(v) for k, v in files.items() if k != "rules.json") != len(data["rules"]):
+        raise SiteDataError("rules without a pack in the pack list")
+    return files
+
+
+def check_sizes(outputs: Mapping[str, str]) -> None:
+    """Fail on any generated file larger than ``MAX_FILE_BYTES``."""
+    for name, content in outputs.items():
+        size = len(content.encode("utf-8"))
+        if size > MAX_FILE_BYTES:
+            raise SiteDataError(
+                f"{name} is {size} bytes, over the {MAX_FILE_BYTES}-byte limit "
+                "(3/4 of codeveto.git.Limits.max_file_bytes); split it further"
+            )
+
+
 def generate() -> dict[str, str]:
     """File name to content for every generated file."""
-    return {"demo.json": dump(demo_data()), "rules.json": dump(rules_data())}
+    outputs = {"demo.json": dump(demo_data())}
+    outputs.update({name: dump(data) for name, data in split_rules(rules_data()).items()})
+    check_sizes(outputs)
+    return outputs
+
+
+def orphans(outputs: Mapping[str, str], target: Path) -> list[str]:
+    """``rules-*.json`` files in ``target`` that ``outputs`` no longer holds, sorted."""
+    if not target.is_dir():
+        return []
+    return sorted(p.name for p in target.glob(PACK_FILES) if p.is_file() and p.name not in outputs)
 
 
 def check(outputs: Mapping[str, str], target: Path) -> list[str]:
-    """A diff summary per committed file that differs from ``outputs`` (empty when all match)."""
-    problems: list[str] = []
+    """A diff summary per committed file that differs from ``outputs`` (empty when all match).
+
+    A ``rules-*.json`` file in ``target`` that is no longer generated is a problem too.
+    """
+    problems = [
+        f"{name}: no longer generated (writing deletes it)" for name in orphans(outputs, target)
+    ]
     for name, content in outputs.items():
         path = target / name
         current = path.read_text(encoding="utf-8") if path.is_file() else ""
@@ -594,9 +656,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("site_data: up to date")
         return 0
     args.out.mkdir(parents=True, exist_ok=True)
+    stale = orphans(outputs, args.out)
+    for name in stale:
+        (args.out / name).unlink()
     for name, content in outputs.items():
         (args.out / name).write_bytes(content.encode("utf-8"))
     print(f"site_data: wrote {', '.join(sorted(outputs))} to {args.out}")
+    if stale:
+        print(f"site_data: deleted {', '.join(stale)}")
     return 0
 
 

@@ -14,6 +14,7 @@ import pytest
 
 from codeveto import redact
 from codeveto.engine import DefaultPolicy, review
+from codeveto.git import Limits
 from codeveto.rules import load_rules
 from codeveto.rules.base import Change, Example
 from codeveto.rules.examples import example_changeset
@@ -58,9 +59,16 @@ def outputs(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, bytes],
     return _outputs(tmp_path_factory.mktemp("site-data"))
 
 
+def _assemble(files: dict[str, bytes]) -> dict[str, Any]:
+    # The shape the website builds: the index plus every pack's rules, in pack order.
+    data = json.loads(files["rules.json"])
+    data["rules"] = [r for p in data["packs"] for r in json.loads(files[sd.pack_file(p["name"])])]
+    return data
+
+
 @pytest.fixture(scope="module")
 def rules_json(outputs: tuple[dict[str, bytes], dict[str, bytes]]) -> dict[str, Any]:
-    return json.loads(outputs[0]["rules.json"])
+    return _assemble(outputs[0])
 
 
 @pytest.fixture(scope="module")
@@ -70,8 +78,42 @@ def demo_json(outputs: tuple[dict[str, bytes], dict[str, bytes]]) -> dict[str, A
 
 def test_two_runs_are_byte_identical(outputs: tuple[dict[str, bytes], dict[str, bytes]]) -> None:
     first, second = outputs
-    assert sorted(first) == ["demo.json", "rules.json"]
+    assert {"demo.json", "rules.json"} <= set(first)
     assert first == second
+
+
+def test_one_rule_file_per_pack(
+    outputs: tuple[dict[str, bytes], dict[str, bytes]], rules_json: dict[str, Any]
+) -> None:
+    files = outputs[0]
+    index = json.loads(files["rules.json"])
+    assert list(index) == ["total", "counts", "packs"]
+    packs = [p["name"] for p in index["packs"]]
+    assert sorted(files) == sorted(["demo.json", "rules.json", *(f"rules-{p}.json" for p in packs)])
+    for pack in index["packs"]:
+        members = json.loads(files[f"rules-{pack['name']}.json"])
+        assert [r["pack"] for r in members] == [pack["name"]] * pack["total"]
+        assert [r["id"] for r in members] == sorted(r["id"] for r in members)
+    assert len(rules_json["rules"]) == index["total"]
+
+
+def test_generated_files_fit_the_review_limit(
+    outputs: tuple[dict[str, bytes], dict[str, bytes]],
+) -> None:
+    assert Limits().max_file_bytes * 3 // 4 == sd.MAX_FILE_BYTES
+    for name, content in outputs[0].items():
+        assert len(content) <= sd.MAX_FILE_BYTES, name
+
+
+def test_generation_fails_on_an_oversized_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    rule = {"id": "demo/a", "pack": "secrets", "examples": ["x" * 200]}
+    data = {"total": 1, "counts": {}, "packs": [{"name": "secrets"}], "rules": [rule]}
+    monkeypatch.setattr(sd, "demo_data", lambda: {"lines": []})
+    monkeypatch.setattr(sd, "rules_data", lambda: data)
+    assert "rules-secrets.json" in sd.generate()
+    monkeypatch.setattr(sd, "MAX_FILE_BYTES", 100)
+    with pytest.raises(sd.SiteDataError, match=r"^rules-secrets\.json is \d+ bytes, over the 100-"):
+        sd.generate()
 
 
 def test_rules_cover_every_registered_rule(rules_json: dict[str, Any]) -> None:
@@ -173,6 +215,45 @@ def test_check_reports_stale_files(tmp_path: Path) -> None:
     assert sd.check(outputs, tmp_path) == []
 
 
+def test_check_reports_an_orphan_pack_file(tmp_path: Path) -> None:
+    outputs = {"rules.json": "{}\n", "rules-a.json": "[]\n"}
+    for name, content in outputs.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    (tmp_path / "rules-x.json").write_text("[]\n", encoding="utf-8")
+    (tmp_path / "other.json").write_text("{}\n", encoding="utf-8")
+    assert sd.check(outputs, tmp_path) == ["rules-x.json: no longer generated (writing deletes it)"]
+
+
+def test_writing_removes_orphan_pack_files_only(
+    outputs: tuple[dict[str, bytes], dict[str, bytes]], tmp_path: Path
+) -> None:
+    keep = {
+        "other.json": b"{}\n",
+        "rules.ts": b"export {};\n",
+        "rules-x.txt": b"x\n",
+        "xrules-x.json": b"[]\n",
+    }
+    for name, content in keep.items():
+        (tmp_path / name).write_bytes(content)
+    (tmp_path / "rules-x.json").write_bytes(b"[]\n")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "rules-y.json").write_bytes(b"[]\n")
+    proc = _run(tmp_path, "--check")
+    assert proc.returncode == 1
+    assert "rules-x.json: no longer generated" in proc.stderr
+    assert "rules-y.json" not in proc.stderr
+    proc = _run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "deleted rules-x.json" in proc.stdout
+    assert not (tmp_path / "rules-x.json").exists()
+    assert (tmp_path / "nested" / "rules-y.json").read_bytes() == b"[]\n"
+    for name, content in keep.items():
+        assert (tmp_path / name).read_bytes() == content
+    written = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name in outputs[0]}
+    assert written == outputs[0]
+    assert _run(tmp_path, "--check").returncode == 0
+
+
 def test_check_mode_passes_on_fresh_output(
     outputs: tuple[dict[str, bytes], dict[str, bytes]], tmp_path: Path
 ) -> None:
@@ -186,9 +267,13 @@ def test_check_mode_passes_on_fresh_output(
     assert "demo.json" in proc.stderr
 
 
-def test_generated_files_hold_no_token_shapes() -> None:
+def test_generated_files_hold_no_token_shapes(
+    outputs: tuple[dict[str, bytes], dict[str, bytes]],
+) -> None:
     # Secret scanners such as GitHub push protection flag the shape of a
-    # credential, so not even a zero-filled sample may reach the website data.
-    for name in ("rules.json", "demo.json"):
-        text = (sd.DATA / name).read_text("utf-8")
-        assert not sd._TOKEN_SHAPES.search(text), name
+    # credential, so not even a zero-filled sample may reach the website data:
+    # neither in a fresh run nor in the committed files.
+    committed = {p.name: p.read_bytes() for p in sd.DATA.glob("*.json")}
+    assert set(outputs[0]) <= set(committed)
+    for name, content in [*outputs[0].items(), *committed.items()]:
+        assert not sd._TOKEN_SHAPES.search(content.decode("utf-8")), name
