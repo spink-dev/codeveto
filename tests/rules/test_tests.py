@@ -144,7 +144,11 @@ def test_tautological_python_near_misses(line: str) -> None:
 def test_tautological_other_languages() -> None:
     go = "package a\n\nfunc TestA(t *testing.T) {\n\tassert.Equal(t, got, got)\n}\n"
     rust = "#[test]\nfn a() {\n    assert_eq!(1, 1);\n}\n"
-    js = "assert.strictEqual(x, x);\nexpect('a').toBe('b');\nconst s = \"expect(true).toBe(true)\";\n"
+    js = (
+        "assert.strictEqual(x, x);\n"
+        "expect('a').toBe('b');\n"
+        'const s = "expect(true).toBe(true)";\n'
+    )
     result = _review(
         F("a_test.go", None, go), F("tests/a.rs", None, rust), F("t/a.test.js", None, js)
     )
@@ -294,8 +298,9 @@ def test_coverage_nyc_and_c8() -> None:
 
 
 def test_coverage_config_deleted_and_ini() -> None:
-    cfg_old = "[coverage:report]\n# fail_under = 99\nfail_under = 90\n\n[tool:pytest]\naddopts = --cov-fail-under 85\n"
-    cfg_new = "[coverage:report]\n# fail_under = 99\nfail_under = 90\n\n[tool:pytest]\naddopts = --cov-fail-under 80\n"
+    head = "[coverage:report]\n# fail_under = 99\nfail_under = 90\n\n[tool:pytest]\n"
+    cfg_old = head + "addopts = --cov-fail-under 85\n"
+    cfg_new = head + "addopts = --cov-fail-under 80\n"
     result = _review(
         F(".coveragerc", "[report]\nfail_under = 90\n", None), F("setup.cfg", cfg_old, cfg_new)
     )
@@ -306,8 +311,8 @@ def test_coverage_config_deleted_and_ini() -> None:
 
 
 def test_coverage_unchanged_raised_or_unreadable_is_silent() -> None:
-    js_old = "module.exports = {\n  coverageThreshold: {\n    global: { lines: 80 },\n  },\n  verbose: true,\n};\n"
-    js_new = "module.exports = {\n  coverageThreshold: {\n    global: { lines: 85 },\n  },\n  verbose: false,\n};\n"
+    js = "module.exports = {{\n  coverageThreshold: {{\n    global: {{ lines: {} }},\n  }},\n}};\n"
+    js_old, js_new = js.format(80), js.format(85)
     result = _review(
         F("jest.config.js", js_old, js_new),
         F(
@@ -322,9 +327,10 @@ def test_coverage_unchanged_raised_or_unreadable_is_silent() -> None:
 
 
 def test_coverage_jest_negative_threshold_and_lines_metric_elsewhere() -> None:
-    old = "export default {\n  lines: 10,\n  coverageThreshold: { global: { statements: -10 } },\n};\n"
-    new = (
-        "export default {\n  lines: 5,\n  coverageThreshold: { global: { statements: -20 } },\n};\n"
+    js = (
+        "export default {{\n  lines: {},\n"
+        "  coverageThreshold: {{ global: {{ statements: {} }} }},\n}};\n"
     )
+    old, new = js.format(10, -10), js.format(5, -20)
     result = _review(F("jest.config.ts", old, new))
     assert _hits(result, "tests/coverage-threshold-lowered") == [("jest.config.ts", 3, "new")]
