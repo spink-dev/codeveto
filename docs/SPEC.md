@@ -200,7 +200,7 @@ Overlap ownership: `ci/` owns workflow `run:` blocks; `shell/` owns `.sh` files 
 
 ### 6.3 Non-waivable rules
 
-`agent/reviewer-config-weakened`, `agent/reviewer-directive`, `agent/hidden-unicode`, `agent/suppression-added`, `agent/codeveto-workflow-changed`, `secrets/private-key`. Repository config cannot disable or downgrade them (config error, `incomplete`); it may only path-ignore them for specific, non-catch-all paths (fixtures), and every such ignore is listed in the report (`config_notes`) and in the text header. User config and CLI flags are unrestricted.
+`agent/reviewer-config-weakened`, `agent/reviewer-directive`, `agent/hidden-unicode`, `agent/suppression-added`, `agent/codeveto-workflow-changed`, `secrets/private-key`. Repository config cannot disable or downgrade them (config error, `incomplete`); it may only path-ignore them for specific fixture paths: every pattern must start with a literal path segment (no glob character before the first `/`) and must match none of `.codeveto.toml`, workflow-class paths, agent-config-class paths and `CODEOWNERS` (checked against a fixed probe list at several depths). Every such ignore is listed in the report (`config_notes`) and in the text header. User config and CLI flags are unrestricted.
 
 ### 6.4 Precision
 
@@ -232,8 +232,8 @@ Local anchor resolution: `--anchor <full 40/64-hex OID>` if given; else the merg
 ### 7.2 Sources and precedence
 
 1. Built-in defaults.
-2. Repository `.codeveto.toml` read **from Git objects at the trust anchor**. The copy in the change is never applied; changing it raises `agent/reviewer-config-changed` (W), and `agent/reviewer-config-weakened` (E, non-waivable) when the new config is less strict than the anchor's (rule disabled, severity lowered, ignore widened, `fail_on` raised, AI blocking turned off).
-3. User config `$XDG_CONFIG_HOME/codeveto/config.toml` (`%APPDATA%\codeveto\config.toml` on Windows).
+2. Repository `.codeveto.toml` read **from Git objects at the trust anchor**. The copy in the change is never applied; changing it raises `agent/reviewer-config-changed` (W), and `agent/reviewer-config-weakened` (E, non-waivable) when the new config is less strict than the anchor's (rule disabled, severity lowered, ignore widened, `fail_on` raised, AI blocking or `required` turned off, an AI budget lowered or removed, a limit raised or removed, or the new file fails to parse).
+3. User config `$XDG_CONFIG_HOME/codeveto/config.toml` (`%APPDATA%\codeveto\config.toml` on Windows). A user config or `--config` file whose resolved path lies inside the reviewed repository's working tree or Git directory is refused (config error, `incomplete`): the change under review could have written it.
 4. `--config FILE` and CLI flags. Environment variables only for AI credentials and endpoints.
 
 Rules:
