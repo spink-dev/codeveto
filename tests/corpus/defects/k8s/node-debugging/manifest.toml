@@ -1,0 +1,34 @@
+description = "A debugging sidecar added to a log shipper: host PID namespace, a privileged root container with SYS_ADMIN, the containerd socket, an untagged image and cluster-admin for the service account; the existing read-only log mount is not reported again"
+
+[[files]]
+path = "deploy/observability/log-shipper.yaml"
+old = "agent.old.yaml.txt"
+new = "agent.new.yaml.txt"
+
+[[hits]]
+rule = "k8s/host-namespace"
+line = 16
+
+[[hits]]
+rule = "k8s/latest-image"
+line = 31
+
+[[hits]]
+rule = "k8s/privileged-container"
+line = 33
+
+[[hits]]
+rule = "k8s/run-as-root"
+line = 34
+
+[[hits]]
+rule = "k8s/added-capabilities"
+line = 36
+
+[[hits]]
+rule = "k8s/host-path-volume"
+line = 45
+
+[[hits]]
+rule = "k8s/cluster-admin-binding"
+line = 59
