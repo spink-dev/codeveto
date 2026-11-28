@@ -1418,6 +1418,14 @@ _SQL_NEW = [
         "}\n",
         note="PHP: concatenation with the dot operator.",
     ),
+    bad(
+        "src/OrderRepository.php",
+        "<?php\n"
+        "function purge($db, $id) {\n"
+        '    $db->exec("DELETE FROM orders WHERE id = " . $id);  // expect\n'
+        "}\n",
+        note="PHP: a method sink (->query, ->exec, ->prepare) reads every argument.",
+    ),
     good(
         "src/OrderRepository.php",
         "<?php\n"
@@ -1456,6 +1464,14 @@ _SQL_NEW = [
         "    $dbh->do(\"DELETE FROM orders WHERE name = '$name'\");  # expect\n"
         "}\n",
         note="Perl: double-quoted strings interpolate variables.",
+    ),
+    bad(
+        "lib/Shop/Orders.pm",
+        "sub purge {\n"
+        "    my ($dbh, $id) = @_;\n"
+        '    $dbh->do("DELETE FROM orders WHERE id = " . $id);  # expect\n'
+        "}\n",
+        note="Perl: concatenation with the dot operator.",
     ),
     good(
         "lib/Shop/Orders.pm",

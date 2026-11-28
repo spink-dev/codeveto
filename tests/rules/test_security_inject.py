@@ -870,3 +870,32 @@ def test_go_text_template_named_outside_an_import_is_not_reported() -> None:
         'var names = []string{"text/template", "html/template"}\n'
     )
     assert [h for h in _hits("internal/stdlib/manifest.go", text) if h[0] == "xss-sink"] == []
+
+
+@pytest.mark.parametrize(
+    ("path", "call"),
+    [
+        ("app/a.php", '$db->query("SELECT * FROM t WHERE id = " . $id)'),
+        ("app/a.php", '$db->exec("DELETE FROM t WHERE id = " . $id)'),
+        ("app/a.php", '$db->prepare("SELECT * FROM t WHERE id = " . $id)'),
+        ("app/a.php", '$wpdb->get_results("SELECT * FROM t WHERE id = " . $id)'),
+        ("app/a.php", '$db -> query ( "SELECT * FROM t WHERE id = " . $id )'),
+        ("lib/a.pl", '$dbh->do("DELETE FROM t WHERE id = " . $id)'),
+        ("lib/a.pl", '$dbh->prepare("SELECT * FROM t WHERE id = " . $id)'),
+    ],
+)
+def test_arrow_method_sql_sink_reads_the_whole_argument(path: str, call: str) -> None:
+    # ``->query(`` is a method call, not PowerShell's ``-Query`` parameter.
+    php = path.endswith(".php")
+    head = "<?php\nfunction f($db, $id) {\n" if php else "sub f {\n  my ($dbh, $id) = @_;\n"
+    text = head + f"  {call};\n}}\n"
+    assert ("sql-interpolation", 3, "error") in _hits(path, text)
+
+
+def test_php_method_sql_sink_with_safe_values_stays_silent() -> None:
+    text = (
+        "<?php\nfunction f($db, $id) {\n"
+        '  $db->query("SELECT * FROM t WHERE id = " . (int) $id);\n'
+        '  $db->prepare("SELECT * FROM t WHERE id = ?");\n}\n'
+    )
+    assert [h for h in _hits("app/a.php", text) if h[0] == "sql-interpolation"] == []

@@ -1884,7 +1884,7 @@ def _sql_args(
     if head.rstrip().endswith("=") and not head.rstrip().endswith("=="):
         end = len(view.code.rstrip().rstrip(";"))
         return name, m.start(gi), [(m.end(), max(end, m.end()))]
-    if head.lstrip().startswith("-"):  # a PowerShell -Query parameter
+    if f.lang == "powershell" and head.lstrip().startswith("-"):  # a -Query parameter
         j = m.end()
         base = view.stmt.start
         span = next((s for s in view.strings if s.start - base == j), None)
