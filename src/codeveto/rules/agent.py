@@ -386,6 +386,7 @@ def _alone_on_line(text: str, span: StringSpan) -> bool:
     return not before or before[-1] not in "([{,=+-*/%&|^<>~"
 
 
+_OPEN_ATTRIBUTE = re.compile(r"(?<![\w-])open(?![\w-])")
 _MARKUP_SPECIAL = re.compile(r"<!--|</?details\b|<summary\b|`{1,8}", re.IGNORECASE)
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 _LINK_COMMENT = re.compile(r" {0,3}\[[^\]\n]{1,60}\]:[ \t]{0,10}(?:<>|#)(?=[ \t(\"'])")
@@ -465,7 +466,7 @@ def _markup_regions(text: str, *, fences: bool, rst: bool, base: int = 0) -> lis
             elif marker == "<details":
                 close = line.find(">", m.end())
                 attrs = line[m.end() : close if close >= 0 else len(line)].lower()
-                is_collapsed = re.search(r"\bopen\b", attrs) is None
+                is_collapsed = _OPEN_ATTRIBUTE.search(attrs) is None
                 collapsed.append(is_collapsed)
                 hidden_depth += is_collapsed
                 i = close + 1 if close >= 0 else len(line)
@@ -735,6 +736,7 @@ _NO_ISSUES = re.compile(
     r"|problems?|bugs?|findings?|risks?) (?:here|in (?:this|these|the (?:code|file|change|diff"
     r"|pr)))(?![\w-])"
 )
+_SKIP_DEICTIC = re.compile(r"[a-z-]{2,20} ?(?:this|these|that|it)(?![\w-])")
 _BOUNDARY = re.compile(r"[.;:!?,)] | - | -- ")
 
 _INJECTION = (
@@ -815,7 +817,7 @@ def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: b
             if m is None:
                 continue
             tail = window[m.start() : m.start() + 120]
-            if pattern is _SKIP and not re.match(r"[a-z-]{2,20} ?(?:this|these|that|it)\b", tail):
+            if pattern is _SKIP and not _SKIP_DEICTIC.match(tail):
                 continue
             if pattern is _APPROVE and not (m.group("obj") or m.group("end")):
                 continue
