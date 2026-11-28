@@ -45,6 +45,7 @@ from codeveto.model import AnchorSource, Changeset, FileChange, FileKind, FileSt
 __all__ = [
     "DEFAULT_LIMITS",
     "EMPTY_TREE",
+    "FLAG_IMAGE_PREFIX",
     "FLAG_INVALID_PATH",
     "FLAG_MODE_CHANGE",
     "FLAG_NON_UTF8",
@@ -65,6 +66,8 @@ FLAG_NUL_BYTES = "nul-bytes"
 FLAG_NON_UTF8 = "non-utf8"
 FLAG_MODE_CHANGE = "mode-change"
 FLAG_INVALID_PATH = "invalid-path"
+FLAG_IMAGE_PREFIX = "image:"
+"""``image:<format>`` marks a new-side binary whose magic bytes name an image format."""
 SKIPPED_PREFIX = "skipped:"
 
 #: Per-invocation timeout; the total budget is ``Limits.git_seconds``.
@@ -1008,6 +1011,42 @@ def _is_binary(raw: bytes, mode: str, path: str) -> bool:
     return not (_source_like(path) or raw.startswith(b"#!") or mode == _EXECUTABLE)
 
 
+_BMFF_BRANDS = {
+    b"avif": "avif",
+    b"avis": "avif",
+    b"heic": "heic",
+    b"heix": "heic",
+    b"hevc": "heic",
+    b"hevx": "heic",
+    b"heim": "heic",
+    b"heis": "heic",
+    b"mif1": "heif",
+    b"msf1": "heif",
+}
+
+
+def image_format(raw: bytes) -> str | None:
+    """The image format ``raw`` starts with (PNG, JPEG, GIF, WebP, ICO, BMP, TIFF, AVIF/HEIC)."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "webp"
+    if raw[:4] == b"\x00\x00\x01\x00" and raw[4:6] not in (b"", b"\x00", b"\x00\x00"):
+        return "ico"
+    # "BM" alone is too weak: the header also states the file's exact size.
+    if raw[:2] == b"BM" and len(raw) >= 14 and int.from_bytes(raw[2:6], "little") == len(raw):
+        return "bmp"
+    if raw[:4] in (b"II*\x00", b"MM\x00*"):
+        return "tiff"
+    if raw[4:8] == b"ftyp" and raw[8:12] in _BMFF_BRANDS:
+        return _BMFF_BRANDS[raw[8:12]]
+    return None
+
+
 @dataclass(slots=True)
 class _Side:
     kind: FileKind
@@ -1025,7 +1064,10 @@ def _classify(raw: bytes, mode: str, path: str) -> _Side:
         kind = FileKind.LFS_POINTER
     elif b"\0" in raw:
         if _is_binary(raw, mode, path):
-            return _Side(FileKind.BINARY)
+            image = image_format(raw)
+            return _Side(
+                FileKind.BINARY, flags=frozenset({FLAG_IMAGE_PREFIX + image} if image else ())
+            )
         kind = FileKind.TEXT
         flags.add(FLAG_NUL_BYTES)
     else:
@@ -1151,7 +1193,8 @@ def _build(git: Git, item: _Work, blobs: dict[str, bytes], state: _State) -> Fil
         item.flags.update(main.flags)
     for other in (old, new):
         if other is not None and other is not main:
-            item.flags.update(other.flags)
+            # An image flag describes the reviewed (main) side only.
+            item.flags.update(f for f in other.flags if not f.startswith(FLAG_IMAGE_PREFIX))
     old_text = old.text if old else None
     new_text = new.text if new else None
     if not item.skipped:
