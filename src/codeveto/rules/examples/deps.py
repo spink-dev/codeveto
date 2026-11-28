@@ -858,7 +858,78 @@ _PRE_COMMIT = """repos:
       - id: black
 """
 
+_NPMJS = "https://registry.npmjs.org"
+_SHA = "sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh=="
+_YARN_V1 = """# yarn lockfile v1
+
+
+lodash@^4.17.21:
+  version "{version}"
+  resolved "{resolved}"
+  integrity {integrity}
+"""
+
 _EXAMPLES_HARDENING: dict[str, list[Example]] = {
+    "deps/lockfile-source-changed": [
+        bad(
+            "package-lock.json",
+            _lock(f"{_NPMJS}/evil-lodash/-/evil-lodash-4.17.21.tgz").replace(
+                '.tgz",', '.tgz",  // expect'
+            ),
+            old=_lock(f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz"),
+            note="Same registry host, another package's tarball under lodash's name.",
+        ),
+        bad(
+            "yarn.lock",
+            _YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.20.tgz",
+                integrity=_SHA,
+            ).replace('.tgz"\n', '.tgz"  # expect\n'),
+            old=_YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA,
+            ),
+            note="The tarball of another version than the entry records.",
+        ),
+        bad(
+            "yarn.lock",
+            _YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA.replace("v2kDEe57", "AAAAAAAA") + "  # expect",
+            ),
+            old=_YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA,
+            ),
+            note="A new hash for the same version and tarball.",
+        ),
+        good(
+            "package-lock.json",
+            _lock(f"{_NPMJS}/lodash/-/lodash-4.17.22.tgz", "4.17.22").replace(
+                "v2kDEe57", "BBBBBBBB"
+            ),
+            old=_lock(f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz"),
+            note="A version bump brings a new tarball and hash.",
+        ),
+        good(
+            "yarn.lock",
+            _YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity=_SHA,
+            ),
+            old=_YARN_V1.format(
+                version="4.17.21",
+                resolved=f"{_NPMJS}/lodash/-/lodash-4.17.21.tgz",
+                integrity="sha1-4j8/nML6kXMtUjiBxVaaSu5QGsY=",
+            ),
+            note="An old sha1 hash upgraded to sha512 is no change of content.",
+        ),
+    ],
     "deps/registry-override": [
         bad("bunfig.toml", '[install]\nregistry = "https://npm.example-mirror.net/"  # expect\n'),
         bad(

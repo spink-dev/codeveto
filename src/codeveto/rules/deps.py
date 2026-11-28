@@ -3523,12 +3523,20 @@ def insecure_registry(ctx: FileContext) -> Iterator[Hit]:
 @dataclass(frozen=True, slots=True)
 class LockEntry:
     """One locked package: its key, raw source text and where that text is (``end``: the
-    last line of a source that spans lines)."""
+    last line of a source that spans lines).
+
+    npm-family lockfiles also record the package ``name`` the entry installs (an alias's
+    target), its ``version`` and its ``integrity`` (with the line that holds it).
+    """
 
     key: str
     raw: str
     line: int | None
     end: int | None = None
+    name: str = ""
+    version: str = ""
+    integrity: str = ""
+    integrity_line: int | None = None
 
 
 _NPM_HOST_ALIASES = {"registry.yarnpkg.com": "registry.npmjs.org", "pub.dartlang.org": "pub.dev"}
@@ -3567,6 +3575,17 @@ def normalize_source(raw: str) -> str:
 
 
 _RESOLVED = re.compile(r'\s{0,80}"resolved"\s{0,5}:\s{0,5}"([^"\n]{1,4000})"')
+_INTEGRITY = re.compile(r'\s{0,80}"integrity"\s{0,5}:\s{0,5}"([^"\n]{1,4000})"')
+
+
+def _alias_target(spec: str) -> str:
+    """The package name of an ``npm:name@version`` alias, else ``""``."""
+    if not spec.startswith("npm:"):
+        return ""
+    at = spec.find("@", 5)
+    return spec[4:at] if at > 0 else spec[4:]
+
+
 _JSON_URL = re.compile(r'\s{0,80}"url"\s{0,5}:\s{0,5}"([^"\n]{1,4000})"')
 
 
@@ -3581,13 +3600,31 @@ def _first_lines(lines: tuple[str, ...], pattern: re.Pattern[str]) -> dict[str, 
 
 def _npm_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
     where = _first_lines(lines, _RESOLVED)
+    sums = _first_lines(lines, _INTEGRITY)
+
+    def make(key: str, name: str, entry: dict[str, object], resolved: str) -> LockEntry:
+        version, integrity = _str(entry.get("version")), _str(entry.get("integrity"))
+        target = _alias_target(version)
+        if target:  # lockfile v1 alias: "version": "npm:name@1.2.3"
+            name, version = target, version.rsplit("@", 1)[-1]
+        return LockEntry(
+            key,
+            resolved,
+            where.get(resolved),
+            name=_str(entry.get("name")) or name,
+            version=version,
+            integrity=integrity,
+            integrity_line=sums.get(integrity),
+        )
+
     out: list[LockEntry] = []
     packages = _dict(data).get("packages")
     if isinstance(packages, dict):
         for key, entry in packages.items():
             resolved = _dict(entry).get("resolved")
             if key and isinstance(resolved, str):
-                out.append(LockEntry(key, resolved, where.get(resolved)))
+                name = key.rsplit("node_modules/", 1)[-1] if "node_modules/" in key else ""
+                out.append(make(key, name, _dict(entry), resolved))
         return out
 
     def walk(deps: object, prefix: str, depth: int) -> None:
@@ -3597,7 +3634,7 @@ def _npm_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
             resolved = _dict(entry).get("resolved")
             key = f"{prefix}{name}"
             if isinstance(resolved, str):
-                out.append(LockEntry(key, resolved, where.get(resolved)))
+                out.append(make(key, name, _dict(entry), resolved))
             walk(_dict(entry).get("dependencies"), key + ">", depth + 1)
 
     walk(_dict(data).get("dependencies"), "", 0)
@@ -3605,6 +3642,18 @@ def _npm_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
 
 
 _YARN_RESOLVED = re.compile(r"\s{2,8}resolved\s{1,5}\"?([^\"\s]{1,4000})\"?")
+_YARN_VERSION = re.compile(r"\s{2,8}version\s{1,5}\"?([^\"\s]{1,200})\"?")
+_YARN_INTEGRITY = re.compile(r"\s{2,8}integrity\s{1,5}\"?([^\"\s]{1,4000})\"?")
+
+
+def _yarn_name(key: str) -> str:
+    """The package a yarn.lock v1 entry installs: the name of its first descriptor, or
+    the target of an ``npm:`` alias."""
+    first = key.split(",", 1)[0].strip().strip('"')
+    at = first.find("@", 1)
+    if at <= 0:
+        return first
+    return _alias_target(first[at + 1 :]) or first[:at]
 
 
 def _yarn_lock(text: str, lines: tuple[str, ...]) -> list[LockEntry] | None:
@@ -3633,6 +3682,15 @@ def _yarn_lock(text: str, lines: tuple[str, ...]) -> list[LockEntry] | None:
         return out
     out = []
     key = ""
+    found: list[tuple[str, int]] = []
+    version = integrity = ""
+    integrity_line: int | None = None
+
+    def flush() -> None:
+        name = _yarn_name(key)
+        for raw, number in found:
+            out.append(LockEntry(key, raw, number, None, name, version, integrity, integrity_line))
+
     for number, line in enumerate(lines, start=1):
         if (
             line
@@ -3640,11 +3698,20 @@ def _yarn_lock(text: str, lines: tuple[str, ...]) -> list[LockEntry] | None:
             and not line.startswith("#")
             and line.rstrip().endswith(":")
         ):
+            flush()
             key = line.rstrip()[:-1].strip()
+            found, version, integrity, integrity_line = [], "", "", None
+            continue
+        if not key or not line[:1].isspace():
             continue
         m = _YARN_RESOLVED.match(line)
-        if m is not None and key:
-            out.append(LockEntry(key, m.group(1), number))
+        if m is not None:
+            found.append((m.group(1), number))
+        elif (v := _YARN_VERSION.match(line)) is not None:
+            version = v.group(1)
+        elif (i := _YARN_INTEGRITY.match(line)) is not None:
+            integrity, integrity_line = i.group(1), number
+    flush()
     return out
 
 
@@ -4008,6 +4075,44 @@ _SOURCE_CHECKED = frozenset(
 )
 
 
+_NPM_TARBALL = re.compile(r"/((?:@[^/\s]{1,214}/)?[^/@\s]{1,214})/-/([^/\s]{1,300})\.tgz")
+
+
+def npm_tarball_mismatch(entry: LockEntry) -> str | None:
+    """The package (and file) an npm registry tarball URL names when that is not the
+    entry's own package and version; ``None`` when it matches or cannot be judged."""
+    if not entry.name or normalize_source(entry.raw) != "registry.npmjs.org":
+        return None
+    m = _URL.match(entry.raw.strip())
+    path = m.group(3) if m is not None else ""
+    t = _NPM_TARBALL.fullmatch(path.replace("%2f", "/").replace("%2F", "/").replace("%40", "@"))
+    if t is None:
+        return None
+    package, filename = t.group(1), t.group(2)
+    if package != entry.name:
+        return package
+    version = entry.version
+    expected = f"{package.rsplit('/', 1)[-1]}-{version}"
+    if version and "+" not in version and filename != expected:
+        return f"{package} ({filename}.tgz)"
+    return None
+
+
+def _hashes(integrity: str) -> dict[str, str]:
+    return dict(p.split("-", 1) for p in integrity.split() if "-" in p)
+
+
+def _integrity_changed(old: LockEntry, new: LockEntry) -> bool:
+    """Same registry tarball and version, but another digest for a hash both sides use
+    (a move from sha1 to sha512 is not a change)."""
+    if not (old.integrity and new.integrity and old.version and old.version == new.version):
+        return False
+    if old.raw != new.raw or "/-/" not in new.raw or normalize_source(new.raw).startswith("git:"):
+        return False
+    a, b = _hashes(old.integrity), _hashes(new.integrity)
+    return any(a[k] != b[k] for k in a.keys() & b.keys())
+
+
 @rule(
     id="deps/lockfile-source-changed",
     severity="error",
@@ -4040,6 +4145,13 @@ def lockfile_source_changed(ctx: FileContext) -> Iterator[Hit]:
     a Terraform provider version its set of ``zh:`` checksums. Version bumps
     on the same source are not reported. A new side that cannot be read
     makes coverage partial.
+
+    npm-family lockfiles are checked further. A new or changed entry whose
+    npmjs tarball URL names another package or version than the entry
+    installs (``node_modules/lodash`` resolved to ``evil-lodash/-/...``) is
+    reported, and so is a new integrity hash for the same version and
+    tarball. A new entry from an ``http(s)`` source no old entry used and no
+    default registry is a ``warning``.
     """
     if _base(ctx.path) not in _SOURCE_CHECKED or ctx.old_text is None or ctx.new_text is None:
         return
@@ -4050,20 +4162,54 @@ def lockfile_source_changed(ctx: FileContext) -> Iterator[Hit]:
     if not old:
         return
     before: dict[str, str] = {}
+    prior: dict[str, LockEntry] = {}
     for entry in old:
         before.setdefault(entry.key, normalize_source(entry.raw))
+        prior.setdefault(entry.key, entry)
+    old_raw = {(e.key, e.raw) for e in old}
+    sources = set(before.values())
     for entry in new:
-        if entry.key not in before:
-            continue
-        was, now = before[entry.key], normalize_source(entry.raw)
-        if was != now:
-            line = entry.line or 1
-            end = entry.end if entry.line else max(len(ctx.lines), 1)
+        line = entry.line or 1
+        end = entry.end if entry.line else max(len(ctx.lines), 1)
+        now = normalize_source(entry.raw)
+        if entry.key in before and before[entry.key] != now:
+            was = before[entry.key]
             yield Hit(
                 line,
                 end_line=end,
                 evidence=f"{entry.key}: {was} -> {now}",
                 message=f"{entry.key} changed source from {was} to {now}",
+            )
+            continue
+        if (entry.key, entry.raw) not in old_raw:
+            other = npm_tarball_mismatch(entry)
+            if other is not None:
+                yield Hit(
+                    line,
+                    evidence=f"{entry.key}: {entry.raw}",
+                    message=f"{entry.key} is locked to the registry tarball of {other}",
+                )
+                continue
+        was_entry = prior.get(entry.key)
+        if was_entry is not None and _integrity_changed(was_entry, entry):
+            yield Hit(
+                entry.integrity_line or line,
+                evidence=f"{entry.key}: {was_entry.integrity} -> {entry.integrity}",
+                message=f"{entry.key} {entry.version} has a new integrity hash "
+                "for the same version and tarball",
+            )
+        elif (
+            was_entry is None
+            and entry.raw.startswith(("https://", "http://"))
+            and not now.startswith("git:")
+            and now not in sources
+            and not is_default_registry(entry.raw)
+        ):
+            yield Hit(
+                line,
+                evidence=f"{entry.key}: new from {now}",
+                message=f"New entry {entry.key} comes from {now}, a source no other entry uses",
+                severity="warning",
             )
 
 
