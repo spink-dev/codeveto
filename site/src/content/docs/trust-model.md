@@ -51,7 +51,7 @@ anchor=$(git rev-parse 'HEAD^{commit}')
 codeveto review --anchor "$anchor"
 ```
 
-`--anchor` takes only a full commit ID. A branch name, a short ID, a tag or a tree is refused. `codeveto mcp` and the agent hook recipes capture the anchor once at session start and pass it on every review; no tool call can move it. See [Local and agents](/docs/local-and-agents/#trust-anchors).
+`--anchor` takes only a full commit ID. A branch name, a short ID, a tag or a tree is refused. `codeveto mcp` and the agent hook recipes capture the anchor once at session start and pass it on every review; no tool call can move it. See [Coding agents](/docs/local-and-agents/#trust-anchors).
 
 ## What a change cannot do to its own review
 
