@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import bisect
 from collections.abc import Iterator
 
-from codeveto.lexers import StringSpan
 from codeveto.rules.base import FileContext, Hit, rule
 
 _START = "<<<<<<<"
@@ -15,7 +13,7 @@ _END = ">>>>>>>"
 
 
 def _marker(line: str) -> str | None:
-    """The conflict marker ``line`` starts with, if any.
+    """The conflict marker ``line`` is, if any (column 0, no indentation).
 
     ``<<<<<<<``, ``|||||||`` and ``>>>>>>>`` are exactly seven characters
     followed by a space, a tab or the end of the line (Git appends a label);
@@ -23,8 +21,7 @@ def _marker(line: str) -> str | None:
     """
     head = line[:7]
     if head in (_START, _BASE, _END):
-        rest = line[7:8]
-        return head if rest in ("", " ", "\t", "\r") else None
+        return head if line[7:8] in ("", " ", "\t", "\r") else None
     if head == _SEPARATOR and not line[7:].strip():
         return head
     return None
@@ -64,14 +61,35 @@ def _fenced_lines(lines: tuple[str, ...]) -> frozenset[int]:
     return frozenset(inside)
 
 
-def _string_ranges(ctx: FileContext) -> list[tuple[int, int]]:
-    """Content ranges of the top-level string spans, sorted (they never overlap)."""
-    return [(s.content_start, s.content_end) for s in ctx.spans.spans if isinstance(s, StringSpan)]
+def conflict_blocks(
+    lines: tuple[str, ...], skip: frozenset[int] = frozenset()
+) -> Iterator[tuple[tuple[int, str], ...]]:
+    """Complete conflict blocks: ``<<<<<<<`` [``|||||||``] ``=======`` ``>>>>>>>`` in order.
 
-
-def _in_string(spans: list[tuple[int, int]], offset: int) -> bool:
-    i = bisect.bisect_right(spans, (offset, 1 << 62)) - 1
-    return i >= 0 and spans[i][0] <= offset < spans[i][1]
+    Each block is its marker lines as ``(number, marker)``. A new ``<<<<<<<``
+    restarts an unfinished block; lines in ``skip`` are never markers.
+    """
+    block: list[tuple[int, str]] = []
+    separated = False
+    for number, line in enumerate(lines, start=1):
+        if number in skip:
+            continue
+        marker = _marker(line)
+        if marker is None:
+            continue
+        if marker == _START:
+            block, separated = [(number, marker)], False
+        elif not block:
+            continue
+        elif marker == _BASE and not separated:
+            block.append((number, marker))
+        elif marker == _SEPARATOR and not separated:
+            block.append((number, marker))
+            separated = True
+        elif marker == _END and separated:
+            block.append((number, marker))
+            yield tuple(block)
+            block, separated = [], False
 
 
 @rule(
@@ -87,29 +105,21 @@ def _in_string(spans: list[tuple[int, int]], offset: int) -> bool:
     tags={"hygiene", "merge"},
 )
 def conflict_marker(ctx: FileContext) -> Iterator[Hit]:
-    """``<<<<<<<``, ``|||||||``, ``=======`` and ``>>>>>>>`` at the start of a changed line.
+    """A complete conflict block with at least one marker on a changed line.
 
-    A lone ``=======`` (a Markdown or reStructuredText heading underline, a
-    text separator) counts only when the new side also has a ``<<<<<<<`` or
-    ``>>>>>>>`` line. In Markdown, markers inside fenced code blocks are
-    documentation and are skipped. In lexed files a marker line that starts
-    inside a string literal (a test fixture) is skipped, unless the lexer
-    could not read the file fully.
+    The markers must come in Git's order (``<<<<<<<``, optionally the diff3
+    ``|||||||``, ``=======``, ``>>>>>>>``), each at column 0, so a lone
+    setext heading underline, a mail quote or an indented example (a YAML
+    block scalar, a reStructuredText literal block) is not a hit. In Markdown,
+    lines inside fenced code blocks are documentation and never markers.
+    Fixture files that hold conflicts on purpose are a job for config
+    ignores, not for this rule. Every marker line of the block is reported;
+    the engine keeps those on changed lines.
     """
-    changed = [(n, text) for n, text in ctx.changed_lines() if _marker(text) is not None]
-    if not changed:
+    if not ctx.added_lines:
         return
     lines = ctx.lines
-    anchored = any(_marker(line) in (_START, _END) for line in lines)
-    fenced = _fenced_lines(lines) if ctx.language == "markdown" else frozenset()
-    strings = _string_ranges(ctx) if not ctx.spans.partial else []
-    index = ctx.line_index if strings else None
-    for number, text in changed:
-        marker = _marker(text)
-        if marker in (_SEPARATOR, _BASE) and not anchored:
-            continue
-        if number in fenced:
-            continue
-        if index is not None and _in_string(strings, index.line_start(number)):
-            continue
-        yield Hit(number, column=1, evidence=marker, message=f"Conflict marker {marker}")
+    skip = _fenced_lines(lines) if ctx.language == "markdown" else frozenset()
+    for block in conflict_blocks(lines, skip):
+        for number, marker in block:
+            yield Hit(number, column=1, evidence=marker, message=f"Conflict marker {marker}")
