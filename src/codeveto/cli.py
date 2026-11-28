@@ -151,6 +151,13 @@ def build_parser() -> argparse.ArgumentParser:
     init = sub.add_parser("init", help="write a CI workflow for a forge")
     init.add_argument("forge", choices=("github", "forgejo"))
     init.add_argument("--repo", metavar="PATH")
+    init.add_argument("--force", action="store_true", help="overwrite an existing workflow")
+    init.add_argument(
+        "--hash",
+        metavar="sha256:HEX",
+        action="append",
+        help="forgejo: wheel hash to pin instead of asking PyPI (repeatable)",
+    )
 
     publish = sub.add_parser("publish", help="publish a report to a forge")
     publish.add_argument("forge", choices=("github", "forgejo"))

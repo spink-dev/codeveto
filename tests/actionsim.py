@@ -23,7 +23,7 @@ from codeveto import yamlish
 __all__ = ["Result", "load", "run_composite", "uses_lines", "walk_runs"]
 
 _EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
-_PINNED = re.compile(r"^[^@\s]+@[0-9a-f]{40} # v\d+(\.\d+)*$")
+_PINNED = re.compile(r"^[^@\s]+@[0-9a-f]{40} # v\d+(\.\d+)*(,.*)?$")
 
 
 def load(path: Path) -> dict[str, Any]:

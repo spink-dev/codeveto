@@ -1,0 +1,18 @@
+name: codeveto
+on:
+  pull_request_target:
+  merge_group:
+permissions: {}
+concurrency:   # block style: ${{ }} is not valid inside a { } flow mapping
+  group: codeveto-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  review:
+    name: codeveto / review
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - uses: @@CHECKOUT@@, base branch only
+        with: { fetch-depth: 0, persist-credentials: false, submodules: false, lfs: false }
+      - uses: @@ACTION@@
+        with: { fail-on: error }
