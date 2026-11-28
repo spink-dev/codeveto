@@ -1,0 +1,32 @@
+---
+/** Interim page body: title, one-line description and a "coming soon" note. */
+import ArrowLink from './home/ArrowLink.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  note?: string;
+}
+
+const { title, description, note = 'This page is coming soon.' } = Astro.props;
+---
+
+<section class="wrap py-[clamp(72px,10vw,128px)]">
+  <h1 class="placeholder-title">{title}</h1>
+  <p class="sub">{description}</p>
+  <p class="foot-note">{note}</p>
+  <p class="mt-8 text-[0.9375rem] font-medium">
+    <ArrowLink href="/">Back to the home page</ArrowLink>
+  </p>
+</section>
+
+<style>
+  /* Interim pages use the section heading role, not the hero display size. */
+  .placeholder-title {
+    font-size: clamp(1.9rem, 1.4rem + 1.6vw, 2.75rem);
+    line-height: 1.08;
+    letter-spacing: -0.018em;
+    margin: 0 0 18px;
+    max-width: 20ch;
+  }
+</style>

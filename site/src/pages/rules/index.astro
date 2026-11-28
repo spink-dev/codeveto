@@ -1,0 +1,11 @@
+---
+import Base from '../../layouts/Base.astro';
+import Placeholder from '../../components/Placeholder.astro';
+
+const title = 'Rules';
+const description = 'Every CodeVeto rule with its ID, severity, rationale and examples that prove it fires.';
+---
+
+<Base title={`${title} · CodeVeto`} description={description}>
+  <Placeholder title={title} description={description} note="The full rule catalogue, generated from the CLI, is coming soon." />
+</Base>
