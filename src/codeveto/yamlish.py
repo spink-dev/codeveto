@@ -37,6 +37,7 @@ __all__ = [
     "MAX_BYTES",
     "MAX_DEPTH",
     "MAX_NODES",
+    "Resolver",
     "YamlAlias",
     "YamlDocument",
     "YamlDuplicate",
@@ -211,6 +212,68 @@ def to_python(node: YamlNode | None) -> object:
     if isinstance(node, YamlSeq):
         return [to_python(item) for item in node.items]
     return {e.key_text: to_python(e.value) for e in node.entries}
+
+
+class Resolver:
+    """Node access that follows aliases and ``<<`` merge keys, for one document.
+
+    The reader never expands aliases; readers that must see what a runner
+    sees (GitHub supports anchors and aliases, Go's yaml.v3 behind Forgejo and
+    act also merges ``<<``) look values up through this. An alias names the
+    latest anchor of that name before it; resolution is bounded, and nothing
+    is copied, so alias bombs stay cheap.
+    """
+
+    _DEPTH = 16
+
+    def __init__(self, root: YamlNode | None) -> None:
+        self.anchors: dict[str, list[tuple[int, YamlNode]]] = {}
+        pending: list[YamlNode | None] = [root]
+        while pending:
+            node = pending.pop()
+            if node is None or isinstance(node, YamlAlias):
+                continue
+            if node.anchor:
+                self.anchors.setdefault(node.anchor, []).append((node.start_line, node))
+            if isinstance(node, YamlMap):
+                pending.extend(e.value for e in node.entries)
+            elif isinstance(node, YamlSeq):
+                pending.extend(node.items)
+        for found in self.anchors.values():
+            found.sort(key=lambda pair: pair[0])
+
+    def deref(self, node: YamlNode | None) -> YamlNode | None:
+        for _ in range(self._DEPTH):
+            if not isinstance(node, YamlAlias):
+                return node
+            found = self.anchors.get(node.name, ())
+            before = [n for line, n in found if line <= node.start_line]
+            node = before[-1] if before else None
+        return None
+
+    def scalar(self, node: YamlNode | None) -> YamlScalar | None:
+        node = self.deref(node)
+        return node if isinstance(node, YamlScalar) else None
+
+    def map(self, node: YamlNode | None) -> YamlMap | None:
+        node = self.deref(node)
+        return node if isinstance(node, YamlMap) else None
+
+    def get(self, owner: YamlMap | None, key: str, depth: int = 0) -> YamlNode | None:
+        """``owner[key]``: its own entry first, then the maps merged in with ``<<``."""
+        if owner is None:
+            return None
+        if owner.entry(key) is not None:
+            return owner.get(key)
+        merge = self.deref(owner.get("<<"))
+        sources = merge.items if isinstance(merge, YamlSeq) else (merge,)
+        for source in sources:
+            found = self.map(source)
+            if found is not None and depth < self._DEPTH:
+                value = self.get(found, key, depth + 1)
+                if value is not None:
+                    return value
+        return None
 
 
 # --- Parser --------------------------------------------------------------------------

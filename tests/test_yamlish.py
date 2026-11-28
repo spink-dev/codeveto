@@ -659,3 +659,18 @@ def test_tab_before_non_block_content_is_unsupported_not_an_error(text: str) -> 
 def test_tab_before_block_structure_stays_an_error(text: str) -> None:
     # Every reader rejects these.
     assert [e.code for e in parse(text).errors] == ["tab-indent"]
+
+
+def test_resolver_follows_aliases_and_merge_keys_without_copying() -> None:
+    from codeveto.yamlish import Resolver
+
+    doc = ok("a: &x 1\nb: *x\nbase: &m\n  k: v\nc:\n  <<: *m\n  own: 2\nd: *nope\n").documents[0]
+    nodes = Resolver(doc.root)
+    root = nodes.map(doc.root)
+    assert root is not None
+    b = nodes.scalar(root.get("b"))
+    assert b is not None and (b.value, b.start_line) == ("1", 1)
+    c = nodes.map(root.get("c"))
+    assert nodes.scalar(nodes.get(c, "k")) is root.get("base").entries[0].value  # type: ignore[union-attr]
+    assert nodes.scalar(nodes.get(c, "own")).value == "2"  # type: ignore[union-attr]
+    assert nodes.deref(root.get("d")) is None
