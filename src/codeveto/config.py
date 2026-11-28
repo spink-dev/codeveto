@@ -40,6 +40,7 @@ import re
 import stat
 import sys
 import tomllib
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -57,8 +58,10 @@ __all__ = [
     "FAIL_ON_LEVELS",
     "MAX_CONFIG_BYTES",
     "MAX_PACKETS_CEILING",
+    "MAX_REASON_LENGTH",
     "NETWORK_PROVIDERS",
     "NON_WAIVABLE_RULES",
+    "PROTECTED_PROBES",
     "REPO_CONFIG_NAME",
     "AISettings",
     "Config",
@@ -108,7 +111,7 @@ _KIND_ORDER: dict[str, int] = {"repository": 0, "user": 1, "file": 2, "cli": 3}
 _TOP_KEYS = ("fail_on", "allow_inline_ignores", "rules", "ignore", "classes", "limits", "ai")
 _RULES_KEYS = ("enable", "disable", "severity")
 _IGNORE_KEYS = ("paths", "rules", "reason")
-_CLASS_KEYS = ("vendored", "generated")  # SPEC 5.4 table order
+_CLASS_KEYS = ("vendored", "generated", "minified")  # SPEC 5.4 table order
 _LIMIT_KEYS = tuple(spec.name for spec in dataclasses.fields(_git.Limits))
 _AI_FLAGS = ("enabled", "required", "blocking")
 _AI_BUDGETS = (
@@ -125,6 +128,40 @@ _SEVERITIES = ("error", "warning", "note")
 _MODEL_ID = re.compile(r"[\x21-\x7e]{1,200}")
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_MAX_KEY_PART = 120
+_MAX_SHOWN = 80
+MAX_REASON_LENGTH = 500
+
+_PROTECTED = (
+    ".codeveto.toml",
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    # workflow class (SPEC 5.4)
+    ".github/workflows/x.yml",
+    ".forgejo/workflows/x.yaml",
+    ".gitea/workflows/x.yml",
+    "action.yml",
+    "action.yaml",
+    # agent-config class (SPEC 5.4)
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".github/copilot-instructions.md",
+    ".cursorrules",
+    ".cursor/rules/x.mdc",
+    ".windsurfrules",
+    ".clinerules",
+    ".mcp.json",
+    ".claude/settings.json",
+    ".codex/config.toml",
+    ".vscode/settings.json",
+    ".vscode/tasks.json",
+    ".devcontainer/devcontainer.json",
+)
+PROTECTED_PROBES: tuple[str, ...] = tuple(
+    prefix + path for path in _PROTECTED for prefix in ("", "a/", "a/b/")
+)
+"""Paths no repository ignore of a non-waivable rule may match (SPEC 6.3)."""
 
 
 # --- errors --------------------------------------------------------------------
@@ -150,7 +187,8 @@ class ConfigError(Exception):
 
 def _part(name: str) -> str:
     # json.dumps escapes every non-ASCII and control character in odd key names.
-    return name if _BARE_KEY.fullmatch(name) else json.dumps(name)
+    shown = name if _BARE_KEY.fullmatch(name) else json.dumps(name)
+    return shown if len(shown) <= _MAX_KEY_PART else shown[: _MAX_KEY_PART - 3] + "..."
 
 
 def _join(prefix: str, name: str) -> str:
@@ -158,8 +196,15 @@ def _join(prefix: str, name: str) -> str:
 
 
 def _show(value: object) -> str:
-    text = repr(value)
-    return text if len(text) <= 80 else text[:77] + "..."
+    """A bounded, ASCII-only rendering of a (possibly repository-derived) value."""
+    text = ascii(value)
+    return text if len(text) <= _MAX_SHOWN else text[: _MAX_SHOWN - 3] + "..."
+
+
+def _escape(text: str, limit: int = 300) -> str:
+    """``text`` with every character outside printable ASCII escaped, bounded."""
+    shown = ascii(text)[1:-1]
+    return shown if len(shown) <= limit else shown[: limit - 3] + "..."
 
 
 def _type_name(value: object) -> str:
@@ -201,9 +246,39 @@ def _selects(selector: str, rule_id: str) -> bool:
 
 
 def _is_catch_all(pattern: str) -> bool:
-    """Whether every segment is pure wildcard (``**``, ``*``, ``**/*``, ``*/**``, ...)."""
-    body = pattern[:-1] if pattern.endswith("/") and not pattern.endswith("\\/") else pattern
-    return all(seg and set(seg) <= {"*", "?"} for seg in body.split("/"))
+    """No literal character other than ``/`` and ``.`` (SPEC 7.2).
+
+    ``*``, ``?`` and whole character classes count as wildcards, and ``\\.``
+    or ``\\/`` as the literal they escape; any other escaped or plain
+    character makes the pattern specific. So ``**``, ``*.*``, ``**/.*``,
+    ``**/[!.]*`` and ``*[!q]*`` are catch-alls and ``tests/**`` is not.
+    """
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            if pattern[i + 1] not in "./":
+                return False
+            i += 2
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] == "!":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 2 if pattern[j] == "\\" else 1
+            i = j + 1
+        elif ch in "*?/.":
+            i += 1
+        else:
+            return False
+    return True
+
+
+def _literal_first_segment(pattern: str) -> bool:
+    first = pattern.split("/", 1)[0]
+    return bool(first) and not set(first) & set("*?[\\")
 
 
 # --- layers --------------------------------------------------------------------
@@ -262,6 +337,11 @@ class _Parser:
         self.repo = kind == "repository"
         self.registry = registry
         self.packs = tuple(sorted({entry.meta.pack for entry in registry.all()}))
+        self.non_waivable = tuple(
+            sorted(
+                {e.id for e in registry.all() if _non_waivable(registry, e.id)} | NON_WAIVABLE_RULES
+            )
+        )
 
     def error(self, key: str | None, problem: str) -> ConfigError:
         return ConfigError(self.source, key, problem)
@@ -342,7 +422,7 @@ class _Parser:
         try:
             return compile_glob(pattern)
         except GlobError as exc:
-            raise self.error(key, f"invalid glob {_show(pattern)}: {exc.reason}") from None
+            raise self.error(key, f"invalid glob {_show(pattern)}: {_escape(exc.reason)}") from None
 
     # --- sections ----------------------------------------------------------------
 
@@ -440,15 +520,15 @@ class _Parser:
                     if _is_catch_all(glob.pattern):
                         raise self.forbid(
                             f"{key}.paths[{j}]",
-                            f"ignore with the catch-all path {glob.pattern!r}; "
+                            f"ignore with the catch-all path {_show(glob.pattern)}; "
                             "name specific paths such as fixture directories",
                             "catch-all-ignore",
                         )
             selectors = self.array(entry["rules"], f"{key}.rules", nonempty=True)
             rules = tuple(self.selector(s, f"{key}.rules[{j}]") for j, s in enumerate(selectors))
-            reason = self.text(entry["reason"], f"{key}.reason").strip()
-            if not reason:
-                raise self.error(f"{key}.reason", "must not be empty")
+            if self.repo:
+                self.non_waivable_paths(key, globs, rules)
+            reason = self.reason(entry["reason"], f"{key}.reason")
             result.append(
                 Ignore(
                     paths=tuple(g.pattern for g in globs),
@@ -459,6 +539,49 @@ class _Parser:
                 )
             )
         return tuple(result)
+
+    def non_waivable_paths(
+        self, key: str, globs: tuple[Glob, ...], selectors: tuple[str, ...]
+    ) -> None:
+        """SPEC 6.3: non-waivable rules may only be path-ignored on specific fixture paths."""
+        covered = [r for r in self.non_waivable if any(_selects(s, r) for s in selectors)]
+        if not covered:
+            return
+        what = f"ignore non-waivable {covered[0]}" + (
+            f" (and {len(covered) - 1} more)" if len(covered) > 1 else ""
+        )
+        for j, glob in enumerate(globs):
+            if not _literal_first_segment(glob.pattern):
+                raise self.forbid(
+                    f"{key}.paths[{j}]",
+                    f"{what} on {_show(glob.pattern)}; such patterns must start with a "
+                    "literal directory or file name (no glob character before the first '/')",
+                    "non-waivable-path",
+                )
+            for probe in PROTECTED_PROBES:
+                if glob.match(probe):
+                    raise self.forbid(
+                        f"{key}.paths[{j}]",
+                        f"{what} on {_show(glob.pattern)}: it matches the protected path {probe!r}",
+                        "non-waivable-path",
+                    )
+
+    def reason(self, value: object, key: str) -> str:
+        raw = self.text(value, key)
+        # Checked before stripping: str.strip() would silently drop a trailing NEL.
+        for index, ch in enumerate(raw):
+            if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+                raise self.error(
+                    key,
+                    "must not contain control, format or line separator characters "
+                    f"(U+{ord(ch):04X} at {index})",
+                )
+        reason = raw.strip()
+        if not reason:
+            raise self.error(key, "must not be empty")
+        if len(reason) > MAX_REASON_LENGTH:
+            raise self.error(key, f"must be at most {MAX_REASON_LENGTH} characters")
+        return reason
 
     def classes(self, value: object) -> dict[str, tuple[str, ...]]:
         table = self.table(value, "classes", _CLASS_KEYS)
@@ -566,9 +689,18 @@ def parse_toml(data: bytes | str, source: str) -> dict[str, object]:
     except UnicodeDecodeError as exc:
         raise ConfigError(source, None, f"not valid UTF-8 (byte {exc.start})") from None
     try:
-        return tomllib.loads(text.removeprefix("﻿"))
+        return tomllib.loads(text.removeprefix("\ufeff"))
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(source, None, f"invalid TOML: {exc}") from None
+        raise ConfigError(source, None, f"invalid TOML: {_escape(str(exc))}") from None
+    except RecursionError:
+        raise ConfigError(source, None, "invalid TOML: nested too deeply") from None
+    except ValueError as exc:  # e.g. an integer beyond Python's digit limit
+        problem = (
+            "an integer has too many digits"
+            if "integer string conversion" in str(exc)
+            else _escape(str(exc), 120)
+        )
+        raise ConfigError(source, None, f"invalid TOML: {problem}") from None
 
 
 def parse_layer(
@@ -669,56 +801,20 @@ class Config:
     ai: AISettings
     config_notes: tuple[str, ...]
     layers: tuple[Layer, ...]
-    rule_ids: tuple[str, ...] = field(repr=False)
 
     def policy(self) -> ConfigPolicy:
         return ConfigPolicy(self)
 
-    def check_changed_paths(self, paths: Iterable[str]) -> None:
-        """Reject repository ignores that together match every changed file (SPEC 7.2).
 
-        ``paths`` are the review's ``FileChange.path`` values. For each rule, the
-        repository ``[[ignore]]`` entries that cover it must leave at least one
-        changed file unmatched; an empty change is never a catch-all.
-        """
-        changed = frozenset(paths)
-        entries = [
-            (layer, i, entry)
-            for layer in self.layers
-            if layer.kind == "repository"
-            for i, entry in enumerate(layer.ignores)
-        ]
-        if not changed or not entries:
-            return
-        matched = [
-            frozenset(p for p in changed if any(g.match(p) for g in entry.globs))
-            for _, _, entry in entries
-        ]
-        groups: dict[tuple[int, ...], str] = {}
-        for rule_id in self.rule_ids:
-            covering = tuple(k for k, (_, _, entry) in enumerate(entries) if entry.covers(rule_id))
-            if covering:
-                groups.setdefault(covering, rule_id)
-        for covering, rule_id in groups.items():
-            if frozenset().union(*(matched[k] for k in covering)) >= changed:
-                layer = entries[covering[0]][0]
-                names = [f"ignore[{entries[k][1]}]" for k in covering]
-                key = names[0] if len(names) == 1 else "ignore"
-                raise ConfigError(
-                    layer.source,
-                    key,
-                    f"repository config may not ignore {rule_id} on every changed file "
-                    f"({len(changed)} file(s) matched by {' and '.join(names)}); "
-                    "name specific paths such as fixture directories",
-                    restriction="catch-all-ignore",
-                )
-
-
-def build_config(layers: Iterable[Layer], registry: Registry) -> Config:
+def build_config(
+    layers: Iterable[Layer], registry: Registry, *, notes: Iterable[str] = ()
+) -> Config:
     """Merge validated layers over the built-in defaults (SPEC 7.2, 6.3).
 
     Layers are applied in precedence order (repository, user, file, CLI)
     whatever order they are passed in; layers of one kind keep their order.
+    ``notes`` are extra ``config_notes`` placed first (for example, that the
+    anchor holds no repository config).
     """
     ordered = tuple(sorted(layers, key=lambda layer: _KIND_ORDER[layer.kind]))
     fail_on: str = "error"
@@ -759,14 +855,15 @@ def build_config(layers: Iterable[Layer], registry: Registry) -> Config:
             budgets["repository"].get(name),
         )
     rule_ids = tuple(sorted({entry.id for entry in registry.all()} | NON_WAIVABLE_RULES))
-    notes: list[str] = []
+    config_notes = list(notes)
     for layer in ordered:
         for i, entry in enumerate(layer.ignores):
             covered = [r for r in rule_ids if _non_waivable(registry, r) and entry.covers(r)]
             if covered:
-                notes.append(
+                paths = ", ".join(_escape(p, 120) for p in entry.paths)
+                config_notes.append(
                     f"{layer.source}: ignore[{i}] ignores non-waivable "
-                    f"{', '.join(covered)} in {', '.join(entry.paths)} ({entry.reason})"
+                    f"{', '.join(covered)} in {paths} ({_escape(entry.reason, 520)})"
                 )
     return Config(
         fail_on=fail_on,  # type: ignore[arg-type]
@@ -777,9 +874,8 @@ def build_config(layers: Iterable[Layer], registry: Registry) -> Config:
         classes=MappingProxyType(classes),
         limits=_git.Limits(**limit_values),  # type: ignore[arg-type]
         ai=AISettings(**ai),  # type: ignore[arg-type]
-        config_notes=tuple(notes),
+        config_notes=tuple(config_notes),
         layers=ordered,
-        rule_ids=rule_ids,
     )
 
 
@@ -839,7 +935,8 @@ def _read_file(path: Path, source: str, *, required: bool) -> bytes | None:
 
 def _repository_layer(
     repo: str | os.PathLike[str], anchor: str, registry: Registry
-) -> Layer | None:
+) -> tuple[Layer | None, str | None]:
+    """The anchor's repository layer (or ``None``) and a config note, if any."""
     if not isinstance(anchor, str) or not _OID.fullmatch(anchor):
         raise ConfigError("repository config", None, "the anchor must be a full commit object ID")
     source = f"repository config ({REPO_CONFIG_NAME} at anchor {anchor[:12]})"
@@ -852,8 +949,42 @@ def _repository_layer(
         }.get(exc.reason, f"cannot be read from the anchor ({exc})")
         raise ConfigError(source, None, problem) from None
     if raw is None:
-        return None
-    return parse_layer(parse_toml(raw, source), source=source, kind="repository", registry=registry)
+        if anchor in _git.EMPTY_TREE.values():
+            return None, (
+                f"{source}: the anchor is the empty tree (a root commit), "
+                "so no repository config exists at the anchor"
+            )
+        return None, None
+    layer = parse_layer(
+        parse_toml(raw, source), source=source, kind="repository", registry=registry
+    )
+    return layer, None
+
+
+class _RepositoryGuard:
+    """Refuses local config files the change under review could have written (SPEC 7.2)."""
+
+    def __init__(self, repo: str | os.PathLike[str] | None) -> None:
+        self.repo = repo
+        self._identities: frozenset[tuple[int, int]] | None = None
+
+    def check(self, path: Path, source: str) -> None:
+        if self.repo is None:
+            return
+        if self._identities is None:
+            try:
+                self._identities = _git.repository_identities(self.repo)
+            except _git.GitError as exc:
+                raise ConfigError(
+                    source, None, f"cannot locate the reviewed repository to check it ({exc})"
+                ) from None
+        if _git._inside(path, set(self._identities)):
+            raise ConfigError(
+                source,
+                None,
+                "lies inside the reviewed repository's working tree or Git directory, "
+                "where the change under review could have written it",
+            )
 
 
 def load_config(
@@ -865,7 +996,6 @@ def load_config(
     user_config: bool | str | os.PathLike[str] = True,
     config_file: str | os.PathLike[str] | None = None,
     cli: Mapping[str, object] | None = None,
-    changed_paths: Iterable[str] | None = None,
     environ: Mapping[str, str] | None = None,
     platform: str | None = None,
 ) -> Config:
@@ -873,20 +1003,26 @@ def load_config(
 
     The repository layer is read from ``repo`` at ``anchor`` (a full commit
     OID, or the empty tree OID of a root commit) unless ``no_repo_config``;
-    pass neither for a review-less command. ``user_config`` is ``True`` to use
+    pass neither for a review-less command (with ``no_repo_config``, ``repo``
+    alone still guards the local files). ``user_config`` is ``True`` to use
     :func:`user_config_path`, ``False`` to skip it, or a path; a missing user
-    config is fine, a missing ``config_file`` is not. ``cli`` holds the
-    command-line overrides in file schema. With ``changed_paths`` the
-    every-changed-file ignore check (:meth:`Config.check_changed_paths`) runs
-    too; otherwise the caller runs it once intake has listed the files.
+    config is fine, a missing ``config_file`` is not. An existing user config
+    or a ``config_file`` inside ``repo``'s working tree or Git directory is
+    refused. ``cli`` holds the command-line overrides in file schema.
     """
     layers: list[Layer] = []
-    if not no_repo_config and (repo is not None or anchor is not None):
-        if repo is None or anchor is None:
+    notes: list[str] = []
+    if anchor is not None and repo is None:
+        raise ValueError("the repository layer needs both repo and anchor")
+    if not no_repo_config and repo is not None:
+        if anchor is None:
             raise ValueError("the repository layer needs both repo and anchor")
-        layer = _repository_layer(repo, anchor, registry)
+        layer, note = _repository_layer(repo, anchor, registry)
         if layer is not None:
             layers.append(layer)
+        if note is not None:
+            notes.append(note)
+    guard = _RepositoryGuard(repo)
     if user_config is True:
         user_path = user_config_path(environ, platform)
     elif user_config is False:
@@ -895,6 +1031,8 @@ def load_config(
         user_path = Path(user_config)
     if user_path is not None:
         source = f"user config ({user_path})"
+        if os.path.lexists(user_path):
+            guard.check(user_path, source)
         raw = _read_file(user_path, source, required=False)
         if raw is not None:
             layers.append(
@@ -902,16 +1040,14 @@ def load_config(
             )
     if config_file is not None:
         source = f"--config {os.fspath(config_file)}"
+        guard.check(Path(config_file), source)
         raw = _read_file(Path(config_file), source, required=True) or b""
         layers.append(
             parse_layer(parse_toml(raw, source), source=source, kind="file", registry=registry)
         )
     if cli:
         layers.append(parse_layer(cli, source="command line", kind="cli", registry=registry))
-    config = build_config(layers, registry)
-    if changed_paths is not None:
-        config.check_changed_paths(changed_paths)
-    return config
+    return build_config(layers, registry, notes=notes)
 
 
 # --- weakened-config comparison -------------------------------------------------------
@@ -919,12 +1055,13 @@ def load_config(
 
 @dataclass(frozen=True, slots=True)
 class Weakening:
-    """One way a changed repository config is less strict than the anchor's.
+    """One way a changed repository config is less strict than the anchor's (SPEC 7.2).
 
     ``kind`` is one of ``invalid``, ``rule-disabled``, ``severity-lowered``,
     ``ignore-added``, ``ignore-widened-rules``, ``ignore-widened-paths``,
     ``fail-on-raised``, ``ai-blocking-off``, ``ai-required-off``,
-    ``ai-disabled`` and ``limit-raised``; ``key`` is the key path in the new
+    ``ai-disabled``, ``ai-budget-lowered``, ``ai-budget-removed``,
+    ``limit-raised`` and ``limit-removed``; ``key`` is the key path in the new
     config (``""`` for the whole file).
     """
 
@@ -940,6 +1077,9 @@ def _glob_within(inner: str, outer: str) -> bool:
     """Conservatively, whether every path ``inner`` matches is matched by ``outer``."""
     if inner == outer:
         return True
+    if not _META & set(inner) and not inner.endswith("/"):
+        # A literal pattern matches exactly one path.
+        return compile_glob(outer).match(inner)
     for suffix in ("/**", "/"):
         prefix = outer.removesuffix(suffix)
         if prefix == outer or not prefix or _META & set(prefix):
@@ -964,25 +1104,36 @@ def _listed(rule_ids: Sequence[str]) -> str:
     return shown if len(rule_ids) <= 5 else f"{shown} and {len(rule_ids) - 5} more"
 
 
+def _budget_rank(name: str, value: object) -> float:
+    if value is None:
+        return math.inf  # unlimited
+    if name == "effort":
+        return float(EFFORT_LEVELS.index(value))  # type: ignore[arg-type]
+    return float(value)  # type: ignore[arg-type]
+
+
 def weakened(
     anchor_cfg_text: bytes | str | None, new_cfg_text: bytes | str | None, registry: Registry
 ) -> list[Weakening]:
     """Every way ``new_cfg_text`` is less strict than ``anchor_cfg_text`` (SPEC 7.2).
 
     Both are repository configs (``None``: no file). A new config that fails to
-    parse or breaks a repository restriction is one ``invalid`` weakening; an
-    anchor config that fails to parse is compared as if absent. Reordering
-    keys, entries or list items, rewording reasons and narrowing ignores are
-    not weakenings.
+    parse or breaks a repository restriction is one ``invalid`` weakening and
+    never an exception; an anchor config that fails to parse is compared as if
+    absent. Reordering keys, entries or list items, rewording reasons and
+    narrowing ignores are not weakenings.
     """
     try:
         old = _repo_text_layer(anchor_cfg_text, "anchor .codeveto.toml", registry)
-    except ConfigError:
+    except Exception:  # an unreadable anchor config is reported by the review itself
         old = Layer(source="anchor .codeveto.toml", kind="repository")
     try:
         new = _repo_text_layer(new_cfg_text, "changed .codeveto.toml", registry)
     except ConfigError as exc:
         return [Weakening("invalid", exc.key or "", str(exc))]
+    except Exception as exc:
+        problem = f"changed .codeveto.toml: cannot be parsed ({type(exc).__name__})"
+        return [Weakening("invalid", "", problem)]
     found: list[Weakening] = []
 
     def on(layer: Layer, meta: RuleMeta) -> bool:
@@ -1039,11 +1190,8 @@ def weakened(
                 kind, what = "ignore-widened-paths", "widened to a new path for"
             else:
                 kind, what = "ignore-added", "newly ignores"
-            found.append(
-                Weakening(
-                    kind, f"ignore[{i}].paths[{j}]", f"{pattern}: {what} {_listed(uncovered)}"
-                )
-            )
+            detail = f"{_escape(pattern, 120)}: {what} {_listed(uncovered)}"
+            found.append(Weakening(kind, f"ignore[{i}].paths[{j}]", detail))
     before_fail, after_fail = old.fail_on or "error", new.fail_on or "error"
     if FAIL_ON_LEVELS.index(after_fail) > FAIL_ON_LEVELS.index(before_fail):
         found.append(
@@ -1063,16 +1211,23 @@ def weakened(
     switched = ai_off(new)
     if switched and not ai_off(old):
         found.append(Weakening("ai-disabled", switched, "the AI pass is turned off"))
+    for name in _AI_BUDGETS:
+        key = f"ai.{name}"
+        default = getattr(_AI_DEFAULTS, name)
+        before_budget, after_budget = old.ai.get(name, default), new.ai.get(name, default)
+        if name in old.ai and name not in new.ai:
+            detail = f"{key} = {before_budget} removed"
+            found.append(Weakening("ai-budget-removed", key, detail))
+        elif _budget_rank(name, after_budget) < _budget_rank(name, before_budget):
+            detail = f"{key} lowered from {before_budget} to {after_budget}"
+            found.append(Weakening("ai-budget-lowered", key, detail))
     for name in _LIMIT_KEYS:
+        key = f"limits.{name}"
         default = getattr(_git.DEFAULT_LIMITS, name)
-        before_limit = old.limits.get(name, default)
-        after_limit = new.limits.get(name, default)
-        if after_limit > before_limit:
-            found.append(
-                Weakening(
-                    "limit-raised",
-                    f"limits.{name}",
-                    f"{name} raised from {before_limit} to {after_limit}",
-                )
-            )
+        before_limit, after_limit = old.limits.get(name, default), new.limits.get(name, default)
+        if name in old.limits and name not in new.limits:
+            found.append(Weakening("limit-removed", key, f"{key} = {before_limit} removed"))
+        elif after_limit > before_limit:
+            detail = f"{key} raised from {before_limit} to {after_limit}"
+            found.append(Weakening("limit-raised", key, detail))
     return found
