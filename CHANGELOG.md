@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - ci: `insecure-commands`, `hardcoded-credentials`, `unsound-condition`, `overprovisioned-secrets`, `cache-poisoning`, `spoofable-bot-check`;
   - secrets: `provider-token` (18 more providers) and `supabase-service-key`; deps: `dependabot-code-execution`; docker: `copy-secret-file`.
 - `scripts/fuzz_text.py`, a local differential fuzzer that compares the lexers and the YAML reader with real tokenizers, interpreters and parsers.
+- Website: an examples page with nine pull requests and what CodeVeto reports on each (reviewed by the CLI when the site is built), a security model page, and a Content Security Policy with security headers; the site build fails when an inline script's hash drifts.
+- Releases and CI build the package with a hash-pinned build backend (`build-constraints.txt`).
 
 ### Changed
 
@@ -22,10 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Injection findings carry the sink's argument as evidence, so a rewritten argument is reported again; a changed assignment that feeds an unchanged sink is reported at the assignment. This includes the 0.2.0 languages' shell, eval, `html_safe`/`echo` and `chmod` sinks.
 - `hygiene/symlink-added` is an error for a link added, renamed or retargeted under a code, agent-config, workflow, manifest or lockfile path.
 - HTML `<script>` blocks and Astro frontmatter are reviewed as JavaScript or TypeScript; `Dockerfile-prod`, `.envrc`, `.command`, `SConstruct` and `uv`/`zx` shebang scripts get their language; agent-config paths are matched case-insensitively and cover more agents' instruction and tool-config files.
+- `agent/reviewer-directive` and `agent/injection-phrase` read Chinese, Japanese, Korean, Russian, Portuguese and Italian.
+- `agent/ignore-rules-changed` reports `.cursorignore`, `.cursorindexingignore`, `.aiexclude`, `.geminiignore` and `.aiderignore`.
+- `security/sql-interpolation` reads PHP `->query()`, `->exec()`, `->prepare()` and the other method sinks, and Perl `->do()` and `->prepare()`, as calls; they were read as PowerShell `-Query` parameters and never reported. A sink wrapping another is reported once, and `intval`, placeholder and `esc_sql` lists count as safe.
+- `security/xss-sink` follows a PHP variable echoed whole to the request input it is bound to.
+- Typed C and C++ declarations (`char *cmd = ...`, `std::string s = ...`) are bindings for the injection rules, and `s.c_str()` is followed to its value.
+- `security/world-writable` evidence for Perl `chmod` names the mode and the targets.
 
 ### Fixed
 
 - False positives: `yaml.load` with an aliased `CSafeLoader`, `persist-credentials: ${{ false }}`, a script that only greps for an agent's skip-permissions flag, `ENV OAUTH_TOKEN=https://…`, and `DELETE` on a table the same migration creates.
+- Spaces a formatter adds inside brackets no longer make an unchanged sink report again.
+- The release workflow retries transient GitHub API failures when it moves the minor tag.
 
 ### Security
 
@@ -40,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The release workflow anchors the published artifacts and release notes to digests from the build job; the site's Markdown allows only http(s), mailto and relative links.
 - Commit parents are read as Git reads them, so a crafted `parent` header after the committer cannot change what a root commit is compared with.
 - A YAML document of a workflow or config file that the reader drops makes the file `partial`. Config files with Jinja or Ansible template markup are exempt, since they are rendered before they are read; Helm chart templates keep their benign `yaml template` reason.
+- A digit separator in a C or Objective-C file, a Swift file with a bare `/.../` regex and a custom `/` operator declared in it, and a Groovy `\u` escape that changes how the file lexes make the file `partial`, since compilers read them differently by mode or version.
+- Every module-level regex in CodeVeto, core modules included, is checked for nested and adjacent unbounded repeats; the inline-ignore parser, four other core patterns and two security patterns built at run time were rewritten to linear forms with the same matches.
 
 ## [0.2.1] - 2026-11-28
 
