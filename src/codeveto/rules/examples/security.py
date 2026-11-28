@@ -671,6 +671,44 @@ EXAMPLES = {
             "    return AutoModel.from_pretrained(model_id)\n",
         ),
     ],
+    "security/host-key-verification-disabled": [
+        bad(
+            "app/deploy.py",
+            "import paramiko\n\n\ndef connect(host):\n"
+            "    client = paramiko.SSHClient()\n"
+            "    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # expect\n"
+            "    client.connect(host)\n",
+        ),
+        bad(
+            "internal/deploy/ssh.go",
+            "package deploy\n\n"
+            "var cfg = &ssh.ClientConfig{\n"
+            '\tUser:            "deploy",\n'
+            "\tHostKeyCallback: ssh.InsecureIgnoreHostKey(),  // expect\n"
+            "}\n",
+        ),
+        bad(
+            "scripts/deploy.sh",
+            "#!/bin/sh\nset -eu\n"
+            'rsync -e "ssh -o StrictHostKeyChecking=no" dist/ deploy@prod.example.com:/srv/  '
+            "# expect\n",
+            note="Common in deploy scripts: a warning asking for a pinned known_hosts.",
+        ),
+        good(
+            "app/deploy.py",
+            "import paramiko\n\n\ndef connect(host):\n"
+            "    client = paramiko.SSHClient()\n"
+            "    client.load_system_host_keys()\n"
+            "    client.set_missing_host_key_policy(paramiko.RejectPolicy())\n"
+            "    client.connect(host)\n",
+        ),
+        good(
+            "scripts/deploy.sh",
+            "#!/bin/sh\nset -eu\n"
+            "ssh -o StrictHostKeyChecking=accept-new deploy@prod.example.com uptime\n",
+            note="accept-new trusts on first use and still rejects changed keys.",
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",

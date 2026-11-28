@@ -4748,6 +4748,206 @@ def model_remote_code(ctx: FileContext) -> Iterator[Hit]:
                 yield hit
 
 
+# --- security/host-key-verification-disabled -----------------------------------------------------
+
+_SSH_NOCHECK = re.compile(
+    r"\bStrictHostKeyChecking\s{0,4}[= ]\s{0,4}[\"']?(?:no|off|false)\b|"
+    r"\bUserKnownHostsFile\s{0,4}[= ]\s{0,4}[\"']?/dev/null\b",
+    re.I,
+)
+_HOSTKEY_POLICIES = frozenset({"AutoAddPolicy", "WarningPolicy"})
+
+
+def _py_ssh_nocheck(call: ast.Call, env: _PyEnv, module: dict[str, ast.expr]) -> bool:
+    """Does a string argument (or list element) of the call turn ssh host key checks off?"""
+    values: list[ast.AST] = []
+    for arg in [*call.args, *(k.value for k in call.keywords)][:16]:
+        for v in _py_values(arg, env, module):
+            values.extend(v.elts[:64] if isinstance(v, (ast.List, ast.Tuple)) else [v])
+    texts = [t for t in (_py_str(v) for v in values) if t is not None]
+    if not any(_SSH_NOCHECK.search(t) for t in texts):
+        return False
+    return not _local_only(" ".join(texts))
+
+
+def _hostkey_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    module = _py_module_values(tree)
+    pysftp = "pysftp" in f.source
+    found: list[tuple[ast.AST, str, str, bool]] = []
+    for call, env in _py_scoped_calls(tree):
+        if not _py_touches(f, call):
+            continue
+        func = call.func
+        if isinstance(func, ast.Attribute) and func.attr == "set_missing_host_key_policy":
+            for arg in call.args[:1]:
+                for v in _py_values(arg, env, module):
+                    target = v.func if isinstance(v, ast.Call) else v
+                    name = (_py_dotted(target) or "").rsplit(".", 1)[-1]
+                    if name in _HOSTKEY_POLICIES:
+                        found.append(
+                            (call, f"SSH client accepts any host key ({name})", name, False)
+                        )
+                        break
+            continue
+        qual = _py_qual(func, imports) or ""
+        known = _py_kw(call, "known_hosts")
+        if qual.startswith("asyncssh.") and known is not None and _py_is_const(known, None):
+            found.append(
+                (call, "asyncssh connects without checking host keys", "known_hosts=None", False)
+            )
+            continue
+        if _py_ssh_nocheck(call, env, module):
+            found.append(
+                (call, "ssh runs without host key checks", "StrictHostKeyChecking=no", True)
+            )
+    for node in ast.walk(tree):
+        if (
+            pysftp
+            and isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Attribute)
+            and node.targets[0].attr == "hostkeys"
+            and _py_is_const(node.value, None)
+            and _py_touches(f, node)
+        ):
+            found.append(
+                (node, "pysftp connects without checking host keys", "hostkeys = None", False)
+            )
+    for at, message, evidence, weak in found:
+        hit = _py_hit(f, at, message, evidence, weak=weak)
+        if hit is not None:
+            yield hit
+
+
+_HOSTKEY_PATS = (
+    _Pat(
+        _PY,
+        re.compile(
+            r"\.\s*set_missing_host_key_policy\s*\(\s*(?:[\w.]{0,60}\.)?(?:AutoAddPolicy|WarningPolicy)\b"
+        ),
+        "SSH client accepts any host key",
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\bssh\s*\.\s*InsecureIgnoreHostKey\s*\(|\bHostKeyCallback\s*:\s*func\s*\([^)]{0,200}\)\s*error\s*\{\s*return\s+nil\s*;?\s*\}"
+        ),
+        "SSH client accepts any host key",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\b(?:setConfig|put|setProperty)\s*\(\s*\"StrictHostKeyChecking\"\s*,\s*\"(?:no|off)\"\s*\)"
+        ),
+        "SSH client accepts any host key",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\bAcceptAllServerKeyVerifier\b|\bPromiscuousVerifier\s*\("),
+        "SSH client accepts any host key",
+        check=_not_import,
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bhostVerifier\s*:\s*(?:(?:async\s+)?(?:\([^)]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:true\b|\{\s*return\s+true\s*;?\s*\})|function\s*[\w$]{0,40}\s*\([^)]{0,80}\)\s*\{\s*return\s+true\s*;?\s*\})"
+        ),
+        "SSH client accepts any host key",
+    ),
+)
+
+
+def _hostkey_strings(f: _File) -> Iterator[Hit]:
+    """``StrictHostKeyChecking=no`` in string literals of code (ssh argv, options)."""
+    for stmt in f.statements():
+        view = f.view(stmt)
+        if _local_only(view.text):
+            continue
+        for span in view.strings:
+            content = f.content(span)
+            m = _SSH_NOCHECK.search(content)
+            if m:
+                hit = f.stmt_hit(
+                    view,
+                    span.content_start - stmt.start + m.start(),
+                    "ssh runs without host key checks",
+                    "StrictHostKeyChecking=no",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+                break
+
+
+@rule(
+    id="security/host-key-verification-disabled",
+    severity="error",
+    title="SSH host key verification disabled",
+    languages=_CODE | _SHELL | {"dockerfile", "yaml"},
+    rationale=(
+        "An SSH client that accepts any host key lets anyone on the network path pose as the "
+        "server and read the credentials and data sent to it."
+    ),
+    hint=(
+        "Load known host keys (pinned with ssh-keyscan and a checked fingerprint) or use "
+        "StrictHostKeyChecking=accept-new."
+    ),
+    tags={"security", "cwe-295", "cwe-322"},
+)
+def host_key_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
+    """SSH clients told to accept any host key.
+
+    Error: paramiko ``set_missing_host_key_policy(AutoAddPolicy())`` or
+    ``WarningPolicy`` (class or instance, also through a variable),
+    ``asyncssh.connect(..., known_hosts=None)``, pysftp ``hostkeys = None``;
+    Go ``ssh.InsecureIgnoreHostKey()`` and a ``HostKeyCallback`` that only
+    returns ``nil``; JSch ``StrictHostKeyChecking`` set to ``no``, MINA
+    ``AcceptAllServerKeyVerifier``, sshj ``PromiscuousVerifier``; ssh2
+    ``hostVerifier`` that only returns ``true``. Warning:
+    ``StrictHostKeyChecking=no`` or ``UserKnownHostsFile=/dev/null`` in
+    shell files, Dockerfile ``RUN``, workflow ``run:`` scripts (also inside
+    ``GIT_SSH_COMMAND`` or written to an ssh config) and in string literals
+    of code (ssh argv lists).
+
+    Ignores: ``RejectPolicy``, ``StrictHostKeyChecking=accept-new`` (trust on
+    first use), commands aimed only at ``localhost``/``127.0.0.1``, and
+    ``import`` lines.
+    """
+    f = _File(ctx)
+    if f.lang in ("shell", "dockerfile", "yaml"):
+        if f.lang == "yaml" and ctx.file_class != "workflow":
+            return
+        for u in _sh_units(f):
+            if _local_only(u.text):
+                continue
+            m = _SSH_NOCHECK.search(u.text)
+            if m:
+                hit = _sh_hit(
+                    f,
+                    u,
+                    m.start(),
+                    "ssh runs without host key checks",
+                    "StrictHostKeyChecking=no",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+        return
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _hostkey_python(f, tree)
+            return
+    errors = list(_scan(f, _HOSTKEY_PATS))
+    yield from errors
+    done = {h.line for h in errors}
+    for hit in _hostkey_strings(f):
+        if hit.line not in done:
+            yield hit
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------
