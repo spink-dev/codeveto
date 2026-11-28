@@ -529,6 +529,9 @@ def test_local_action_in_a_codeveto_directory_and_repeated_steps() -> None:
         ("*.ipynb -diff\n", None, [(1, "new", "error")]),
         ("vendor/** linguist-vendored\n", None, [(1, "new", "warning")]),
         ("lib/** linguist-vendored=true\n", None, [(1, "new", "error")]),
+        # Precision audit (legacy code): package archives are binary assets.
+        ("*.crate binary\n", None, [(1, "new", "warning")]),
+        ("*.rs binary\n", None, [(1, "new", "error")]),
     ],
 )
 def test_gitattributes_lines(new: str, old: str | None, hits: list[tuple[int, str, str]]) -> None:
@@ -570,6 +573,27 @@ def test_codeowners_in_an_unknown_place_is_silent() -> None:
 )
 def test_suppression_comments(path: str, text: str) -> None:
     assert [h[2] for h in _hits("suppression-added", path, text)] == ["warning"]
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        # Precision audit: dense, deliberate suppressions are notes, not warnings.
+        ("tests/test_a.py", "f(1)  # type: ignore[arg-type]\n"),
+        ("dist/bundle.js", "// eslint-disable-next-line no-console\nconsole.log(1);\n"),
+        ("vendor/lib/a.go", "x := f() //nolint:errcheck\n"),
+        ("src/A.java", '@SuppressWarnings("unchecked")\nclass A {}\n'),
+        ("src/a.kt", '@Suppress("UNCHECKED_CAST")\nfun f() {}\n'),
+        ("src/lib.rs", "#[allow(non_camel_case_types)]\npub struct stat {}\n"),
+    ],
+)
+def test_specific_or_test_suppressions_are_notes(path: str, text: str) -> None:
+    assert [h[2] for h in _hits("suppression-added", path, text)] == ["note"]
+
+
+def test_codeveto_ignore_in_a_test_file_stays_a_warning() -> None:
+    text = "x = 1  # codeveto-ignore: python/print-call -- demo\n"
+    assert [h[2] for h in _hits("suppression-added", "tests/test_a.py", text)] == ["warning"]
 
 
 def test_suppression_unchanged_comment_on_an_edited_line_is_not_reported() -> None:

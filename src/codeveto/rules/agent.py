@@ -46,6 +46,7 @@ from codeveto.worktree import FLAG_IGNORED_LOCALLY
 from codeveto.yamlish import YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq, to_python
 
 WARNING = Severity.WARNING
+NOTE = Severity.NOTE
 
 # --- Shared helpers -------------------------------------------------------------------
 
@@ -2609,6 +2610,9 @@ _ASSET_EXTENSIONS = frozenset(
         "ear",
         "whl",
         "egg",
+        "crate",
+        "gem",
+        "nupkg",
         "woff",
         "woff2",
         "ttf",
@@ -2775,6 +2779,12 @@ _SUPPRESSION = re.compile(
     r"|gitleaks:allow|pragma:[ \t]?allowlist[ \t]+secret|yamllint[ \t]+disable)(?![\w-])",
     re.IGNORECASE,
 )
+_QUIET_SUPPRESSION_CLASSES = frozenset({"test", "docs", "generated", "vendored", "minified"})
+_BROAD_ANNOTATION = re.compile(
+    r"^#[ \t]*!|^@file:|\b(?:warnings|clippy::all|clippy::pedantic|clippy::restriction)\b"
+    r"|\"all\""
+)
+"""Classes where a suppression comment with no finding next to it is only a note."""
 _CODE_SUPPRESSION = {
     "rust": re.compile(r"#!?\[[ \t]*allow[ \t]*\("),
     "java": re.compile(r"@SuppressWarnings[ \t]*\("),
@@ -2795,7 +2805,12 @@ _CODE_SUPPRESSION = {
         "@ts-expect-error, @ts-nocheck, nolint, shellcheck disable, NOSONAR, nosec, "
         "gitleaks:allow and similar, plus Rust #[allow(...)] and Java/Kotlin @Suppress "
         "annotations) is a warning: once merged, an unchanged ignore can waive later "
-        "changes to the same line."
+        "changes to the same line. It is a note for a comment in a test, documentation, "
+        "generated, vendored or minified file, and for an annotation that names specific "
+        "lints on one item, which code bases use on purpose and densely (10 per 1,000 lines "
+        "of Cargo registry crates; rust/allow-attribute also shows each Rust one). "
+        "codeveto-ignore, and module- or file-wide or catch-all annotations (#![allow], "
+        '@file:Suppress, warnings, clippy::all, "all"), stay warnings.'
     ),
     hint="Fix the finding instead, or record a reviewed exception in the trusted config.",
     tags={"agent", "suppression"},
@@ -2818,12 +2833,13 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
             reported.add(line)
             tail = content[m.start() : m.start() + 80].split("--", 1)[0]
             directive = " ".join(tail.split()).lower()
+            own = directive.startswith("codeveto-ignore")
             yield Hit(
                 line,
                 column=offset - index.line_start(line) + 1,
                 message=f"Suppression comment: {_short(m.group(), 40)}",
                 evidence=directive,
-                severity=WARNING,
+                severity=NOTE if quiet and not own else WARNING,
             )
     pattern = _CODE_SUPPRESSION.get(ctx.language)
     if pattern is None:
@@ -2838,12 +2854,13 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
         if m is not None:
             close = window.find(")", m.end())
             evidence = window[m.start() : close + 1 if close >= 0 else m.end() + 60]
+            evidence = " ".join(evidence.split())
             yield Hit(
                 number,
                 column=window.column(m.start()),
                 message=f"Suppression attribute: {_short(m.group(), 40)}",
-                evidence=" ".join(evidence.split()),
-                severity=WARNING,
+                evidence=evidence,
+                severity=WARNING if _BROAD_ANNOTATION.search(evidence) else NOTE,
             )
 
 
