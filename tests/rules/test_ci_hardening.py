@@ -578,3 +578,12 @@ def test_alias_bomb_makes_the_file_partial() -> None:
     text = "on: push\n" + "\n".join(rows) + "\njobs:\n  j:\n    steps: *a6\n"
     result = _review(FileChange.from_texts(WF, None, text))
     assert any(c.status.value == "partial" for c in result.coverage)
+
+
+def test_powershell_on_a_windows_runner_writes_env_file() -> None:
+    text = (
+        "on: issues\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: windows-latest\n"
+        "    steps:\n      - env:\n          T: ${{ github.event.issue.title }}\n"
+        '        run: |\n          "TITLE=$env:T" | Out-File -FilePath $env:GITHUB_ENV -Append\n'
+    )
+    assert _hits(text, SI) == [(11, "error")]

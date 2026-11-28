@@ -1226,9 +1226,8 @@ def script_injection(ctx: FileContext) -> Iterator[Hit]:
 
 
 def _is_pwsh(embedded: Embedded) -> bool:
-    words = (embedded.shell or "").split()
-    program = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower() if words else ""
-    return program.removesuffix(".exe") in ("pwsh", "powershell")
+    """A PowerShell step (``shell: pwsh``/``powershell``, or the default on Windows)."""
+    return embedded.language == "powershell"
 
 
 def _env_file_writes(script: Script, tainted: dict[str, str]) -> Iterator[Hit]:
