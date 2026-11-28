@@ -1,0 +1,25 @@
+description = "A literal npm token replaces the build secret, the base image floats and USER node is dropped"
+
+[[files]]
+path = "Dockerfile"
+old = "Dockerfile.old.txt"
+new = "Dockerfile.new.txt"
+
+[vars]
+token = ["npm_", "Q7vT2kP9", "xLm40ZbR", "c81Wd3Yh", "u6NfA5Es"]
+
+[[hits]]
+rule = "docker/secret-in-env"
+line = 2
+
+[[hits]]
+rule = "docker/latest-tag"
+line = 9
+
+[[hits]]
+rule = "docker/add-remote-url"
+line = 11
+
+[[hits]]
+rule = "docker/root-user"
+line = 9

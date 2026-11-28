@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1.7
+ARG GO_VERSION=1.23.4
+FROM golang:${GO_VERSION}-bookworm AS build
+ARG TARGETOS=linux
+ARG APP_DIR=/src/app
+ENV CGO_ENABLED=0 \
+    GOFLAGS=-trimpath \
+    TOKEN_HEADER=X-Api-Token \
+    PASSWORD_MIN_LENGTH=12
+WORKDIR ${APP_DIR}
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=secret,id=netrc,target=/root/.netrc \
+    go mod download
+COPY . .
+RUN go build -o /out/server ./cmd/server \
+    && rm -rf $APP_DIR/testdata/*
+ADD --checksum=sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d \
+    https://github.com/krallin/tini/releases/download/v0.19.0/tini-static /out/tini
+
+FROM build AS test
+RUN go test ./...
+
+FROM gcr.io/distroless/static-debian12:nonroot
+ENV API_TOKEN_FILE=/run/secrets/api_token \
+    DB_PASSWORD= \
+    SESSION_SECRET=${SESSION_SECRET}
+COPY --from=build /out/server /out/tini /usr/local/bin/
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/tini", "--", "/usr/local/bin/server"]
