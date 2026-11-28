@@ -141,8 +141,8 @@ Same worker rules as phase B. Corpora live outside the repository in the orchest
 | P4 | 0.2.1: `_Pragma` and `__pragma` suppressions (done) | Medium | F7 |
 | P5 | 0.2.1: Jenkins values through local variables (done) | Medium | F7 |
 | P6 | 0.2.1: reject adjacent unbounded repeats in rule regexes (done) | Careful | P1-P5 |
-| P7 | 0.2.1: rehearse the merge into `lang` on `merge-0.2.1` | Careful | P6 |
-| P8 | Release 0.2.1 | orchestrator | P7 |
+| P7 | 0.2.1: rehearse the merge into `lang` on `merge-0.2.1` (done) | Careful | P6 |
+| P8 | Release 0.2.1 (done) | orchestrator | P7 |
 
 ### Phase F catalogue (E error, W warning, N note)
 
