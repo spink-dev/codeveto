@@ -31,8 +31,9 @@ from __future__ import annotations
 
 import ast
 import bisect
-import itertools
+import hashlib
 import re
+import warnings
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -167,12 +168,21 @@ class _File:
         evidence: str,
         *,
         weak: bool = False,
+        name_sink: bool = False,
     ) -> Hit | None:
+        """A hit at the first changed line of ``ranges`` (the sink's range first).
+
+        With ``name_sink``, a hit anchored outside the sink's own range (on a
+        changed binding the sink reads) says on which line the sink is.
+        """
         line, column = self.ctx.line_index.position(offset)
         at = self.anchor(line, ranges)
         if at is None:
             return None
         col = column if at == line else None
+        lo, hi = ranges[0]
+        if name_sink and not lo <= at <= hi:
+            message = f"{message} (sink on line {line})"
         if self.ctx.file_class in _CAPPED_CLASSES or self.ctx.in_test_region(at):
             weak = True
         return Hit(
@@ -235,14 +245,51 @@ def _split(code: str, lo: int, hi: int) -> list[tuple[int, int]]:
     return [(a, b) for a, b in out if code[a:b].strip()]
 
 
-def _call_args(f: _File, view: _View, open_index: int) -> tuple[int, list[tuple[int, int]]] | None:
-    """``(close, args)`` of the call whose ``(`` is at ``open_index`` in the view."""
+def _call_args(
+    f: _File, view: _View, open_index: int, *, strict: bool = True
+) -> tuple[int, list[tuple[int, int]]] | None:
+    """``(close, args)`` of the call whose ``(`` is at ``open_index`` in the view.
+
+    A sink call that does not close inside its statement (a statement split
+    at 64 lines, or at a block the splitter could not keep inside the call)
+    cannot be read, so it sets ``f.incomplete`` (unless ``strict`` is off, for
+    an unchanged statement read only for its bindings): the rule then reports
+    the file as partly checked instead of passing it silently.
+    """
     close = _close(view.code, open_index)
     if close is None:
-        if view.stmt.truncated:
+        if not view.stmt.truncated:
+            head = _callback_head(view.code, open_index)
+            if head is not None:
+                return head
+        if strict or view.stmt.truncated:
             f.incomplete = True
         return None
     return close, _split(view.code, open_index + 1, close)
+
+
+_CALLBACK = re.compile(
+    r"\s*(?:async\s+)?(?:function\b[^(){};]{0,80}\([^()]{0,400}\)|\([^()]{0,400}\)|"
+    r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\))"
+    r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:=>|->)?\s*[^(){};=]{0,80}\{\s*\Z"
+)
+
+
+def _callback_head(code: str, open_index: int) -> tuple[int, list[tuple[int, int]]] | None:
+    """A call whose last argument is a callback block the statement ends in.
+
+    ``exec(cmd, (err, out) => {`` ends its statement at the block, so the call
+    does not close there; its arguments before the callback are all known,
+    and the callback's body cannot hold them. Returns the comma before the
+    callback as the "close" and the arguments before it.
+    """
+    args = _split(code, open_index + 1, len(code))
+    if not args:
+        return None
+    last = args[-1][0]
+    if not _CALLBACK.match(code, last):
+        return None
+    return last - 1, args[:-1]
 
 
 @dataclass(slots=True)
@@ -259,6 +306,17 @@ class _Expr:
 _CONST_PATH = re.compile(
     r"\A\s*(?:[A-Za-z_$][\w$]{0,63}\s*\.\s*){0,6}_{0,2}[A-Z][A-Z0-9_]{1,63}\s*\Z"
 )
+_INPUT_ROOT = re.compile(
+    r"\A\s*(?:this\s*\.\s*)?(?:req|request|ctx|context|params|query|body|args|argv|opts|options|"
+    r"input|inputs|event|evt|payload|form|headers|cookies|data|props|r|c|call)\s*\??\."
+)
+
+
+def _const_path(path: str) -> bool:
+    """An upper-case name or attribute (``CONFIG.DIR``), not one of input (``req.query.DIR``)."""
+    return bool(_CONST_PATH.match(path)) and not _INPUT_ROOT.match(path)
+
+
 _NUMERIC_EXPR = re.compile(
     r"\A\s*(?:\d{1,20}|(?:int|float|len|bool|Number|parseInt|parseFloat|BigInt)\s*\(.{0,300}\))\s*\Z",
     re.S,
@@ -270,9 +328,7 @@ _PLACEHOLDER_EXPR = re.compile(
 
 def _safe_interp(code: str) -> bool:
     """An interpolated value that cannot inject: a constant, a number, placeholders."""
-    return bool(
-        _CONST_PATH.match(code) or _NUMERIC_EXPR.match(code) or _PLACEHOLDER_EXPR.search(code)
-    )
+    return bool(_const_path(code) or _NUMERIC_EXPR.match(code) or _PLACEHOLDER_EXPR.search(code))
 
 
 def _expr(f: _File, view: _View, a: int, b: int) -> _Expr:
@@ -315,7 +371,24 @@ def _expr(f: _File, view: _View, a: int, b: int) -> _Expr:
     parts.append(tail)
     if _value_names(tail) and strings:
         contexts.append(_context(seen))
-    return _Expr("".join(parts), " ".join(literal), strings, contexts)
+    rest = "".join(parts)
+    if f.lang in _JS:
+        rest = _strip_ts(rest, f.lang == "typescript" and not f.ctx.path.endswith("x"))
+    return _Expr(rest, " ".join(literal), strings, contexts)
+
+
+_TS_AS = re.compile(
+    r"\s(?:as|satisfies)\s+(?:const\b|[A-Za-z_$][\w$.]{0,63}(?:\s{0,4}<[^<>()\n]{0,80}>)?"
+    r"(?:\s{0,4}\[\s{0,4}\]){0,2})"
+)
+_TS_BANG = re.compile(r"(?<=[\w$\])])!(?!=)")
+_TS_PREFIX = re.compile(r"\A\s*<[A-Za-z_$][\w$.]{0,63}(?:\[\])?>\s*")
+
+
+def _strip_ts(rest: str, angle: bool) -> str:
+    """TypeScript type assertions dropped: ``x as string``, ``x!``, ``<string>x``."""
+    rest = _TS_BANG.sub("", _TS_AS.sub("", rest))
+    return _TS_PREFIX.sub("", rest) if angle else rest
 
 
 _SQL_VALUE_POSITION = re.compile(
@@ -408,7 +481,7 @@ def _value_names(rest: str) -> list[str]:
     for m in _PATH.finditer(rest):
         path = m.group(0)
         last = re.split(r"\s*(?:\?\.|\.|::|->)\s*", path)[-1]
-        if _CONST_PATH.match(path) or path in _NOT_VALUES or last in _NOT_VALUES:
+        if _const_path(path) or path in _NOT_VALUES or last in _NOT_VALUES:
             continue
         before = rest[: m.start()].rstrip()
         if before.endswith(".") and before[:-1].rstrip()[-1:] in (_S, _I, _T, ")"):
@@ -432,6 +505,8 @@ def _kind(e: _Expr) -> str | None:
         return "interpolation"
     if not _value_names(rest):
         return None
+    if _S in rest and _ARRAY_JOIN.match(rest):
+        return "array join"
     if _S in rest:
         if re.search(r"\x01\s*%", rest):
             return "%-formatting" if _STR_VERB.search(e.literal) else None
@@ -448,10 +523,55 @@ def _kind(e: _Expr) -> str | None:
         return "expression"
     if _SIMPLE_PATH.match(rest):
         return "variable"
+    if _CALL_RESULT.match(rest):
+        return "call result"
     return "expression"
 
 
-_BUILT = frozenset({"interpolation", "concatenation", "%-formatting", ".format()", "format call"})
+_ARRAY_JOIN = re.compile(r"\A\s*\[[^;]{0,4000}\]\s*\.\s*join\s*\(")
+_CALL_RESULT = re.compile(
+    r"\A\s*(?:new\s+)?[A-Za-z_$][\w$]{0,63}(?:\s{0,4}\??\.\s{0,4}[A-Za-z_$][\w$]{0,63}){0,8}\s*\("
+)
+_BUILT = frozenset(
+    {"interpolation", "concatenation", "%-formatting", ".format()", "format call", "array join"}
+)
+_COMPUTED = frozenset({"call result", "expression"})
+"""Non-literal values that are neither built strings nor plain variables."""
+
+
+_LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_.~-]{20,400}")
+
+
+def _short_hash(text: str) -> str:
+    return "#" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:10]
+
+
+def _arg_key(text: str) -> str:
+    """A sink argument as evidence: whitespace collapsed, secret-looking runs hashed, bounded.
+
+    Evidence is a finding's identity for the introduced-only filter, so a
+    changed argument reports again while re-indenting does not. Long runs
+    holding letters and digits (tokens, keys) are replaced by a short hash
+    so no secret reaches the evidence, and a long argument is cut at a space
+    (never inside a word) with a hash of the whole.
+    """
+    text = " ".join(text.split())
+
+    def token(m: re.Match[str]) -> str:
+        run = m.group(0)
+        mixed = any(c.isdigit() for c in run) and any(c.isalpha() for c in run)
+        return _short_hash(run) if mixed or len(run) >= 40 else run
+
+    text = _LONG_TOKEN.sub(token, text)
+    if len(text) <= 120:
+        return text
+    cut = text.rfind(" ", 0, 100)
+    head = text[:cut] if cut >= 20 else ""
+    return f"{head} {_short_hash(text)}".strip()
+
+
+def _evidence(name: str, kind: str, arg: str) -> str:
+    return f"{name}({kind}): {_arg_key(arg)}"
 
 
 # --- Statement walk with simple bindings ---------------------------------------------------------
@@ -524,16 +644,23 @@ def _walk(f: _File) -> Iterator[tuple[Statement, _Env]]:
         yield from _walk_python(f, env)
         return
     depth = 0
+    pattern: list[str] | None = None  # names of a destructuring pattern split over statements
     for stmt in f.ctx.statements():
         yield stmt, env
         code = stmt.masked
+        closing = None
+        if pattern is not None:
+            closing = _DESTRUCTURE_END.match(code)
+            if closing is None:
+                pattern.extend(_pattern_names(code)[:64])
+                pattern = pattern if len(pattern) < 256 else None
         m = _C_ASSIGN.match(code)
         if m and not _CONTROL.match(code):
             end = len(code.rstrip().rstrip(";"))
             piece = _Piece(stmt, m.end(), max(end, m.end()))
             declared = code.lstrip().split(None, 1)[0] in ("const", "let", "var", "val", "final")
             env.bind(m.group(1), piece, m.group(2) == "+=", declared or m.group(2) == ":=")
-        else:
+        elif not _bind_destructured(env, stmt) and not _bind_builder(f, env, stmt):
             d = _C_DECL.match(code)
             if d:
                 env.bind(d.group(1), None, False, True)
@@ -549,6 +676,75 @@ def _walk(f: _File) -> Iterator[tuple[Statement, _Env]]:
             head = code.split("(", 1)[0]
             env.funcs.append((new_depth, tuple(_WORD.findall(head))))
         depth = new_depth
+        if closing is not None and pattern is not None:
+            # const {\n a,\n b\n} = src: the splitter reads a block; bind once it closes.
+            end = max(len(code.rstrip().rstrip(";")), closing.end())
+            piece = _Piece(stmt, closing.end(), end)
+            for name in pattern:
+                env.bind(name, piece, False, True)
+            pattern = None
+        elif _DESTRUCTURE_OPEN.match(code):
+            pattern = []
+
+
+_C_DESTRUCTURE = re.compile(r"\A\s*(?:export\s+)?(?:const|let|var)\s+(?=[{\[])")
+_BUILDER_WRITE = re.compile(r"\A\s*([A-Za-z_]\w{0,63})\s*\.\s*WriteString\s*\(")
+
+
+_DESTRUCTURE_OPEN = re.compile(r"\A\s*(?:export\s+)?(?:const|let|var)\s+\{\s*\Z")
+_DESTRUCTURE_END = re.compile(r"\A\s*\}\s*(?::\s*[^=]{1,200}?)?=(?![=>])")
+
+
+def _pattern_names(code: str) -> list[str]:
+    """Local names in a slice of a destructuring pattern (``a``, ``b: c``, ``d = 1``, ``...e``)."""
+    names = []
+    for part in code.split(","):
+        part = part.strip().removeprefix("...")
+        if ":" in part:
+            part = part.split(":", 1)[1]
+        part = part.split("=", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", part):
+            names.append(part)
+    return names
+
+
+def _bind_destructured(env: _Env, stmt: Statement) -> bool:
+    """``const { a, b: c } = src`` / ``const [a, b] = src``: each local name holds ``src``."""
+    code = stmt.masked
+    m = _C_DESTRUCTURE.match(code)
+    if not m:
+        return False
+    close = _close(code, m.end())
+    if close is None:
+        return False
+    eq = re.match(r"\s*(?::\s*[^=]{1,200}?)?=(?![=>])", code[close + 1 :])
+    if eq is None:
+        return False
+    start = close + 1 + eq.end()
+    end = max(len(code.rstrip().rstrip(";")), start)
+    piece = _Piece(stmt, start, end)
+    for a, b in _split(code, m.end() + 1, close)[:64]:
+        part = code[a:b].strip().removeprefix("...")
+        if ":" in part:
+            part = part.split(":", 1)[1]
+        part = part.split("=", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", part):
+            env.bind(part, piece, False, True)
+    return True
+
+
+def _bind_builder(f: _File, env: _Env, stmt: Statement) -> bool:
+    """Go ``b.WriteString(x)``: ``b.String()`` holds every piece written, in order."""
+    if f.lang != "go":
+        return False
+    m = _BUILDER_WRITE.match(stmt.masked)
+    if not m:
+        return False
+    close = _close(stmt.masked, m.end() - 1)
+    if close is None:
+        return False
+    env.bind(f"{m.group(1)}.String()", _Piece(stmt, m.end(), close), True, False)
+    return True
 
 
 def _python_functions(f: _File) -> list[tuple[int, int, str]]:
@@ -596,18 +792,71 @@ def _binding_exprs(f: _File, pieces: list[_Piece]) -> list[_Expr]:
 # --- Python AST helpers --------------------------------------------------------------------------
 
 
-_LONE_CR = re.compile(r"\r(?!\n)")
-
-
 def _py_tree(f: _File) -> ast.Module | None:
-    """The new side's AST, or ``None`` when absent or its lines would not match Git's."""
+    """The new side's AST with Git's line numbers, or ``None`` when it does not parse.
+
+    Python reads a lone CR as a line break, Git does not: in a file holding
+    one, the AST is parsed again and every position mapped back to Git's
+    lines, so code after a lone CR (hidden in a comment) is still read.
+    """
     tree = f.ctx.python_ast
-    if tree is None or _LONE_CR.search(f.source):
+    if tree is None or f.source.count("\r") == f.source.count("\r\n"):
+        return tree
+    cached = f.__dict__.get("_lone_cr_tree", False)
+    if cached is False:
+        cached = _py_reparse_lone_cr(f.source)
+        f.__dict__["_lone_cr_tree"] = cached
+    return cached
+
+
+def _py_reparse_lone_cr(source: str) -> ast.Module | None:
+    text = source.removeprefix("\ufeff")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
+    py_starts = [0]
+    git_starts = [0]
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            py_starts.append(i + 1)
+            git_starts.append(i + 1)
+        elif c == "\r" and not text.startswith("\n", i + 1):
+            py_starts.append(i + 1)
+        i += 1
+
+    def remap(line: int, col: int) -> tuple[int, int]:
+        if not 0 < line <= len(py_starts):
+            return line, col
+        start = py_starts[line - 1]
+        g = bisect.bisect_right(git_starts, start) - 1
+        prefix = text[git_starts[g] : start].encode("utf-8", "surrogatepass")
+        return g + 1, len(prefix) + col
+
+    for node in ast.walk(tree):
+        lineno = getattr(node, "lineno", None)
+        if lineno is None:
+            continue
+        node.lineno, node.col_offset = remap(lineno, node.col_offset)  # type: ignore[attr-defined]
+        end = getattr(node, "end_lineno", None)
+        if end is not None:
+            node.end_lineno, node.end_col_offset = remap(end, node.end_col_offset or 0)  # type: ignore[attr-defined]
     return tree
 
 
+_PY_IMPORTERS = frozenset({"__import__", "importlib.import_module", "import_module"})
+
+
 def _py_dotted(node: ast.AST) -> str | None:
+    """``a.b.c`` of a name or attribute chain; module lookups by a literal name resolved.
+
+    ``__import__("os")``, ``importlib.import_module("os")`` and
+    ``getattr(os, "system")`` read as ``os`` and ``os.system``.
+    """
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
@@ -618,7 +867,18 @@ def _py_dotted(node: ast.AST) -> str | None:
     if isinstance(node, ast.Call):
         inner = _py_dotted(node.func)
         if inner is not None:
-            parts.append(inner + "()")
+            literal = _py_str(node.args[0]) if node.args else None
+            if inner in _PY_IMPORTERS and literal and len(node.args) == 1:
+                module = literal.split(".", 1)[0] if inner == "__import__" else literal
+                parts.append(module)
+            elif inner == "getattr" and len(node.args) == 2:
+                attr = _py_str(node.args[1])
+                owner = _py_dotted(node.args[0])
+                if attr is None or owner is None or not attr.isidentifier():
+                    return None
+                parts.append(f"{owner}.{attr}")
+            else:
+                parts.append(inner + "()")
             return ".".join(reversed(parts))
     return None
 
@@ -638,6 +898,40 @@ def _py_imports(tree: ast.Module) -> dict[str, str]:
             for a in node.names:
                 names[a.asname or a.name] = f"{node.module}.{a.name}"
     return names
+
+
+def _py_star_imports(tree: ast.Module) -> tuple[str, ...]:
+    """Modules imported with ``from m import *``, in order."""
+    return tuple(
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and node.module
+        and not node.level
+        and any(a.name == "*" for a in node.names)
+    )
+
+
+def _py_quals(
+    func: ast.AST, imports: dict[str, str], env: _PyEnv, stars: tuple[str, ...] = ()
+) -> list[str]:
+    """Qualified names a callee may stand for: imports, a name bound to a module attribute
+    (``run = subprocess.run``, ``evaluate = eval``) and star imports."""
+    if isinstance(func, ast.Name):
+        values = env.get(func.id) or []
+        if len(values) == 1 and isinstance(values[0], (ast.Name, ast.Attribute, ast.Call)):
+            target = values[0]
+            if not (isinstance(target, ast.Name) and target.id == func.id):
+                aliased = _py_qual(target, imports)
+                if aliased is not None and not aliased.endswith(")"):
+                    return [aliased]
+    qual = _py_qual(func, imports)
+    if qual is None:
+        return []
+    head = qual.split(".", 1)[0]
+    if head in imports or not stars:
+        return [qual]
+    return [qual, *(f"{m}.{qual}" for m in stars)]
 
 
 def _py_qual(func: ast.AST, imports: dict[str, str]) -> str | None:
@@ -709,26 +1003,45 @@ _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _PyEnv = dict[str, list[ast.expr]]
 
 
+def _py_params(scope: ast.AST) -> set[str]:
+    args = getattr(scope, "args", None)
+    if not isinstance(args, ast.arguments):
+        return set()
+    names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    names.update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
+    return names
+
+
 def _py_scoped_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _PyEnv]]:
     """Every call with the simple-name bindings made before it in its scope.
 
     A scope is the module, a function, a lambda or a class body. Assignments
     are read in source order (branches are not told apart); ``x += y`` adds
     ``y`` to ``x``'s values; any other binding of a name (loop targets,
-    ``with ... as``, tuple unpacking) forgets it.
+    ``with ... as``, tuple unpacking) forgets it. A function, lambda or class
+    body also sees the module's bindings (their final values) for every name
+    it does not bind itself, as Python resolves globals.
     """
     pending: list[ast.AST] = [tree]
+    module: _PyEnv = {}
     while pending:
         scope = pending.pop()
         events: list[tuple[tuple[int, int], int, ast.AST]] = []
         targets: set[int] = set()
+        local = _py_params(scope)
         stack = list(ast.iter_child_nodes(scope))
         while stack:
             node = stack.pop()
             if isinstance(node, _SCOPE_NODES):
                 pending.append(node)
+                if not isinstance(node, ast.Lambda):
+                    local.add(node.name)
                 continue
             stack.extend(ast.iter_child_nodes(node))
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                local.add(node.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                local.update((a.asname or a.name).split(".", 1)[0] for a in node.names)
             if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
                 end = (node.end_lineno or node.lineno, node.end_col_offset or 0)
                 events.append((end, 1, node))
@@ -739,7 +1052,7 @@ def _py_scoped_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _PyEnv]]:
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 events.append(((node.lineno, node.col_offset), 2, node))
         events.sort(key=lambda e: (e[0], e[1]))
-        env: _PyEnv = {}
+        env: _PyEnv = {} if scope is tree else {k: v for k, v in module.items() if k not in local}
         for _, kind, node in events:
             if kind == 0:
                 yield node, env  # type: ignore[misc]
@@ -759,6 +1072,8 @@ def _py_scoped_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _PyEnv]]:
                     env[name] = [*env[name][:15], node.value]
                 else:
                     env.pop(name, None)
+        if scope is tree:
+            module = dict(env)
 
 
 _PY_NUMERIC_CALLS = frozenset({"int", "float", "len", "bool", "abs", "round"})
@@ -797,9 +1112,18 @@ def _py_literal(node: ast.AST, env: _PyEnv | None, depth: int = 0) -> bool:
         and node.func.attr in ("format", "join")
     ):
         return _py_literal(node.func.value, env, depth + 1) and all(
-            _py_literal(a, env, depth + 1) for a in node.args
+            _py_literal(a, env, depth + 1) for a in (*node.args, *(k.value for k in node.keywords))
         )
     return False
+
+
+def _py_template(node: ast.AST, env: _PyEnv | None) -> str | None:
+    """A string literal, or a name whose only binding in scope (or module) is one."""
+    text = _py_str(node)
+    if text is not None or not isinstance(node, ast.Name) or env is None:
+        return text
+    values = env.get(node.id) or []
+    return _py_str(values[0]) if len(values) == 1 else None
 
 
 def _py_safe_value(node: ast.AST, env: _PyEnv | None, depth: int = 0) -> bool:
@@ -849,10 +1173,12 @@ def _py_add_parts(node: ast.AST, limit: int = 64) -> list[ast.expr]:
     return parts
 
 
-def _py_text(node: ast.AST) -> str:
+def _py_text(node: ast.AST, env: _PyEnv | None = None) -> str:
     """Literal text of a string-ish expression (placeholders for values)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.Name):
+        return _py_template(node, env) or ""
     if isinstance(node, ast.JoinedStr):
         return "".join(
             v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else " ? "
@@ -860,14 +1186,14 @@ def _py_text(node: ast.AST) -> str:
         )
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
         if isinstance(node.op, ast.Mod):
-            return _py_text(node.left)
+            return _py_text(node.left, env)
         return " ".join(_py_text(p) for p in _py_add_parts(node))
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "format"
     ):
-        return _py_text(node.func.value)
+        return _py_text(node.func.value, env)
     return ""
 
 
@@ -888,7 +1214,7 @@ def _py_built(node: ast.AST, env: _PyEnv | None, *, quote_safe: bool = False) ->
             return "concatenation"
         return None
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
-        left = _py_str(node.left)
+        left = _py_template(node.left, env)
         if left is not None and _STR_VERB.search(left) and not _py_safe_value(node.right, env):
             return "%-formatting"
         return None
@@ -896,7 +1222,7 @@ def _py_built(node: ast.AST, env: _PyEnv | None, *, quote_safe: bool = False) ->
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "format"
-        and _py_str(node.func.value) is not None
+        and _py_template(node.func.value, env) is not None
     ):
         values = [*node.args, *(k.value for k in node.keywords)]
         return ".format()" if any(not _py_safe_value(v, env) for v in values) else None
@@ -1110,6 +1436,7 @@ def _not_import(_f: _File, view: _View, _m: re.Match[str]) -> bool:
 _SQL_START = re.compile(
     r"\A[\s(]{0,20}(?:select|insert|update|delete|replace|merge|with|upsert)\b", re.I
 )
+_SQL_CALL = re.compile(r"\A[\s(]{0,20}(?:call|exec|execute)\s+[\w.$\[\]\"`]{1,128}\s*\(", re.I)
 _SQL_STRUCT = re.compile(
     r"\b(?:select\b.{0,2000}?\bfrom|insert\s+(?:or\s+\w{1,16}\s+|ignore\s+)?into|"
     r"update\s+\S{1,128}\s+set|delete\s+from|replace\s+into|merge\s+into|with\s+\w{1,64}\s+as\s*\()\b",
@@ -1122,9 +1449,29 @@ _SQL_UPPER = re.compile(
 )
 
 
+def _sql_lead(text: str) -> str:
+    """``text`` without its leading whitespace and SQL comments (a written ``\\n`` ends one)."""
+    for _ in range(16):
+        text = text.lstrip()
+        if text.startswith("\\n"):
+            text = text[2:]
+        elif text.startswith("--"):
+            ends = [i for i in (text.find("\n"), text.find("\\n")) if i >= 0]
+            text = text[min(ends) :] if ends else ""
+        elif text.startswith("/*"):
+            end = text.find("*/", 2)
+            text = "" if end < 0 else text[end + 2 :]
+        else:
+            break
+    return text
+
+
 def _sql_shaped(text: str) -> bool:
-    """Does literal text read as SQL: a statement, or upper-case clause keywords?"""
-    if _SQL_START.search(text) and _SQL_STRUCT.search(text):
+    """Does literal text read as SQL: a statement, a procedure call, or upper-case keywords?"""
+    lead = _sql_lead(text)
+    if _SQL_CALL.match(lead):
+        return True
+    if _SQL_START.search(lead) and _SQL_STRUCT.search(lead):
         return True
     return (
         bool(_SQL_UPPER.search(text))
@@ -1139,13 +1486,14 @@ _TYPE_ARG = r"[^<>()\n]{0,200}"
 _TYPE_ARGS = f"<{_TYPE_ARG}(?:<{_TYPE_ARG}(?:<{_TYPE_ARG}>{_TYPE_ARG})?>{_TYPE_ARG})?>"
 _SQL_SINKS = {
     "python": re.compile(
-        r"(?:\.\s*(execute|executemany|executescript|raw|read_sql|read_sql_query|exec_driver_sql)"
+        r"(?:\.\s*(execute|executemany|executescript|raw|read_sql|read_sql_query|exec_driver_sql|"
+        r"fetch|fetchrow|fetchval|sql|query|execute_sql)"
         r"|(?<![\w.])(text|RawSQL|read_sql|read_sql_query))\s*\("
     ),
     "javascript": re.compile(
         r"\.\s*(query|execute|exec|raw|prepare|run|all|get|each|unsafe|\$queryRawUnsafe|"
         r"\$executeRawUnsafe|queryRawUnsafe|executeRawUnsafe|whereRaw|orderByRaw|havingRaw|"
-        r"joinRaw|fromRaw|selectRaw)\s*(?:" + _TYPE_ARGS + r"\s*)?\("
+        r"joinRaw|fromRaw|selectRaw|literal)\s*(?:" + _TYPE_ARGS + r"\s*)?\("
     ),
     "go": re.compile(
         r"\.\s*(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext|Prepare|"
@@ -1161,6 +1509,21 @@ _SQL_SINKS = {
 }
 _SQL_SINKS["typescript"] = _SQL_SINKS["javascript"]
 _SQL_SINKS["kotlin"] = _SQL_SINKS["java"]
+_SQL_FRAGMENT_SINKS = {
+    "javascript": re.compile(
+        r"\.\s*(where|andWhere|orWhere|having|andHaving|orHaving)\s*(?:" + _TYPE_ARGS + r"\s*)?\("
+    ),
+    "go": re.compile(r"\.\s*(Where|Or|Not|Having|Joins|First|Find|Last|Take)\s*\("),
+}
+"""ORM methods that take a raw SQL condition (TypeORM/knex ``where``, GORM ``Where``)."""
+_SQL_FRAGMENT_SINKS["typescript"] = _SQL_FRAGMENT_SINKS["javascript"]
+_SQL_CONDITION = re.compile(
+    r"(?:[\w.\"`\]]\s{0,8}(?:=|<>|!=|<=|>=|<|>)|\b(?:like|ilike|in|between)\b)\s{0,8}[\"'`(]?\s{0,8}%?\Z",
+    re.I,
+)
+"""A value right after a comparison inside a condition fragment (``name = '...``)."""
+_MYBATIS = re.compile(r"@(Select|Update|Delete|Insert)\s*\(")
+_MYBATIS_SUBST = re.compile(r"\$\{[\w.]{1,64}\}")
 
 
 def _sql_expr_kind(e: _Expr) -> tuple[str, bool] | None:
@@ -1168,57 +1531,163 @@ def _sql_expr_kind(e: _Expr) -> tuple[str, bool] | None:
     kind = _kind(e)
     if kind not in _BUILT or not _sql_shaped(e.literal):
         return None
+    return kind, _structural_only(_expr_contexts(e, kind))
+
+
+def _expr_contexts(e: _Expr, kind: str) -> list[str]:
     if kind in ("%-formatting", ".format()", "format call"):
-        contexts = _format_contexts(e.literal)
-    else:
-        contexts = e.contexts
-    return kind, _structural_only(contexts)
+        return _format_contexts(e.literal)
+    return e.contexts
+
+
+def _sql_fragment_kind(e: _Expr) -> tuple[str, bool] | None:
+    """A condition fragment with a value compared inline (``u.name = '${name}'``)."""
+    kind = _kind(e)
+    if kind not in _BUILT:
+        return None
+    if any(_SQL_CONDITION.search(c) for c in _expr_contexts(e, kind)):
+        return kind, False
+    return None
+
+
+def _binding_text(f: _File, pieces: list[_Piece]) -> str:
+    p = pieces[0]
+    return f.view(p.stmt).text[p.start : p.end]
 
 
 def _sql_text(f: _File) -> Iterator[Hit]:
     sink = _SQL_SINKS[f.lang]
+    fragment = _SQL_FRAGMENT_SINKS.get(f.lang)
     for stmt, env in _walk(f):
-        for m in sink.finditer(stmt.masked):
-            name = m.group(1) or m.group(2)
-            view = f.view(stmt)
-            parsed = _call_args(f, view, m.end() - 1)
+        matches = [(m, False) for m in sink.finditer(stmt.masked)]
+        if fragment is not None:
+            matches += [(m, True) for m in fragment.finditer(stmt.masked)]
+        if f.lang == "java" and "@" in stmt.masked:
+            yield from _sql_mybatis(f, stmt)
+        if not matches:
+            continue
+        matches.sort(key=lambda pair: pair[0].start())
+        view = f.view(stmt)
+        touched = f.touched(stmt)
+        for m, is_fragment in matches:
+            group = 1 if m.group(1) else 2
+            name = m.group(group)
+            parsed = _call_args(f, view, m.end() - 1, strict=touched)
             if parsed is None:
                 continue
+            found = None
             for a, b in parsed[1]:
-                e = _expr(f, view, a, b)
-                found = _sql_expr_kind(e)
-                extra: list[tuple[int, int]] = []
-                if found is None and _SIMPLE_PATH.match(e.rest) and f.lang != "python":
-                    pieces = env.lookup(e.rest.strip())
-                    if pieces:
-                        found = _sql_binding_kind(f, pieces)
-                        extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
-                if found is None:
-                    continue
-                hit = _sql_hit(
-                    f,
-                    stmt.start + m.start(1 if m.group(1) else 2),
-                    [(stmt.start_line, stmt.end_line), *extra],
-                    name,
-                    *found,
-                )
-                if hit is not None:
-                    yield hit
-                break
+                found = _sql_arg(f, view, env, a, b, fragment=is_fragment)
+                if found is not None:
+                    break
+            if found is None:
+                continue
+            kind, structural, arg, pieces = found
+            extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
+            hit = _sql_hit(
+                f,
+                stmt.start + m.start(group),
+                [(stmt.start_line, stmt.end_line), *extra],
+                name,
+                kind,
+                structural,
+                arg,
+            )
+            if hit is not None:
+                yield hit
+
+
+def _sql_arg(
+    f: _File, view: _View, env: _Env, a: int, b: int, *, fragment: bool
+) -> tuple[str, bool, str, list[_Piece]] | None:
+    """``(kind, structural, argument text, bindings)`` of one argument of a SQL sink."""
+    e = _expr(f, view, a, b)
+    arg = view.text[a:b]
+    classify = _sql_fragment_kind if fragment else _sql_expr_kind
+    found = classify(e)
+    if found is not None:
+        return *found, arg, []
+    if f.lang == "python":
+        return None
+    key = e.rest.strip()
+    if f.lang == "go":
+        built = re.fullmatch(r"([A-Za-z_]\w{0,63})\s*\.\s*String\s*\(\s*\)", key)
+        if built:
+            key = f"{built.group(1)}.String()"
+    elif not _SIMPLE_PATH.match(e.rest):
+        return None
+    pieces = env.lookup(key)
+    if not pieces:
+        return None
+    if fragment:
+        exprs = _binding_exprs(f, pieces)
+        kinds = [k for k in map(_sql_fragment_kind, exprs) if k is not None]
+        found = (f"{kinds[0][0]} via a variable", False) if kinds else None
+    else:
+        found = _sql_binding_kind(f, pieces)
+    if found is None:
+        return None
+    return *found, f"{arg} = {_binding_text(f, pieces)}", pieces
+
+
+def _sql_mybatis(f: _File, stmt: Statement) -> Iterator[Hit]:
+    """MyBatis ``${...}`` (pasted as text, unlike ``#{...}``) inside an annotation's SQL."""
+    view = f.view(stmt)
+    for m in _MYBATIS.finditer(view.code):
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(stmt))
+        if parsed is None:
+            continue
+        base = stmt.start
+        contexts: list[str] = []
+        text = ""
+        for span in view.strings:
+            if not m.end() <= span.start - base < parsed[0]:
+                continue
+            content = f.content(span)
+            for sub in _MYBATIS_SUBST.finditer(content):
+                contexts.append(_context(text + content[: sub.start()]))
+            text += content
+        if not contexts or not _sql_shaped(text):
+            continue
+        structural = _structural_only(contexts)
+        hit = _sql_hit(
+            f,
+            stmt.start + m.start(1),
+            [(stmt.start_line, stmt.end_line)],
+            "@" + m.group(1),
+            "${} substitution",
+            structural,
+            view.text[m.end() : parsed[0]],
+        )
+        if hit is not None:
+            yield hit
 
 
 def _sql_hit(
-    f: _File, offset: int, ranges: list[tuple[int, int]], name: str, kind: str, structural: bool
+    f: _File,
+    offset: int,
+    ranges: list[tuple[int, int]],
+    name: str,
+    kind: str,
+    structural: bool,
+    arg: str = "",
 ) -> Hit | None:
     if structural:
         return f.hit(
             offset,
             ranges,
             f"SQL name or clause built by {kind} reaches {name}()",
-            f"{name}({kind}, structural)",
+            _evidence(name, f"{kind}, structural", arg),
             weak=True,
+            name_sink=True,
         )
-    return f.hit(offset, ranges, f"SQL built by {kind} reaches {name}()", f"{name}({kind})")
+    return f.hit(
+        offset,
+        ranges,
+        f"SQL built by {kind} reaches {name}()",
+        _evidence(name, kind, arg),
+        name_sink=True,
+    )
 
 
 def _sql_binding_kind(f: _File, pieces: list[_Piece]) -> tuple[str, bool] | None:
@@ -1231,6 +1700,12 @@ def _sql_binding_kind(f: _File, pieces: list[_Piece]) -> tuple[str, bool] | None
         if added:
             contexts = [c for e in added for c in e.contexts]
             return "concatenation via a variable", _structural_only(contexts)
+        seen = ""
+        for e in exprs:
+            lone = not e.strings and _kind(e) is not None
+            if lone and seen and _SQL_VALUE_POSITION.search(_context(seen)):
+                return "concatenation via a variable", False
+            seen += e.literal
     return None
 
 
@@ -1244,16 +1719,50 @@ _PY_SQL_ATTRS = frozenset(
         "read_sql_query",
         "exec_driver_sql",
         "text",
+        "fetch",
+        "fetchrow",
+        "fetchval",
+        "sql",
+        "query",
+        "execute_sql",
     }
 )
 _PY_SQL_FUNCS = frozenset({"text", "RawSQL", "read_sql", "read_sql_query"})
 
 
+def _py_unwrap(node: ast.AST) -> ast.AST:
+    """The string inside ``dedent(...)``, ``cleandoc(...)`` and ``.strip()``-style calls."""
+    for _ in range(4):
+        if not isinstance(node, ast.Call):
+            break
+        name = _py_dotted(node.func) or ""
+        if (
+            len(node.args) == 1
+            and not node.keywords
+            and name.rsplit(".", 1)[-1]
+            in (
+                "dedent",
+                "cleandoc",
+            )
+        ):
+            node = node.args[0]
+        elif (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("strip", "lstrip", "rstrip")
+            and not node.args
+        ):
+            node = node.func.value
+        else:
+            break
+    return node
+
+
 def _py_sql_kind(node: ast.AST, env: _PyEnv, depth: int = 0) -> tuple[str, bool] | None:
     """``(kind, structural_only)`` when ``node`` is SQL built from non-literal values."""
+    node = _py_unwrap(node)
     built = _py_built(node, env)
     if built is not None:
-        if not _sql_shaped(_py_text(node)):
+        if not _sql_shaped(_py_text(node, env)):
             return None
         return built, _structural_only(_py_contexts(node, env))
     if isinstance(node, ast.Name) and depth < 2:
@@ -1267,11 +1776,11 @@ def _py_sql_kind(node: ast.AST, env: _PyEnv, depth: int = 0) -> tuple[str, bool]
                     else f"{inner[0]} via a variable"
                 )
                 return kind, inner[1]
-        if len(values) > 1 and _sql_shaped(_py_text(values[0])):
+        if len(values) > 1 and _sql_shaped(_py_text(values[0], env)):
             added = [v for v in values[1:] if not _py_safe_value(v, env)]
             if added:
                 contexts = [
-                    c for v in added for c in _py_contexts(v, env, prefix=_py_text(values[0]))
+                    c for v in added for c in _py_contexts(v, env, prefix=_py_text(values[0], env))
                 ]
                 return "concatenation via a variable", _structural_only(contexts)
     return None
@@ -1281,13 +1790,13 @@ def _py_contexts(node: ast.AST, env: _PyEnv, prefix: str = "") -> list[str]:
     """The literal text right before each non-literal value of a string expression."""
     contexts: list[str] = []
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
-        return _format_contexts(_py_text(node.left))
+        return _format_contexts(_py_text(node.left, env))
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "format"
     ):
-        return _format_contexts(_py_text(node.func.value))
+        return _format_contexts(_py_text(node.func.value, env))
     seen = prefix
     parts = _py_add_parts(node) if isinstance(node, ast.BinOp) else [node]
     for part in parts:
@@ -1304,9 +1813,58 @@ def _py_contexts(node: ast.AST, env: _PyEnv, prefix: str = "") -> list[str]:
     return contexts
 
 
+def _py_source(node: ast.AST) -> str:
+    """Normalized source of an expression (comments and layout dropped) for evidence."""
+    try:
+        return ast.unparse(node)
+    except (RecursionError, ValueError, AttributeError, TypeError):
+        return ""
+
+
+def _py_binding_nodes(arg: ast.AST, env: _PyEnv) -> list[ast.expr]:
+    """The values a name argument was bound to in scope (empty for anything else)."""
+    if isinstance(arg, ast.Name):
+        return list(env.get(arg.id, ()))[:16]
+    return []
+
+
+def _py_arg_text(arg: ast.AST, bindings: list[ast.expr]) -> str:
+    text = _py_source(arg)
+    if bindings:
+        text = f"{text} = {_py_source(bindings[0])}"
+    return text
+
+
+def _py_extra_where(call: ast.Call, env: _PyEnv) -> tuple[str, ast.AST] | None:
+    """Django ``QuerySet.extra(where=[...])``: a fragment with a value compared inline."""
+    where = _py_kw(call, "where")
+    if not isinstance(where, (ast.List, ast.Tuple)):
+        return None
+    for elt in where.elts:
+        built = _py_built(elt, env)
+        if built is not None and any(_SQL_CONDITION.search(c) for c in _py_contexts(elt, env)):
+            return built, elt
+    return None
+
+
 def _sql_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     for call, env in _py_scoped_calls(tree):
         func = call.func
+        if isinstance(func, ast.Attribute) and func.attr == "extra":
+            extra = _py_extra_where(call, env)
+            if extra is not None:
+                hit = _sql_hit(
+                    f,
+                    _py_offset(f, call),
+                    [_py_range(call)],
+                    "extra",
+                    extra[0],
+                    False,
+                    _py_source(extra[1]),
+                )
+                if hit is not None:
+                    yield hit
+            continue
         if isinstance(func, ast.Attribute) and func.attr in _PY_SQL_ATTRS:
             name = func.attr
         elif isinstance(func, ast.Name) and func.id in _PY_SQL_FUNCS:
@@ -1319,11 +1877,9 @@ def _sql_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
         found = _py_sql_kind(arg, env)
         if found is None:
             continue
-        also: list[ast.AST] = []
-        if isinstance(arg, ast.Name):
-            also = list(env.get(arg.id, ()))
+        also = _py_binding_nodes(arg, env)
         ranges = [_py_range(call), *(_py_range(n) for n in also)]
-        hit = _sql_hit(f, _py_offset(f, call), ranges, name, *found)
+        hit = _sql_hit(f, _py_offset(f, call), ranges, name, *found, _py_arg_text(arg, also))
         if hit is not None:
             yield hit
 
@@ -1345,26 +1901,39 @@ def sql_interpolation(ctx: FileContext) -> Iterator[Hit]:
 
     Shapes: f-strings, template literals and Kotlin templates with a value,
     ``+`` with a non-literal operand, ``%`` / ``.format()`` / ``String.format``
-    / ``fmt.Sprintf`` with a ``%s``-style verb or ``{}`` field, either as the
-    call's argument or through a variable assigned (or ``+=``-extended) earlier
-    in the same scope. Sinks: ``execute``/``executemany``/``raw``/``text()``/
-    ``read_sql`` (Python), ``query``/``execute``/``raw``/``prepare``/``*RawUnsafe``
-    (JS/TS), ``Exec``/``Query``/``QueryRow``/``Prepare`` and their ``Context``
-    forms (Go), ``executeQuery``/``prepareStatement``/``createQuery``/
-    ``createNativeQuery``/JdbcTemplate methods (Java/Kotlin), also as generic
-    calls (``db.query<Row>(...)``, ``jdbc.<Row>query(...)``).
+    / ``fmt.Sprintf`` with a ``%s``-style verb or ``{}`` field (the template
+    may be a constant or a variable), ``[...].join()``, either as the call's
+    argument or through a variable assigned (or ``+=``-extended, or written
+    to a Go ``strings.Builder``) earlier in the same scope; ``dedent`` and
+    ``.strip()`` wrappers are looked through. SQL text: a statement (also
+    after leading comments), a ``CALL``/``EXEC`` of a procedure, or
+    upper-case clause keywords. Sinks: ``execute``/``executemany``/``raw``/
+    ``text()``/``read_sql``/asyncpg ``fetch*``/``spark.sql``/BigQuery
+    ``query``/peewee ``execute_sql`` and Django ``extra(where=[...])``
+    (Python), ``query``/``execute``/``raw``/``prepare``/``*RawUnsafe``/
+    Sequelize ``literal`` (JS/TS), ``Exec``/``Query``/``QueryRow``/``Prepare``
+    and their ``Context`` forms (Go), ``executeQuery``/``prepareStatement``/
+    ``createQuery``/``createNativeQuery``/JdbcTemplate methods (Java/Kotlin),
+    also as generic calls (``db.query<Row>(...)``, ``jdbc.<Row>query(...)``).
+    Condition fragments with a value compared inline reach TypeORM/knex
+    ``where``/``having`` and GORM ``Where``/``Or``/``Not``/``Having``/``Joins``
+    and inline ``First``/``Find`` conditions; MyBatis ``${...}`` inside
+    ``@Select``/``@Update``/``@Delete``/``@Insert`` (Java).
 
     Error when a value lands where SQL expects a value (after an operator, a
     quote, ``(``, ``,`` or ``WHERE``/``AND``/``LIKE``/``LIMIT``/``VALUES``/
     ``SET``/``ORDER BY``...); warning when every value is a name or clause the
-    program composes (``FROM {table}``, ``"DELETE FROM t " + where``).
+    program composes (``FROM {table}``, ``"DELETE FROM t " + where``). When
+    only the binding changed, the finding is reported there and names the
+    sink's line.
 
     Ignores: parameterised calls (the SQL itself constant), tagged templates
     (``sql`...```, Prisma ``$queryRaw``), query builders, constant strings,
     upper-case constants and numeric casts (``int(x)``) as values, generated
     placeholder lists (``",".join("?" * n)``, names containing
     ``placeholder``), ``%d``-only formatting, text that does not read as SQL,
-    and ``StringBuilder`` chains.
+    fragments whose values are only names (``.where(`${col} = :v`)``), MyBatis
+    ``#{...}`` parameters, and ``StringBuilder`` chains.
     """
     f = _File(ctx)
     if f.lang == "python":
@@ -1387,17 +1956,22 @@ _SHELLS = frozenset(
         "zsh",
         "dash",
         "ksh",
-        "/bin/sh",
-        "/bin/bash",
-        "/usr/bin/bash",
-        "/bin/zsh",
+        "ash",
+        "mksh",
         "cmd",
-        "cmd.exe",
         "powershell",
         "pwsh",
     }
 )
-_SHELL_FLAG = re.compile(r"\A(?:-[a-z]{0,4}c|/c|-Command)\Z")
+"""Shells by base name: ``/usr/local/bin/bash`` and ``cmd.exe`` count as ``bash`` and ``cmd``."""
+_SHELL_FLAG = re.compile(r"\A(?:-[a-z]{0,4}c|/[cC]|-[cC]ommand)\Z")
+
+
+def _is_shell(program: str) -> bool:
+    base = program.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return base.removesuffix(".exe") in _SHELLS
+
+
 _PY_SHELL_ALWAYS = frozenset(
     {
         "os.system",
@@ -1419,76 +1993,343 @@ _PY_SUBPROCESS = frozenset(
         "subprocess.Popen",
     }
 )
+_PY_EXEC_FAMILY = frozenset(
+    {
+        "asyncio.create_subprocess_exec",
+        *(f"os.exec{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")),
+        *(f"os.spawn{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")),
+        "os.posix_spawn",
+        "os.posix_spawnp",
+        "pty.spawn",
+    }
+)
+"""Calls that run a program from positional arguments: a shell there runs its ``-c`` text."""
+_PY_TASK_RUNNERS = frozenset({"run", "sudo", "local"})
+"""Fabric/Invoke ``c.run(...)``: the command runs through a shell (built strings only)."""
+_PY_BUILT_KINDS = frozenset({"f-string", "concatenation", "%-formatting", ".format()"})
 _QUOTED_TEXT = re.compile(
     r"\b(?:shlex\.(?:quote|join)|pipes\.quote|escapeshellarg|shellescape|shell-quote|shellQuote|quote)\s*\("
 )
 
 
+def _py_elements(args: list[ast.expr], env: _PyEnv) -> list[ast.expr]:
+    """Positional arguments with list and tuple displays (or a name bound to one) opened."""
+    out: list[ast.expr] = []
+    for a in args[:64]:
+        if isinstance(a, ast.Starred):
+            a = a.value
+        if isinstance(a, ast.Name):
+            values = env.get(a.id) or []
+            if len(values) == 1 and isinstance(values[0], (ast.List, ast.Tuple)):
+                a = values[0]
+        if isinstance(a, (ast.List, ast.Tuple)):
+            out.extend(a.elts[:64])
+        else:
+            out.append(a)
+    return out
+
+
+def _py_shell_seq(elts: list[ast.expr], env: _PyEnv) -> tuple[str, ast.expr] | None:
+    """``(kind, command)`` when a shell, ``-c`` and a non-literal command follow each other."""
+    for i in range(len(elts) - 2):
+        shell, flag = _py_template(elts[i], env), _py_template(elts[i + 1], env)
+        if shell and _is_shell(shell) and flag is not None and _SHELL_FLAG.match(flag):
+            kind = _py_value_kind(elts[i + 2], env, quote_safe=True)
+            if kind is not None:
+                return kind, elts[i + 2]
+    return None
+
+
 def _py_shell_list(node: ast.AST, env: _PyEnv) -> str | None:
     if not isinstance(node, (ast.List, ast.Tuple)):
         return None
-    elts = node.elts
-    for i in range(len(elts) - 2):
-        shell, flag = _py_str(elts[i]), _py_str(elts[i + 1])
-        if shell in _SHELLS and flag is not None and _SHELL_FLAG.match(flag):
-            kind = _py_value_kind(elts[i + 2], env, quote_safe=True)
-            if kind is not None:
-                return kind
+    found = _py_shell_seq(list(node.elts), env)
+    return None if found is None else found[0]
+
+
+def _py_truthy(node: ast.AST, env: _PyEnv, depth: int = 0) -> list[ast.expr] | None:
+    """The bindings that make ``node`` a true constant (``[]`` for a literal), else ``None``."""
+    if isinstance(node, ast.Constant):
+        ok = isinstance(node.value, (bool, int, str)) and bool(node.value)
+        return [] if ok else None
+    if isinstance(node, ast.Name) and depth < 2:
+        values = env.get(node.id) or []
+        if values and all(_py_truthy(v, env, depth + 1) is not None for v in values):
+            return list(values)
+    return None
+
+
+def _py_shell_kw(call: ast.Call, env: _PyEnv) -> list[ast.expr] | None:
+    """Bindings behind a true ``shell=`` (keyword, name, ``**{...}``, ``**opts``), else ``None``."""
+    shell = _py_kw(call, "shell")
+    if shell is not None:
+        return _py_truthy(shell, env)
+    for kw in call.keywords:
+        if kw.arg is not None:
+            continue
+        value: ast.AST = kw.value
+        via: list[ast.expr] = []
+        if isinstance(value, ast.Name):
+            values = env.get(value.id) or []
+            if len(values) != 1:
+                continue
+            via, value = [values[0]], values[0]
+        if isinstance(value, ast.Dict):
+            for k, v in zip(value.keys, value.values, strict=False):
+                if k is not None and _py_str(k) == "shell":
+                    truthy = _py_truthy(v, env)
+                    if truthy is not None:
+                        return via + truthy
+        elif isinstance(value, ast.Call) and _py_dotted(value.func) == "dict":
+            v = _py_kw(value, "shell")
+            truthy = None if v is None else _py_truthy(v, env)
+            if truthy is not None:
+                return via + truthy
+    return None
+
+
+def _py_shell_call(
+    call: ast.Call, env: _PyEnv, quals: list[str], imports: dict[str, str], runner: bool
+) -> tuple[str, str, ast.expr, list[ast.expr]] | None:
+    """``(sink name, kind, command, extra bindings)`` of a shell sink call, else ``None``."""
+    for qual in quals:
+        name = qual.rsplit(".", 1)[-1]
+        if qual in _PY_SHELL_ALWAYS:
+            cmd = _py_arg(call, 0, "cmd", "command")
+            kind = None if cmd is None else _py_value_kind(cmd, env, quote_safe=True)
+            return None if kind is None or cmd is None else (name, kind, cmd, [])
+        if qual in _PY_SUBPROCESS:
+            cmd = _py_arg(call, 0, "args")
+            if cmd is None:
+                return None
+            via = _py_shell_kw(call, env)
+            elts = _py_elements([cmd], env)
+            if elts == [cmd]:
+                kind = None if via is None else _py_value_kind(cmd, env, quote_safe=True)
+                return None if kind is None else (name, kind, cmd, via)
+            seq = _py_shell_seq(elts, env)
+            return None if seq is None else (name, seq[0], seq[1], [])
+        if qual in _PY_EXEC_FAMILY:
+            seq = _py_shell_seq(_py_elements(list(call.args), env), env)
+            return None if seq is None else (name, seq[0], seq[1], [])
+    func = call.func
+    if not isinstance(func, ast.Attribute) and not (
+        runner and quals and quals[0] in ("invoke.run", "invoke.sudo")
+    ):
+        return None
+    if isinstance(func, ast.Attribute):
+        receiver = (_py_dotted(func.value) or "").split(".", 1)[0]
+        remote = func.attr == "exec_command"
+        if not remote and not (
+            runner and func.attr in _PY_TASK_RUNNERS and receiver not in imports
+        ):
+            return None
+        name = func.attr
+    else:
+        name = quals[0].rsplit(".", 1)[-1]
+    cmd = _py_arg(call, 0, "command", "cmd")
+    kind = None if cmd is None else _py_value_kind(cmd, env, quote_safe=True)
+    if cmd is None or kind is None:
+        return None
+    if kind in _PY_BUILT_KINDS or kind.endswith("via a variable"):
+        return name, kind, cmd, []
     return None
 
 
 def _shell_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
+    stars = _py_star_imports(tree)
+    runner = any(q.split(".", 1)[0] in ("fabric", "invoke") for q in imports.values())
     for call, env in _py_scoped_calls(tree):
-        qual = _py_qual(call.func, imports) or ""
-        if qual in _PY_SHELL_ALWAYS:
-            cmd = _py_arg(call, 0, "cmd", "command")
-            kind = None if cmd is None else _py_value_kind(cmd, env, quote_safe=True)
-        elif qual in _PY_SUBPROCESS:
-            cmd = _py_arg(call, 0, "args")
-            if cmd is None:
-                continue
-            shell = _py_kw(call, "shell")
-            if (
-                isinstance(shell, ast.Constant)
-                and shell.value is True
-                and not isinstance(cmd, (ast.List, ast.Tuple))
-            ):
-                kind = _py_value_kind(cmd, env, quote_safe=True)
-            else:
-                kind = _py_shell_list(cmd, env)
-        else:
+        quals = _py_quals(call.func, imports, env, stars)
+        found = _py_shell_call(call, env, quals, imports, runner)
+        if found is None:
             continue
-        if kind is None:
-            continue
-        name = qual.rsplit(".", 1)[-1]
-        hit = _py_hit(f, call, f"Shell command built by {kind} reaches {name}()", f"{name}({kind})")
+        name, kind, cmd, via = found
+        bindings = _py_binding_nodes(cmd, env)
+        ranges = [_py_range(call), *(_py_range(n) for n in (*bindings, *via))]
+        hit = f.hit(
+            _py_offset(f, call),
+            ranges,
+            f"Shell command built by {kind} reaches {name}()",
+            _evidence(name, kind, _py_arg_text(cmd, bindings)),
+            name_sink=True,
+        )
         if hit is not None:
             yield hit
 
 
-_SHELL_TEXT: dict[str, re.Pattern[str]] = {
-    "python": re.compile(
-        r"\b(?:(os\.system|os\.popen|subprocess\.getoutput|subprocess\.getstatusoutput|"
-        r"commands\.getoutput|asyncio\.create_subprocess_shell)|"
-        r"(subprocess\.(?:run|call|check_call|check_output|Popen)))\s*\("
-    ),
-    "javascript": re.compile(
-        r"(?:\b(?:child_process|childProcess|cp|shell)\s*\.\s*(exec|execSync)|(?<![\w$.])(exec|execSync)"
-        r"|(?<![\w$])(spawn|spawnSync|execFile|execFileSync))\s*\("
-    ),
-    "go": re.compile(r"\bexec\.(Command|CommandContext)\s*\("),
-    "java": re.compile(
-        r"(?:Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*(exec)|(?<![\w.])(?:new\s+)?(ProcessBuilder))\s*\("
-    ),
-}
-_SHELL_TEXT["typescript"] = _SHELL_TEXT["javascript"]
-_SHELL_TEXT["kotlin"] = _SHELL_TEXT["java"]
 _SHELL_KINDS = _BUILT | {"variable"}
 
 
-def _shell_c_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | None:
-    """Kind of a non-literal command value at ``view.code[a:b]`` (C family, Python text)."""
+@dataclass(frozen=True, slots=True)
+class _JsModule:
+    """How a file binds one Node module: whole-module names and imported members."""
+
+    modules: frozenset[str]
+    members: dict[str, str]
+    """Local name to the member it stands for (``{ exec: run }`` makes ``run`` -> ``exec``)."""
+
+
+def _js_module(f: _File, spec: str, word: str) -> _JsModule:
+    """Names bound to the module whose specifier matches ``spec`` (a regex of the quoted name).
+
+    Reads ``import * as m``, default imports, ``const m = require(...)``,
+    ``{ a, b: c } = require(...)`` and ``import { a as c }``; ``word`` is a
+    substring of every such specifier: only the text around it is read.
+    """
+    modules: set[str] = set()
+    members: dict[str, str] = {}
+    if word not in f.source:
+        return _JsModule(frozenset(), members)
+    quoted = r"[\"'`](?:node:)?(?:" + spec + r")[\"'`]"
+    whole = re.compile(
+        r"\bimport\s+\*\s+as\s+([A-Za-z_$][\w$]{0,63})\s+from\s+" + quoted + r"|"
+        r"\bimport\s+([A-Za-z_$][\w$]{0,63})\s*(?:,\s*\{[^{}]{0,400}\}\s*)?from\s+" + quoted + r"|"
+        r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]{0,63})\s*=\s*(?:await\s+)?require\s*\(\s*"
+        + quoted
+        + r"\s*\)(?!\s*\??\.)"
+    )
+    picked = re.compile(
+        r"\{([^{}]{0,400})\}\s*(?:=\s*(?:await\s+)?require\s*\(\s*"
+        + quoted
+        + r"|from\s+"
+        + quoted
+        + r")"
+    )
+    src = f.source
+    pos = src.find(word)
+    windows = 0
+    while pos >= 0 and windows < 200:
+        text = src[max(0, pos - 600) : pos + len(word) + 40]
+        pos = src.find(word, pos + 1)
+        windows += 1
+        for m in whole.finditer(text):
+            modules.add(m.group(1) or m.group(2) or m.group(3))
+        for m in picked.finditer(text):
+            for part in m.group(1).split(","):
+                part = part.strip()
+                if " as " in part:
+                    orig, local = (x.strip() for x in part.split(" as ", 1))
+                elif ":" in part:
+                    orig, local = (x.strip() for x in part.split(":", 1))
+                else:
+                    orig = local = part
+                if re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", local or ""):
+                    members[local] = orig
+    return _JsModule(frozenset(modules), members)
+
+
+_CP_EXEC = frozenset({"exec", "execSync"})
+_CP_SPAWN = frozenset({"spawn", "spawnSync", "execFile", "execFileSync"})
+_CP_RECEIVERS = ("child_process", "childProcess", "cp", "shell", "shelljs")
+_CP_PROMISIFY = re.compile(
+    r"\b([A-Za-z_$][\w$]{0,63})\s*=\s*(?:[\w$]{1,32}\s*\.\s*)?promisify\s*\(\s*"
+    r"(?:require\s*\(\s*[\"'`](?:node:)?child_process[\"'`]\s*\)\s*\.\s*|"
+    r"([A-Za-z_$][\w$]{0,63})\s*\??\.\s*)?([A-Za-z_$][\w$]{0,63})\s*\)"
+)
+_CP_MEMBER_ALIAS = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]{0,63})\s*=\s*"
+    r"(?:require\s*\(\s*[\"'`](?:node:)?child_process[\"'`]\s*\)|([A-Za-z_$][\w$]{0,63}))"
+    r"\s*\??\.\s*(exec|execSync|spawn|spawnSync|execFile|execFileSync)\b(?!\s*[(.\w$])"
+)
+
+
+def _child_process_names(f: _File) -> frozenset[str]:
+    """Bare names that run ``child_process.exec``/``execSync`` (imported, renamed, promisified)."""
+    return _js_shell_names(f)[0]
+
+
+def _js_shell_names(f: _File) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """``(exec-like names, spawn-like names, module names)`` bound to ``child_process``."""
+    if "child_process" not in f.source:
+        return frozenset(), frozenset(), frozenset()
+    cp = _js_module(f, "child_process", "child_process")
+    modules = set(cp.modules)
+    execs = {local for local, orig in cp.members.items() if orig in _CP_EXEC}
+    spawns = {local for local, orig in cp.members.items() if orig in _CP_SPAWN}
+    receivers = modules | set(_CP_RECEIVERS)
+    for stmt in f.ctx.statements():
+        text = stmt.text
+        if len(text) > 2000 or (
+            "promisify" not in text and ".exec" not in text and ".spawn" not in text
+        ):
+            continue
+        for m in _CP_PROMISIFY.finditer(text):
+            recv, member = m.group(2), m.group(3)
+            if (recv is None and "require" in m.group(0)) or recv in receivers:
+                if member in _CP_EXEC:
+                    execs.add(m.group(1))
+            elif recv is None and member in execs:
+                execs.add(m.group(1))
+        m = _CP_MEMBER_ALIAS.search(text)
+        if m and (m.group(2) is None or m.group(2) in receivers):
+            (execs if m.group(3) in _CP_EXEC else spawns).add(m.group(1))
+    return frozenset(execs), frozenset(spawns), frozenset(modules)
+
+
+def _alternation(names: frozenset[str] | set[str]) -> str:
+    return "|".join(re.escape(n) for n in sorted(names, key=lambda n: (-len(n), n))[:64])
+
+
+def _shell_sink(f: _File) -> re.Pattern[str]:
+    """The shell sinks of this file's language, with the names the file binds them to."""
+    if f.lang in _JS:
+        execs, spawns, modules = _js_shell_names(f)
+        receivers = _alternation({*_CP_RECEIVERS, *modules})
+        alts = [
+            r"(?<![\w$])(?:" + receivers + r")\s*\??\.\s*(?P<member>exec|execSync)",
+            r"\brequire\s*\(\s*(?P<q>[\"'`])[^\"'`\n]{0,40}(?P=q)\s*\)\s*\??\.\s*"
+            r"(?P<inline>exec|execSync|spawn|spawnSync|execFile|execFileSync)",
+            r"(?<![\w$])(?P<spawn>spawn|spawnSync|execFile|execFileSync)",
+        ]
+        if execs:
+            alts.append(r"(?<![\w$.])(?P<bare>" + _alternation(execs) + r")")
+        if spawns - _CP_SPAWN:
+            alts.append(r"(?<![\w$.])(?P<spawn2>" + _alternation(spawns - _CP_SPAWN) + r")")
+        if "execa" in f.source:
+            alts.append(r"(?<![\w$.])(?P<execa>execa|execaSync|execaCommand|execaCommandSync)")
+        return re.compile(r"(?:" + "|".join(alts) + r")\s*\(")
+    if f.lang == "go":
+        aliases = {"exec"}
+        for stmt in f.ctx.statements():
+            if '"os/exec"' in stmt.text and len(stmt.text) < 4000:
+                aliases.update(re.findall(r"\b([A-Za-z_]\w{0,31})\s+\"os/exec\"", stmt.text))
+        return re.compile(
+            r"(?<![\w.])(?:"
+            + _alternation(aliases)
+            + r")\.(?P<seq>Command|CommandContext)\s*\(|\bsyscall\.(?P<seq2>Exec)\s*\("
+        )
+    if f.lang in _JVM:
+        runtimes: set[str] = set()
+        for stmt in f.ctx.statements():
+            if "getRuntime" in stmt.masked:
+                runtimes.update(
+                    re.findall(
+                        r"\b([A-Za-z_$][\w$]{0,63})\s*=\s*Runtime\s*\.\s*getRuntime\s*\(\s*\)",
+                        stmt.masked,
+                    )
+                )
+        alts = [
+            r"\bRuntime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*(?P<rt>exec)",
+            r"(?<![\w.])(?:new\s+)?(?P<seq>ProcessBuilder)",
+        ]
+        if runtimes:
+            alts.append(r"(?<![\w$.])(?:" + _alternation(runtimes) + r")\s*\.\s*(?P<rt2>exec)")
+        if "ProcessBuilder" in f.source:
+            alts.append(r"\.\s*(?P<seq2>command)")
+        return re.compile(r"(?:" + "|".join(alts) + r")\s*\(")
+    return re.compile(
+        r"\b(?:(?P<always>os\.system|os\.popen|subprocess\.getoutput|subprocess\.getstatusoutput|"
+        r"commands\.getoutput|asyncio\.create_subprocess_shell)|"
+        r"(?P<sub>subprocess\.(?:run|call|check_call|check_output|Popen)))\s*\("
+    )
+
+
+def _shell_value(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece]] | None:
+    """Kind of a non-literal command value at ``view.code[a:b]`` and the bindings it came from."""
     if _QUOTED_TEXT.search(view.code[a:b]):
         return None
     e = _expr(f, view, a, b)
@@ -1503,142 +2344,193 @@ def _shell_c_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | Non
             if not built:
                 return None
             quoted = all(_QUOTED_TEXT.search(f.view(p.stmt).code[p.start : p.end]) for p in pieces)
-            return None if quoted else f"{built[0]} via a variable"
-        return "variable"
-    return kind if kind in _SHELL_KINDS else None
-
-
-def _shell_flag_arg(f: _File, view: _View, lo: int, hi: int) -> tuple[int, int] | None:
-    """The element after a literal ``sh``/``bash`` and ``-c`` inside ``view.code[lo:hi]``."""
-    base = view.stmt.start
-    spans = [s for s in view.strings if lo <= s.start - base and s.end - base <= hi]
-    for first, second in itertools.pairwise(spans):
-        if f.content(first) in _SHELLS and _SHELL_FLAG.match(f.content(second)):
-            between = view.code[first.end - base : second.start - base]
-            if between.strip() != ",":
-                continue
-            j = second.end - base
-            rest = view.code[j:hi]
-            k = len(rest) - len(rest.lstrip())
-            if rest[k : k + 1] != ",":
-                continue
-            start = j + k + 1
-            depth = 0
-            for i in range(start, hi):
-                c = view.code[i]
-                if c in "([{":
-                    depth += 1
-                elif c in ")]}":
-                    if depth == 0:
-                        return start, i
-                    depth -= 1
-                elif c == "," and depth == 0:
-                    return start, i
-            return start, hi
+            return None if quoted else (f"{built[0]} via a variable", pieces)
+        return "variable", []
+    if kind in _SHELL_KINDS:
+        return kind, []
+    if kind in _COMPUTED and f.lang in _JS | _GO:
+        return kind, []
     return None
 
 
-_CP_IMPORT = re.compile(
-    r"\{([^{}]{0,400})\}\s*(?:=\s*require\s*\(\s*[\"'`](?:node:)?child_process[\"'`]|"
-    r"from\s+[\"'`](?:node:)?child_process[\"'`])"
-)
-_CP_ALIAS = re.compile(
-    r"\b(exec|execSync)\s*=\s*(?:\w{1,32}\.)?(?:promisify\s*\(\s*)?(?:require\s*\(\s*[\"'`]"
-    r"(?:node:)?child_process[\"'`]\s*\)|child_process|childProcess|cp)\s*\.\s*(?:exec|execSync)\b"
-)
+def _shell_c_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | None:
+    """Kind of a non-literal command value at ``view.code[a:b]`` (C family, Python text)."""
+    found = _shell_value(f, view, env, a, b)
+    return None if found is None else found[0]
 
-_CP_PROMISIFY = re.compile(
-    r"\b(exec|execSync)\s*=\s*(?:\w{1,32}\.)?promisify\s*\(\s*\w{1,32}\s*\.\s*exec\b"
+
+_LIST_OPEN = re.compile(
+    r"\s*(?:\[\]string\s*\{|\[|new\s+String\s*\[\s*\]\s*\{|"
+    r"(?:List\s*\.\s*of|Arrays\s*\.\s*asList|listOf|arrayOf|mutableListOf)\s*\()"
 )
 
 
-def _child_process_names(f: _File) -> frozenset[str]:
-    """``exec``/``execSync`` imported from ``child_process`` under their own names."""
-    if "child_process" not in f.source:
-        return frozenset()
-    names: set[str] = set()
-    src = f.source
-    pos = src.find("child_process")
-    windows = 0
-    while pos >= 0 and windows < 200:
-        window = src[max(0, pos - 600) : pos + 40]
-        for m in _CP_IMPORT.finditer(window):
-            for part in m.group(1).split(","):
-                name = part.strip().split(":")[0].strip()
-                if name in ("exec", "execSync"):
-                    names.add(name)
-        names.update(m.group(1) for m in _CP_ALIAS.finditer(window))
-        pos = src.find("child_process", pos + 1)
-        windows += 1
-    pos = src.find("promisify")
-    while pos >= 0 and windows < 400:
-        window = src[max(0, pos - 80) : pos + 80]
-        names.update(m.group(1) for m in _CP_PROMISIFY.finditer(window))
-        pos = src.find("promisify", pos + 1)
-        windows += 1
-    return frozenset(names)
+def _elements(code: str, lo: int, hi: int) -> list[tuple[int, int]]:
+    """Top-level arguments in ``code[lo:hi]`` with array and list literals opened."""
+    out: list[tuple[int, int]] = []
+    for a, b in _split(code, lo, hi)[:64]:
+        m = _LIST_OPEN.match(code, a)
+        if m and m.end() <= b:
+            close = _close(code, m.end() - 1)
+            if close is not None and close < b and not code[close + 1 : b].strip():
+                out.extend(_split(code, m.end(), close)[:64])
+                continue
+        out.append((a, b))
+    return out
+
+
+def _literal_at(f: _File, view: _View, env: _Env | None, a: int, b: int) -> str | None:
+    """The text of a plain string literal at ``view.code[a:b]`` (or a name bound to one)."""
+    base = view.stmt.start
+    spans = [s for s in view.strings if a <= s.start - base and s.end - base <= b]
+    if len(spans) == 1:
+        s = spans[0]
+        outside = view.code[a : s.start - base] + view.code[s.end - base : b]
+        return f.content(s) if not s.interpolations and not outside.strip() else None
+    name = view.code[a:b].strip()
+    if spans or env is None or not _SIMPLE_PATH.match(name):
+        return None
+    pieces = env.lookup(name)
+    if not pieces or len(pieces) != 1:
+        return None
+    p = pieces[0]
+    return _literal_at(f, f.view(p.stmt), None, p.start, p.end)
+
+
+def _shell_flag_arg(
+    f: _File, view: _View, lo: int, hi: int, env: _Env | None = None
+) -> tuple[int, int] | None:
+    """The command after a shell (``sh``, ``/usr/bin/bash``, ``cmd``) and ``-c`` in ``code[lo:hi]``.
+
+    Arguments and the elements of array or list literals among them are read
+    as one sequence, so ``spawn("sh", ["-c", cmd])`` and Go
+    ``syscall.Exec("/bin/sh", []string{"sh", "-c", cmd}, env)`` count.
+    """
+    els = _elements(view.code, lo, hi)
+    for i in range(len(els) - 2):
+        shell = _literal_at(f, view, env, *els[i])
+        if shell is None or not _is_shell(shell):
+            continue
+        flag = _literal_at(f, view, env, *els[i + 1])
+        if flag is not None and _SHELL_FLAG.match(flag):
+            return els[i + 2]
+    return None
+
+
+_SHELL_OPTION = re.compile(r"[{,]\s*shell\s*(?::\s*(?P<value>[^,}\n]{1,120})|(?=[,}]))")
+_FALSY = frozenset({"false", "undefined", "null", "0", "void 0", "''", '""', "``"})
+
+
+def _shell_option(f: _File, view: _View, env: _Env, lo: int, hi: int) -> list[_Piece] | None:
+    """Bindings behind a ``shell:`` option that turns a shell on, else ``None``.
+
+    On: ``true``, a non-empty string (``'/bin/bash'``), a number other than 0,
+    or the shorthand ``{ shell }`` for a name bound to one of those. Values
+    computed at run time (``process.platform === "win32"``) are not counted.
+    """
+    for m in _SHELL_OPTION.finditer(view.code, lo, hi):
+        value = m.group("value")
+        if value is not None:
+            if _option_on(f, view, m.start("value"), m.end("value")):
+                return []
+            continue
+        pieces = env.lookup("shell")
+        if pieces and len(pieces) == 1:
+            p = pieces[0]
+            if _option_on(f, f.view(p.stmt), p.start, p.end):
+                return pieces
+    return None
+
+
+def _option_on(f: _File, view: _View, a: int, b: int) -> bool:
+    code = view.code[a:b].strip()
+    if code in _FALSY:
+        return False
+    if code == "true" or re.fullmatch(r"[1-9]\d{0,8}", code):
+        return True
+    text = _literal_at(f, view, None, a, b)
+    return bool(text)
 
 
 def _shell_text(f: _File) -> Iterator[Hit]:
-    sink = _SHELL_TEXT[f.lang]
-    bare = _child_process_names(f) if f.lang in _JS else frozenset()
+    sink = _shell_sink(f)
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        if not sink.search(stmt.masked):
             continue
         view = f.view(stmt)
+        touched = f.touched(stmt)
         for m in sink.finditer(stmt.masked):
-            group = next(i for i in range(1, (m.lastindex or 1) + 1) if m.group(i))
-            name = m.group(group)
-            parsed = _call_args(f, view, m.end() - 1)
+            role = next(k for k, v in m.groupdict().items() if v is not None and k != "q")
+            name = m.group(role)
+            if role == "inline" and "child_process" not in view.text[m.start() : m.end()]:
+                continue
+            parsed = _call_args(f, view, m.end() - 1, strict=touched)
             if parsed is None:
                 continue
             close, args = parsed
             if not args:
                 continue
-            kind: str | None = None
-            target = args[0]
-            if f.lang in _JS:
-                if group == 2 and (
-                    name not in bare or re.match(r"\s*[{:]", view.code[close + 1 :])
-                ):
-                    continue  # not child_process, or a method definition
-                if group == 3:
-                    inner = _shell_flag_arg(f, view, m.end(), close)
-                    if inner is not None:
-                        kind = _shell_c_kind(f, view, env, *inner)
-                    elif re.search(r"\bshell\s*:\s*true\b", view.code[m.end() : close]):
-                        kind = _shell_c_kind(f, view, env, *target)
-                else:
-                    kind = _shell_c_kind(f, view, env, *target)
-            elif f.lang == "python":
-                if group != 2:
-                    kind = _shell_c_kind(f, view, env, *target)
-                elif re.search(r"\bshell\s*=\s*True\b", view.code[m.end() : close]):
-                    if view.code[target[0] : target[1]].lstrip()[:1] not in "[(":
-                        kind = _shell_c_kind(f, view, env, *target)
-                else:
-                    inner = _shell_flag_arg(f, view, m.end(), close)
-                    if inner is not None:
-                        kind = _shell_c_kind(f, view, env, *inner)
-            else:
-                inner = _shell_flag_arg(f, view, m.end(), close)
-                if inner is not None:
-                    kind = _shell_c_kind(f, view, env, *inner)
-                elif name == "exec" and not view.code[target[0] : target[1]].lstrip().startswith(
-                    "new"
-                ):
-                    kind = _shell_c_kind(f, view, env, *target)
-            if kind is None:
+            found = _shell_call(f, view, env, role, name, m.end(), close, args[0])
+            if found is None:
                 continue
-            hit = f.stmt_hit(
-                view,
-                m.start(group),
+            kind, arg, pieces = found
+            extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
+            text = view.text[arg[0] : arg[1]]
+            bound = [p for p in pieces if p.stmt is not stmt]
+            if bound and kind.endswith("via a variable"):
+                text = f"{text} = {_binding_text(f, bound)}"
+            hit = f.hit(
+                stmt.start + m.start(role),
+                [(stmt.start_line, stmt.end_line), *extra],
                 f"Shell command built by {kind} reaches {name}()",
-                f"{name}({kind})",
+                _evidence(name, kind, text),
+                name_sink=True,
             )
             if hit is not None:
                 yield hit
             break
+
+
+def _shell_call(
+    f: _File,
+    view: _View,
+    env: _Env,
+    role: str,
+    name: str,
+    lo: int,
+    close: int,
+    target: tuple[int, int],
+) -> tuple[str, tuple[int, int], list[_Piece]] | None:
+    """``(kind, command range, bindings)`` of one shell sink call, else ``None``."""
+    exec_like = role in ("member", "bare", "always", "rt", "rt2") or (
+        role == "inline" and name in _CP_EXEC
+    )
+    if role in ("member", "bare") and re.match(r"\s*[{:]", view.code[close + 1 :]):
+        return None  # a method definition
+    if role == "sub" and re.search(r"\bshell\s*=\s*True\b", view.code[lo:close]):
+        if view.code[target[0] : target[1]].lstrip()[:1] in "[(":
+            return None
+        exec_like = True
+    if not exec_like:
+        inner = _shell_flag_arg(f, view, lo, close, env)
+        if inner is not None:
+            found = _shell_value(f, view, env, *inner)
+            return None if found is None else (found[0], inner, found[1])
+        if role in ("spawn", "spawn2", "execa", "inline"):
+            via = _shell_option(f, view, env, lo, close)
+            if via is not None:
+                found = _shell_value(f, view, env, *target)
+                return None if found is None else (found[0], target, found[1] + via)
+        return None
+    if role in ("rt", "rt2"):
+        inner = _shell_flag_arg(f, view, lo, close, env)
+        if inner is not None:
+            found = _shell_value(f, view, env, *inner)
+            return None if found is None else (found[0], inner, found[1])
+        if view.code[target[0] : target[1]].lstrip().startswith("new"):
+            return None
+    found = _shell_value(f, view, env, *target)
+    return None if found is None else (found[0], target, found[1])
 
 
 @rule(
@@ -1657,20 +2549,34 @@ def shell_injection(ctx: FileContext) -> Iterator[Hit]:
     """A non-literal command line reaches a shell.
 
     Sinks: ``os.system``, ``os.popen``, ``subprocess.getoutput``,
-    ``asyncio.create_subprocess_shell`` and ``subprocess.*(..., shell=True)``
-    (Python); ``child_process.exec``/``execSync`` and ``spawn``/``execFile``
-    with ``shell: true`` (JS/TS); ``Runtime.getRuntime().exec(String)``
-    (Java/Kotlin); and in every language an argument list that runs
-    ``sh``/``bash``/``cmd`` with ``-c`` followed by a non-literal command.
+    ``asyncio.create_subprocess_shell`` and ``subprocess.*(..., shell=...)``
+    with a true ``shell`` (a literal, a constant, ``**{"shell": True}``),
+    paramiko ``exec_command`` and, in files importing Fabric or Invoke,
+    ``c.run``/``c.sudo``/``c.local`` with a built string (Python, also through
+    ``import ... as``, ``run = subprocess.run``, ``from m import *``,
+    ``__import__``/``importlib``/``getattr``); ``child_process.exec``/
+    ``execSync`` under any name it is imported, required, destructured,
+    renamed or promisified as, shelljs ``exec``, and ``spawn``/``execFile``/
+    execa with a ``shell`` option that turns a shell on (JS/TS);
+    ``Runtime.getRuntime().exec(String)`` (also through a variable) (Java/
+    Kotlin); and in every language a call that runs a shell (by base name:
+    ``sh``, ``/usr/local/bin/bash``, ``cmd``, ``pwsh``) with ``-c`` and a
+    non-literal command, in its arguments or an array or list literal among
+    them (``spawn("sh", ["-c", cmd])``, ``os.execvp``, ``pty.spawn``,
+    ``asyncio.create_subprocess_exec``, Go ``exec.Command`` under any import
+    name and ``syscall.Exec``, ``ProcessBuilder``/``pb.command``).
     Non-literal: an f-string or template with a value, concatenation, ``%`` or
-    ``.format()`` with a string field, or a variable (with the AST, a variable
-    or call result whose value is not a literal).
+    ``.format()`` with a string field (also of a constant template), an array
+    joined into a string, a variable, and (JS/TS/Go, and with the Python AST)
+    a call result or other computed value. When only the binding of the
+    command changed, the finding is reported there and names the sink's line.
 
     Ignores: literal commands and upper-case constants, argument lists
     without a shell (``subprocess.run(["git", ref])``, ``exec.Command(name,
     arg)``, ``execFile``), values passed through ``shlex.quote``/``shlex.join``,
     ``%d``-only formatting, ``RegExp.prototype.exec``, bare ``exec`` in files
-    that do not use ``child_process``, and (without a Python AST) variables.
+    that do not use ``child_process``, ``shell`` options computed at run time,
+    and (without a Python AST) variables.
     """
     f = _File(ctx)
     if f.lang == "python":
@@ -1686,8 +2592,28 @@ def shell_injection(ctx: FileContext) -> Iterator[Hit]:
 # --- security/eval -------------------------------------------------------------------------------
 
 
+_PY_EVAL = frozenset({"eval", "exec"})
+_PY_EVAL_QUALS = {
+    "eval": "eval",
+    "exec": "exec",
+    "builtins.eval": "eval",
+    "builtins.exec": "exec",
+    "__builtins__.eval": "eval",
+    "__builtins__.exec": "exec",
+}
+
+
+def _py_builtin_ref(node: ast.AST) -> bool:
+    """``eval``, ``exec`` or ``builtins.eval``: the builtin itself, not a replacement."""
+    return (_py_dotted(node) or "") in _PY_EVAL_QUALS
+
+
 def _py_shadowed(tree: ast.Module, names: frozenset[str]) -> frozenset[str]:
-    """Builtin names the module rebinds (defines, imports or assigns at top level)."""
+    """Builtin names the module rebinds (defines, imports or assigns at top level).
+
+    Re-binding the builtin itself (``from builtins import exec``,
+    ``exec = exec``, ``exec = builtins.eval``) does not count.
+    """
     found: set[str] = set()
     for node in tree.body:
         if (
@@ -1696,19 +2622,27 @@ def _py_shadowed(tree: ast.Module, names: frozenset[str]) -> frozenset[str]:
         ):
             found.add(node.name)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if isinstance(node, ast.ImportFrom) and node.module == "builtins":
+                continue
             found.update(a.asname or a.name for a in node.names if (a.asname or a.name) in names)
-        elif isinstance(node, ast.Assign):
+        elif isinstance(node, ast.Assign) and not _py_builtin_ref(node.value):
             found.update(t.id for t in node.targets if isinstance(t, ast.Name) and t.id in names)
     return frozenset(found)
 
 
-_PY_EVAL = frozenset({"eval", "exec"})
-
-
 def _eval_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    live = _PY_EVAL - _py_shadowed(tree, _PY_EVAL)
+    imports = _py_imports(tree)
+    shadowed = _py_shadowed(tree, _PY_EVAL)
     for call, env in _py_scoped_calls(tree):
-        if not isinstance(call.func, ast.Name) or call.func.id not in live:
+        func = call.func
+        name = None
+        for qual in _py_quals(func, imports, env):
+            if qual in _PY_EVAL_QUALS:
+                name = _PY_EVAL_QUALS[qual]
+                if isinstance(func, ast.Name) and func.id == qual and qual in shadowed:
+                    name = None
+                break
+        if name is None:
             continue
         arg = _py_arg(call, 0, "source")
         if arg is None:
@@ -1716,55 +2650,96 @@ def _eval_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
         kind = _py_value_kind(arg, env, quote_safe=False)
         if kind is None:
             continue
-        name = call.func.id
-        hit = _py_hit(f, call, f"{name}() runs code built by {kind}", f"{name}({kind})")
+        bindings = _py_binding_nodes(arg, env)
+        hit = f.hit(
+            _py_offset(f, call),
+            [_py_range(call), *(_py_range(n) for n in bindings)],
+            f"{name}() runs code built by {kind}",
+            _evidence(name, kind, _py_arg_text(arg, bindings)),
+            name_sink=True,
+        )
         if hit is not None:
             yield hit
 
 
 _EVAL_TEXT = {
-    "python": re.compile(r"(?<![\w.])(eval|exec)\s*\("),
-    "javascript": re.compile(r"(?<![\w$.])(eval|(?:new\s+)?Function)\s*\("),
+    "python": re.compile(r"(?<![\w.])(?P<eval>eval|exec)\s*\("),
+    "javascript": re.compile(
+        r"(?:(?<![\w$.])(?P<eval>eval|(?:new\s+)?Function)"
+        r"|(?<![\w$.])(?:globalThis|window|self|global)\s*\??\.\s*(?P<global>eval|Function)"
+        r"|\(\s*0\s*,\s*(?P<indirect>eval)\s*\)"
+        r"|(?<![\w$.])(?:(?:window|globalThis)\s*\.\s*)?(?P<timer>setTimeout|setInterval)"
+        r"|(?<![\w$.])vm\s*\??\.\s*(?P<vm>runInThisContext|runInNewContext|runInContext|"
+        r"compileFunction)|\bnew\s+vm\s*\.\s*(?P<vmnew>Script))\s*\("
+    ),
 }
 _EVAL_TEXT["typescript"] = _EVAL_TEXT["javascript"]
+
+
+def _eval_value(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece]] | None:
+    """Kind of a non-literal code value at ``view.code[a:b]`` and the bindings it came from."""
+    kind = _kind(_expr(f, view, a, b))
+    if kind == "variable":
+        if f.lang == "python":
+            return None  # no AST: a variable's value is unknown
+        pieces = env.lookup(_expr(f, view, a, b).rest.strip())
+        if not pieces:
+            return "variable", []
+        kinds = [k for k in map(_kind, _binding_exprs(f, pieces)) if k is not None]
+        if not kinds:
+            return None
+        return ("variable" if kinds[0] == "variable" else f"{kinds[0]} via a variable"), pieces
+    if kind in _BUILT or (kind in _COMPUTED and f.lang in _JS):
+        return kind, []
+    return None
 
 
 def _eval_text(f: _File) -> Iterator[Hit]:
     sink = _EVAL_TEXT.get(f.lang)
     if sink is None:
         return
+    vm = any(s in f.source for s in ("'vm'", '"vm"', "`vm`", "node:vm"))
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        if not sink.search(stmt.masked):
             continue
         view = f.view(stmt)
+        touched = f.touched(stmt)
         for m in sink.finditer(stmt.masked):
+            role = next(k for k, v in m.groupdict().items() if v is not None)
+            if role in ("vm", "vmnew") and not vm:
+                continue
             before = stmt.masked[: m.start()].rstrip()
             if re.search(r"\b(?:def|function|fun|func|async|get|set|static)\Z", before):
                 continue
-            parsed = _call_args(f, view, m.end() - 1)
+            parsed = _call_args(f, view, m.end() - 1, strict=touched)
             if parsed is None:
                 continue
             close, args = parsed
             if not args or re.match(r"\s*[{:]", view.code[close + 1 :]):
                 continue  # a method definition (JS/TS)
-            name = m.group(1).replace("new", "").strip()
+            name = m.group(role).replace("new", "").strip()
             a, b = args[-1] if name == "Function" else args[0]
-            e = _expr(f, view, a, b)
-            kind = _kind(e)
-            if kind == "variable":
-                if f.lang == "python":
-                    continue
-                pieces = env.lookup(e.rest.strip())
-                if (
-                    pieces is not None
-                    and pieces
-                    and all(_kind(x) is None for x in _binding_exprs(f, pieces))
-                ):
-                    continue
-            elif kind not in _BUILT:
+            found = _eval_value(f, view, env, a, b)
+            if found is None or (role == "timer" and found[0] not in _BUILT):
                 continue
-            hit = f.stmt_hit(
-                view, m.start(), f"{name}() runs code built by {kind}", f"{name}({kind})"
+            kind, pieces = found
+            text = view.text[a:b]
+            bound = [p for p in pieces if p.stmt is not stmt]
+            if bound:
+                text = f"{text} = {_binding_text(f, bound)}"
+            label = f"vm.{name}" if role == "vm" else "vm.Script" if role == "vmnew" else name
+            hit = f.hit(
+                stmt.start + m.start(role),
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                f"{label}() runs code built by {kind}",
+                _evidence(label, kind, text),
+                weak=role in ("vm", "vmnew"),
+                name_sink=True,
             )
             if hit is not None:
                 yield hit
@@ -1783,12 +2758,26 @@ def _eval_text(f: _File) -> Iterator[Hit]:
 def eval_(ctx: FileContext) -> Iterator[Hit]:
     """The builtin ``eval``/``exec`` (Python) or ``eval``/``Function`` (JS/TS) gets a non-literal.
 
-    Only bare calls of the builtins count. Ignores: ``ast.literal_eval``,
-    attribute calls (``model.eval()``, ``vm.runInContext``, ``engine.eval``,
-    ``window.eval``), literal and upper-case constant arguments, variables
+    Python: ``eval``/``exec`` called by name, as ``builtins.eval``, through
+    ``getattr(builtins, "eval")``, ``from builtins import exec`` or a name
+    bound to the builtin (``evaluate = eval``). JS/TS: ``eval``,
+    ``Function``/``new Function`` (the body argument), ``globalThis.eval``/
+    ``window.eval``, the indirect ``(0, eval)(...)``, and
+    ``setTimeout``/``setInterval`` with a built string; Node ``vm``
+    (``runInThisContext``, ``runInNewContext``, ``new vm.Script``...) is a
+    warning, since it is not a sandbox but is often used as one on purpose.
+    Non-literal: built strings, variables (unless every assignment in scope
+    is a literal) and, in JS/TS and with the Python AST, call results and
+    other computed values (``eval(atob(p))``, ``eval(code as string)``).
+    When only the binding changed, the finding is reported there and names
+    the sink's line.
+
+    Ignores: ``ast.literal_eval``, other attribute calls (``model.eval()``,
+    ``engine.eval``), literal and upper-case constant arguments, variables
     whose every assignment in scope is a literal, method definitions named
-    ``eval``, and modules that define or import their own ``eval``/``exec``.
-    Without a Python AST, variables are not reported.
+    ``eval``, ``setTimeout`` with a function, and modules that define or
+    import their own ``eval``/``exec``. Without a Python AST, variables are
+    not reported.
     """
     f = _File(ctx)
     if f.lang == "python":
@@ -2254,38 +3243,127 @@ def tls_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
 # --- security/jwt-verification-disabled ----------------------------------------------------------
 
 
+_JWT_DECODERS = frozenset(
+    {"jwt.decode", "jose.jwt.decode", "jwt.api_jwt.decode", "jwt.api_jws.decode"}
+)
+_JWT_CLASSES = frozenset({"PyJWT", "PyJWS"})
+
+
+def _py_resolved(node: ast.AST | None, env: _PyEnv) -> tuple[ast.AST | None, list[ast.expr]]:
+    """``node``, or the single value a name is bound to in scope (and that binding)."""
+    if isinstance(node, ast.Name):
+        values = env.get(node.id) or []
+        if len(values) == 1:
+            return values[0], [values[0]]
+    return node, []
+
+
+def _jwt_options_off(options: ast.AST | None) -> bool:
+    """``{"verify_signature": False}`` or ``dict(verify_signature=False)``."""
+    if isinstance(options, ast.Dict):
+        return any(
+            k is not None and _py_str(k) == "verify_signature" and _py_is_const(v, False)
+            for k, v in zip(options.keys, options.values, strict=False)
+        )
+    if isinstance(options, ast.Call) and _py_dotted(options.func) == "dict":
+        return _py_is_const(_py_kw(options, "verify_signature"), False)
+    return False
+
+
+def _jwt_decoder(call: ast.Call, env: _PyEnv, imports: dict[str, str]) -> list[ast.expr] | None:
+    """Bindings that make ``call`` a JWT decode (``[]`` when it is one by name), else ``None``."""
+    func = call.func
+    if isinstance(func, ast.Name):
+        return [] if imports.get(func.id) in _JWT_DECODERS else None
+    if not isinstance(func, ast.Attribute) or func.attr != "decode":
+        return None
+    receiver = (_py_dotted(func.value) or "").lower()
+    if "jwt" in receiver or "jws" in receiver or "jose" in receiver:
+        return []
+    value, via = _py_resolved(func.value, env)
+    if isinstance(value, ast.Call):
+        cls = (_py_qual(value.func, imports) or "").rsplit(".", 1)[-1]
+        if cls in _JWT_CLASSES:
+            return via
+    return None
+
+
 def _jwt_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            continue
-        if node.func.attr != "decode" or not _py_touches(f, node):
-            continue
-        receiver = (_py_dotted(node.func.value) or "").lower()
-        if "jwt" not in receiver and "jws" not in receiver and "jose" not in receiver:
+    imports = _py_imports(tree)
+    for node, env in _py_scoped_calls(tree):
+        via = _jwt_decoder(node, env, imports)
+        if via is None:
             continue
         evidence = None
-        verify = _py_kw(node, "verify")
-        options = _py_kw(node, "options")
-        algorithms = _py_kw(node, "algorithms")
-        if _py_is_const(verify, False):
+        options, via_options = _py_resolved(_py_kw(node, "options"), env)
+        algorithms, via_algorithms = _py_resolved(_py_kw(node, "algorithms"), env)
+        if _py_is_const(_py_kw(node, "verify"), False):
             evidence = "verify=False"
-        elif isinstance(options, ast.Dict):
-            for k, v in zip(options.keys, options.values, strict=False):
-                if k is not None and _py_str(k) == "verify_signature" and _py_is_const(v, False):
-                    evidence = "verify_signature: False"
+        elif _jwt_options_off(options):
+            evidence = "verify_signature: False"
+            via = via + via_options
         if (
             evidence is None
             and isinstance(algorithms, (ast.List, ast.Tuple, ast.Set))
             and any((_py_str(e) or "").lower() == "none" for e in algorithms.elts)
         ):
             evidence = 'algorithms=["none"]'
+            via = via + via_algorithms
         if evidence is None:
             continue
-        hit = _py_hit(
-            f, node, f"JWT accepted without verifying its signature ({evidence})", evidence
+        hit = f.hit(
+            _py_offset(f, node),
+            [_py_range(node), *(_py_range(n) for n in via)],
+            f"JWT accepted without verifying its signature ({evidence})",
+            evidence,
+            name_sink=True,
         )
         if hit is not None:
             yield hit
+
+
+def _jwt_js(f: _File) -> Iterator[Hit]:
+    """jsonwebtoken ``verify`` (also imported by name) allowing ``"none"`` (inline or bound)."""
+    jw = _js_module(f, "jsonwebtoken", "jsonwebtoken")
+    receivers = {"jwt", "jsonwebtoken", "jws", *jw.modules}
+    bare = {k for k, v in jw.members.items() if v == "verify"}
+    alts = [r"(?<![\w$])(?:" + _alternation(receivers) + r")\s*\??\.\s*verify"]
+    if bare:
+        alts.append(r"(?<![\w$.])(?:" + _alternation(bare) + r")")
+    sink = re.compile(r"(?:" + "|".join(alts) + r")\s*\(")
+    for stmt, env in _walk(f):
+        if not sink.search(stmt.masked):
+            continue
+        view = f.view(stmt)
+        for m in sink.finditer(view.code):
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(stmt))
+            if parsed is None:
+                continue
+            close, args = parsed
+            pieces: list[_Piece] = []
+            if not _ALG_NONE.search(view.text[m.end() : close]):
+                if len(args) < 3:
+                    continue
+                name = view.code[args[2][0] : args[2][1]].strip()
+                found = env.lookup(name) if _SIMPLE_PATH.match(name) else None
+                if not found or not any(
+                    _ALG_NONE.search(f.view(p.stmt).text[p.start : p.end]) for p in found
+                ):
+                    continue
+                pieces = found
+            hit = f.hit(
+                stmt.start + m.start(),
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                "JWT verification allows the 'none' algorithm",
+                "verify(algorithms: none)",
+                name_sink=True,
+            )
+            if hit is not None:
+                yield hit
+            break
 
 
 _ALG_NONE = re.compile(r"algorithms?\s*[:=]\s*\[?[^\]\n]{0,100}?[\"'`]none[\"'`]", re.I)
@@ -2304,12 +3382,6 @@ _JWT_PATS = (
         requires=re.compile(
             r"\bverify\s*=\s*False\b|algorithms\s*=\s*\[[^\]]{0,100}[\"']none[\"']", re.I
         ),
-    ),
-    _Pat(
-        _JS,
-        re.compile(r"\b(?:jwt|jsonwebtoken|jws)\s*\.\s*verify\s*\("),
-        "JWT verification allows the 'none' algorithm",
-        requires=_ALG_NONE,
     ),
     _Pat(
         _JS, re.compile(r"\bUnsecuredJWT\s*\.\s*decode\s*\("), "Unsecured (unsigned) JWT accepted"
@@ -2359,7 +3431,11 @@ def jwt_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
         if tree is not None:
             yield from _jwt_python(f, tree)
             return
+    if f.lang in _JS:
+        yield from _jwt_js(f)
     yield from _scan(f, _JWT_PATS)
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
 
 
 # --- security/world-writable ---------------------------------------------------------------------
@@ -2751,97 +3827,389 @@ def archive_extraction(ctx: FileContext) -> Iterator[Hit]:
 
 # --- security/xss-sink ---------------------------------------------------------------------------
 
+_REQUEST_SOURCES = {
+    "python": re.compile(
+        r"\brequest\s*\.\s*(?:args|form|values|GET|POST|query_params|path_params|files|json|cookies|data|match_info)\b"
+    ),
+    "javascript": re.compile(
+        r"\breq(?:uest)?\s*\.\s*(?:params|query|body|files?|cookies)\b|\bctx\s*\.\s*(?:params|query|request\s*\.\s*body)\b"
+    ),
+    "go": re.compile(
+        r"\br\s*\.\s*(?:URL\s*\.\s*Query\s*\(\s*\)\s*\.\s*Get|FormValue|PostFormValue|PathValue)\s*\(|\bmux\s*\.\s*Vars\s*\(|\bc\s*\.\s*(?:Param|Query|PostForm|DefaultQuery|Params\s*\.\s*ByName)\s*\(|\bchi\s*\.\s*URLParam\s*\("
+    ),
+    "java": re.compile(
+        r"\b\w{1,32}\s*\.\s*(?:getParameter|getHeader|getPathInfo|getQueryString)\s*\(|\bcall\s*\.\s*(?:parameters|request\s*\.\s*queryParameters)\s*\["
+    ),
+}
+_REQUEST_SOURCES["typescript"] = _REQUEST_SOURCES["javascript"]
+_REQUEST_SOURCES["kotlin"] = _REQUEST_SOURCES["java"]
+"""Request values (shared with ``request-path-traversal``)."""
 _SANITIZED = re.compile(
-    r"\b(?:DOMPurify|sanitize\w{0,20}|escape\w{0,20}|purify|xss|encodeHTML|htmlEscape|textContent)\b",
+    r"\b(?:DOMPurify|sanitize\w{0,20}|escape\w{0,20}|purify|xss|filterXSS|encodeHTML|htmlEscape)"
+    r"\s*[.(]|\b(?:textContent|innerText)\b",
     re.I,
 )
+"""A sanitizer or escaper *called* on the value (not a name that starts with ``sanitize``)."""
+_HTML_SHAPE = re.compile(r"<[A-Za-z!/]")
+
+_XssFound = tuple[int, int, list[_Piece]]
+_XssCheck = Callable[[_File, _View, _Env, re.Match[str]], "_XssFound | None"]
 
 
-def _xss_rhs(f: _File, view: _View, m: re.Match[str]) -> bool:
+def _xss_value(f: _File, view: _View, env: _Env, a: int, b: int) -> _XssFound | None:
+    """A non-literal, unsanitized value at ``view.code[a:b]`` (and the bindings it came from)."""
+    if a >= b or _SANITIZED.search(view.text[a:b]):
+        return None
+    e = _expr(f, view, a, b)
+    kind = _kind(e)
+    if kind is None:
+        return None
+    if kind != "variable":
+        return a, b, []
+    pieces = env.lookup(e.rest.strip()) or []
+    if pieces:
+        texts = [f.view(p.stmt).text[p.start : p.end] for p in pieces]
+        if any(_SANITIZED.search(t) for t in texts):
+            return None
+        if all(_kind(x) is None for x in _binding_exprs(f, pieces)):
+            return None
+    return a, b, pieces
+
+
+def _xss_rhs(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
     rest = view.code[m.end() :]
     end = len(rest.rstrip().rstrip(";"))
-    if _SANITIZED.search(view.text[m.end() : m.end() + end]):
-        return False
-    e = _expr(f, view, m.end(), m.end() + end)
-    return _kind(e) is not None
+    return _xss_value(f, view, env, m.end(), m.end() + end)
 
 
-def _xss_arg(index: int) -> Callable[[_File, _View, re.Match[str]], bool]:
-    def check(f: _File, view: _View, m: re.Match[str]) -> bool:
-        parsed = _call_args(f, view, m.end() - 1)
+def _xss_arg(index: int, *, html: bool = False) -> _XssCheck:
+    """Argument ``index`` of the call; with ``html``, only a built string that holds markup."""
+
+    def check(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
         if parsed is None or len(parsed[1]) <= index:
-            return False
+            return None
         a, b = parsed[1][index]
-        if _SANITIZED.search(view.text[a:b]):
-            return False
-        return _kind(_expr(f, view, a, b)) is not None
+        if html:
+            e = _expr(f, view, a, b)
+            if _kind(e) not in _BUILT or not _HTML_SHAPE.search(e.literal):
+                return None
+        return _xss_value(f, view, env, a, b)
 
     return check
 
 
-def _xss_html_prop(f: _File, view: _View, m: re.Match[str]) -> bool:
+def _xss_html_prop(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
     rest = view.code[m.end() : m.end() + 400]
     close = re.search(r"\}", rest)
     end = m.end() + (close.start() if close else len(rest))
-    if _SANITIZED.search(view.text[m.end() : end]):
-        return False
-    return _kind(_expr(f, view, m.end(), end)) is not None
+    return _xss_value(f, view, env, m.end(), end)
 
 
+def _html_object(f: _File, view: _View, env: _Env, a: int, b: int) -> _XssFound | None:
+    """The ``__html`` value of an object literal in ``view.code[a:b]``."""
+    m = re.compile(r"\b__html\s*:").search(view.code, a, b)
+    if m is None:
+        return None
+    end = m.end()
+    depth = 0
+    while end < b:
+        c = view.code[end]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif c == "," and depth == 0:
+            break
+        end += 1
+    return _xss_value(f, view, env, m.end(), end)
+
+
+def _xss_html_expr(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
+    """``dangerouslySetInnerHTML={markup}`` or ``={createMarkup(html)}``."""
+    close = _close(view.code, m.end() - 1)
+    if close is None:
+        return None
+    a, b = m.end(), close
+    if _SANITIZED.search(view.text[a:b]):
+        return None
+    e = _expr(f, view, a, b)
+    kind = _kind(e)
+    if kind == "call result":
+        args = e.rest[e.rest.find("(") + 1 :]
+        return (a, b, []) if _value_names(args) or _I in args else None
+    if kind != "variable":
+        return None
+    pieces = env.lookup(e.rest.strip()) or []
+    for p in pieces[:4]:
+        found = _html_object(f, f.view(p.stmt), env, p.start, p.end)
+        if found is not None:
+            return a, b, pieces
+    return None
+
+
+def _xss_server(source: re.Pattern[str], index: int) -> _XssCheck:
+    """A response body: a built string holding markup and a request value (V2)."""
+
+    def check(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
+        if m.group(0).lstrip().startswith("return"):
+            rest = view.code[m.end() :]
+            a, b = m.end(), m.end() + len(rest.rstrip().rstrip(";"))
+        else:
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+            if parsed is None or len(parsed[1]) <= index:
+                return None
+            a, b = parsed[1][index][0], parsed[1][-1][1]
+        if _SANITIZED.search(view.text[a:b]):
+            return None
+        e = _expr(f, view, a, b)
+        texts, literal, pieces = [view.text[a:b]], e.literal, []
+        kind = _kind(e)
+        if kind == "variable":
+            pieces = env.lookup(e.rest.strip()) or []
+            exprs = _binding_exprs(f, pieces)
+            texts = [f.view(p.stmt).text[p.start : p.end] for p in pieces]
+            literal = " ".join(x.literal for x in exprs)
+            kind = next((k for k in map(_kind, exprs) if k in _BUILT), None)
+        elif kind not in _BUILT and not (kind and "%" in literal and f.lang == "go"):
+            return None
+        if kind is None or not _HTML_SHAPE.search(literal):
+            return None
+        if not any(source.search(t) for t in texts) or any(_SANITIZED.search(t) for t in texts):
+            return None
+        return a, b, pieces
+
+    return check
+
+
+def _xss_whole(_f: _File, _view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
+    return m.start(), m.end(), []
+
+
+@dataclass(frozen=True, slots=True)
+class _XssPat:
+    langs: frozenset[str]
+    regex: re.Pattern[str]
+    message: str
+    check: _XssCheck
+    view: str = "code"
+    file_has: tuple[str, ...] = ()
+    file_lacks: tuple[str, ...] = ()
+
+
+_XSS_DOM = "HTML built from a value is written to the DOM"
+_XSS_RESPONSE = "HTML built from a request value is sent as the response"
 _XSS_PATS = (
-    _Pat(
+    _XssPat(_JS, re.compile(r"\.\s*(?:innerHTML|outerHTML)\s*\+?=(?!=)"), _XSS_DOM, _xss_rhs),
+    _XssPat(
         _JS,
-        re.compile(r"\.\s*(?:innerHTML|outerHTML)\s*\+?=(?!=)"),
-        "HTML built from a value is written to the DOM",
-        check=_xss_rhs,
+        re.compile(r"\[\s*[\"'`](?:innerHTML|outerHTML)[\"'`]\s*\]\s*\+?=(?!=)"),
+        _XSS_DOM,
+        _xss_rhs,
+        view="text",
     ),
-    _Pat(
+    _XssPat(_JS, re.compile(r"\.\s*insertAdjacentHTML\s*\("), _XSS_DOM, _xss_arg(1)),
+    _XssPat(
         _JS,
-        re.compile(r"\.\s*insertAdjacentHTML\s*\("),
-        "HTML built from a value is written to the DOM",
-        check=_xss_arg(1),
+        re.compile(r"\.\s*(?:setHTMLUnsafe|createContextualFragment)\s*\(|\bparseHTMLUnsafe\s*\("),
+        _XSS_DOM,
+        _xss_arg(0),
     ),
-    _Pat(
+    _XssPat(
         _JS,
         re.compile(r"\bdocument\s*\.\s*write(?:ln)?\s*\("),
         "HTML built from a value is written to the document",
-        check=_xss_arg(0),
+        _xss_arg(0),
     ),
-    _Pat(
+    _XssPat(
         _JS,
         re.compile(r"\bdangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:"),
         "Raw HTML rendered from a value",
-        check=_xss_html_prop,
+        _xss_html_prop,
     ),
-    _Pat(
+    _XssPat(
         _JS,
-        re.compile(r"(?:\$|\bjQuery)\s*\([^;]{0,200}?\)\s*\.\s*html\s*\("),
-        "HTML built from a value is written to the DOM",
-        check=_xss_arg(0),
+        re.compile(r"\bdangerouslySetInnerHTML\s*=\s*\{(?!\s*\{)"),
+        "Raw HTML rendered from a value",
+        _xss_html_expr,
     ),
-    _Pat(
+    _XssPat(
+        _JS,
+        re.compile(
+            r"(?:(?:\$|\bjQuery)\s*\([^;]{0,200}?\)|(?<![\w$])\$[A-Za-z_][\w$]{0,63})"
+            r"\s*\.\s*html\s*\("
+        ),
+        _XSS_DOM,
+        _xss_arg(0),
+    ),
+    _XssPat(
+        _JS,
+        re.compile(
+            r"(?:(?:\$|\bjQuery)\s*\([^;]{0,200}?\)|(?<![\w$])\$[A-Za-z_][\w$]{0,63})"
+            r"\s*\.\s*(?:append|prepend|before|after|replaceWith)\s*\("
+        ),
+        _XSS_DOM,
+        _xss_arg(0, html=True),
+    ),
+    _XssPat(
+        _JS,
+        re.compile(r"\.\s*bypassSecurityTrust(?:Html|Script|Style|Url|ResourceUrl)\s*\("),
+        "Value marked as trusted skips Angular's sanitizer",
+        _xss_arg(0),
+    ),
+    _XssPat(
+        _JS,
+        re.compile(r"(?<![\w$.])unsafeHTML\s*\("),
+        "Raw HTML rendered from a value",
+        _xss_arg(0),
+        file_has=("unsafe-html", "unsafeHTML"),
+    ),
+    _XssPat(
+        _JS,
+        re.compile(r"\brehypePlugins\b[^;]{0,300}?\brehypeRaw\b"),
+        "Markdown rendered with raw HTML and no sanitizer",
+        _xss_whole,
+        file_lacks=("rehypeSanitize", "rehype-sanitize"),
+    ),
+    _XssPat(
+        _JS,
+        re.compile(r"\bres\s*\.\s*(?:send|write|end)\s*\("),
+        _XSS_RESPONSE,
+        _xss_server(_REQUEST_SOURCES["javascript"], 0),
+    ),
+    _XssPat(
         _PY,
         re.compile(
-            r"(?<![\w.])(?:mark_safe|Markup|SafeString|SafeText)\s*\(|\bmarkupsafe\.Markup\s*\("
+            r"(?<![\w.])(?:make_response|HttpResponse|HTMLResponse)\s*\(|\breturn\b(?=\s*f?[\"'(])"
         ),
-        "Value marked safe HTML skips escaping",
-        check=_xss_arg(0),
+        _XSS_RESPONSE,
+        _xss_server(_REQUEST_SOURCES["python"], 0),
+        view="text",
     ),
-    _Pat(
+    _XssPat(
         _GO,
-        re.compile(r"\btemplate\.(?:HTML|JS|HTMLAttr|JSStr|CSS|URL|Srcset)\s*\("),
-        "Value converted to trusted template content skips escaping",
-        check=_xss_arg(0),
+        re.compile(r"\bfmt\s*\.\s*Fprintf\s*\(|\bio\s*\.\s*WriteString\s*\("),
+        _XSS_RESPONSE,
+        _xss_server(_REQUEST_SOURCES["go"], 1),
+    ),
+    _XssPat(
+        _GO,
+        re.compile(r"\b\w{1,32}\s*\.\s*Write\s*\(\s*\[\]byte\s*\("),
+        _XSS_RESPONSE,
+        _xss_server(_REQUEST_SOURCES["go"], 0),
+    ),
+    _XssPat(
+        _GO,
+        re.compile(r"\"text/template\""),
+        "text/template does not escape HTML written to a response",
+        _xss_whole,
+        view="text",
+        file_has=("http.ResponseWriter",),
+    ),
+    _XssPat(
+        _JVM,
+        re.compile(
+            r"\.\s*getWriter\s*\(\s*\)\s*\.\s*(?:print|println|write|printf|format|append)\s*\("
+        ),
+        _XSS_RESPONSE,
+        _xss_server(_REQUEST_SOURCES["java"], 0),
     ),
 )
 _TEMPLATE_RAW = re.compile(r"\bv-html\s*=|\{@html\s")
+
+
+def _xss_trusted(f: _File) -> tuple[_XssPat, ...]:
+    """Python ``mark_safe``/``Markup`` and Go ``template.HTML`` under the names the file imports."""
+    if f.lang == "python":
+        names = {"mark_safe", "Markup", "SafeString", "SafeText"}
+        tree = _py_tree(f)
+        if tree is not None:
+            names.update(
+                local
+                for local, qual in _py_imports(tree).items()
+                if qual.rsplit(".", 1)[-1] in names and local.isidentifier()
+            )
+        return (
+            _XssPat(
+                _PY,
+                re.compile(
+                    r"(?<![\w.])(?:" + _alternation(names) + r")\s*\(|\bmarkupsafe\.Markup\s*\("
+                ),
+                "Value marked safe HTML skips escaping",
+                _xss_arg(0),
+            ),
+        )
+    if f.lang == "go":
+        aliases = {"template"}
+        for stmt in f.ctx.statements():
+            if '"html/template"' in stmt.text and len(stmt.text) < 4000:
+                aliases.update(re.findall(r"\b([A-Za-z_]\w{0,31})\s+\"html/template\"", stmt.text))
+        return (
+            _XssPat(
+                _GO,
+                re.compile(
+                    r"(?<![\w.])(?:"
+                    + _alternation(aliases)
+                    + r")\.(?:HTML|JS|HTMLAttr|JSStr|CSS|URL|Srcset)\s*\("
+                ),
+                "Value converted to trusted template content skips escaping",
+                _xss_arg(0),
+            ),
+        )
+    return ()
+
+
+def _xss_scan(f: _File, pats: tuple[_XssPat, ...]) -> Iterator[Hit]:
+    pats = tuple(
+        p
+        for p in pats
+        if f.lang in p.langs
+        and (not p.file_has or any(s in f.source for s in p.file_has))
+        and not any(s in f.source for s in p.file_lacks)
+    )
+    if not pats:
+        return
+    for stmt, env in _walk(f):
+        candidates = [
+            p for p in pats if p.regex.search(stmt.masked if p.view == "code" else stmt.text)
+        ]
+        if not candidates:
+            continue
+        view = f.view(stmt)
+        for p in candidates:
+            subject = view.code if p.view == "code" else view.text
+            for m in p.regex.finditer(subject):
+                if p.view == "text" and not _code_start(view, m.start()):
+                    continue
+                found = p.check(f, view, env, m)
+                if found is None:
+                    continue
+                a, b, pieces = found
+                text = view.text[a:b]
+                bound = [q for q in pieces if q.stmt is not stmt]
+                if bound:
+                    text = f"{text} = {_binding_text(f, bound)}"
+                ranges = [(stmt.start_line, stmt.end_line)]
+                ranges += [(q.stmt.start_line, q.stmt.end_line) for q in pieces]
+                hit = f.hit(
+                    stmt.start + m.start(),
+                    ranges,
+                    p.message,
+                    f"{_norm(m.group(0))}: {_arg_key(text)}",
+                    name_sink=True,
+                )
+                if hit is not None:
+                    yield hit
+                break
 
 
 @rule(
     id="security/xss-sink",
     severity="warning",
     title="Value written as raw HTML",
-    languages=_PY | _JS | _GO,
+    languages=_PY | _JS | _GO | _JVM,
     rationale=(
         "HTML built from data and inserted without escaping lets that data run script "
         "in the page (XSS)."
@@ -2852,18 +4220,31 @@ _TEMPLATE_RAW = re.compile(r"\bv-html\s*=|\{@html\s")
 def xss_sink(ctx: FileContext) -> Iterator[Hit]:
     """Raw-HTML sinks that receive a non-literal value.
 
-    JS/TS: ``innerHTML``/``outerHTML`` assignments, ``insertAdjacentHTML``,
-    ``document.write``, React ``dangerouslySetInnerHTML``, jQuery ``.html(x)``,
-    Vue ``v-html`` and Svelte ``{@html}`` in single-file components. Python:
-    ``mark_safe``, ``Markup``, ``SafeString``. Go: ``template.HTML``/``JS``/
-    ``URL`` conversions.
+    JS/TS: ``innerHTML``/``outerHTML`` assignments (also ``el["innerHTML"]``),
+    ``insertAdjacentHTML``, ``setHTMLUnsafe``, ``createContextualFragment``,
+    ``document.write``, React ``dangerouslySetInnerHTML`` (an inline
+    ``{{ __html: ... }}``, a call, or a variable bound to such an object),
+    jQuery ``.html(x)`` on ``$(...)`` or a ``$``-named receiver
+    (``this.$el``) and ``.append``/``.prepend``/``.before``/``.after``/
+    ``.replaceWith`` with built markup, Angular ``bypassSecurityTrust*``, Lit
+    ``unsafeHTML``, ``rehypeRaw`` without ``rehypeSanitize``, Vue ``v-html``
+    and Svelte ``{@html}`` in single-file components. Python: ``mark_safe``,
+    ``Markup``, ``SafeString`` (also renamed on import). Go:
+    ``template.HTML``/``JS``/``URL`` conversions (any import name of
+    ``html/template``), and ``text/template`` imported where an
+    ``http.ResponseWriter`` is in use. Responses whose body is markup built
+    with a request value: Express ``res.send``/``write``/``end``, Flask/Django
+    ``return f"<...{request...}"``/``make_response``/``HttpResponse``, Go
+    ``fmt.Fprintf(w, "<...%s", r.FormValue(...))``/``io.WriteString``/
+    ``w.Write([]byte(...))``, servlet ``getWriter().print(...)`` (Java/Kotlin).
 
-    Ignores: literal markup and constants, values passed through a
-    sanitizer or escaper (DOMPurify, ``sanitize*``, ``escape*``),
-    ``format_html``, and Java/Kotlin (server templates are not read).
+    Ignores: literal markup and constants, variables only ever bound to
+    literals, values passed through a sanitizer or escaper call (DOMPurify,
+    ``sanitize*(...)``, ``escape*(...)``), ``format_html``, responses without
+    markup or without a request value, and server templates.
     """
     f = _File(ctx)
-    yield from _scan(f, _XSS_PATS)
+    yield from _xss_scan(f, _XSS_PATS + _xss_trusted(f))
     if ctx.path.endswith((".vue", ".svelte")):
         for number, text in ctx.changed_lines():
             m = _TEMPLATE_RAW.search(text)
@@ -2874,6 +4255,8 @@ def xss_sink(ctx: FileContext) -> Iterator[Hit]:
                     message="Raw HTML rendered from a value",
                     evidence=_norm(m.group(0)),
                 )
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
 
 
 # --- security/autoescape-disabled ----------------------------------------------------------------
@@ -3050,8 +4433,12 @@ _COOKIE_PATS = (
     ),
     _Pat(
         _JS,
-        re.compile(r"\b(?:secure|httpOnly|httponly)\s*:\s*false\b"),
+        re.compile(
+            r"(?:(?<![\w$\"'`])(?:secure|httpOnly|httponly)|([\"'`])(?:secure|httpOnly|httponly)\1)"
+            r"\s*:\s*false\b"
+        ),
         "Cookie set without Secure or HttpOnly",
+        view="text",
         requires=_COOKIE_CONTEXT,
     ),
     _Pat(
@@ -3584,22 +4971,49 @@ _PATH_SINKS = {
 }
 _PATH_SINKS["typescript"] = _PATH_SINKS["javascript"]
 _PATH_SINKS["kotlin"] = _PATH_SINKS["java"]
-_REQUEST_SOURCES = {
-    "python": re.compile(
-        r"\brequest\s*\.\s*(?:args|form|values|GET|POST|query_params|path_params|files|json|cookies|data|match_info)\b"
-    ),
-    "javascript": re.compile(
-        r"\breq(?:uest)?\s*\.\s*(?:params|query|body|files?|cookies)\b|\bctx\s*\.\s*(?:params|query|request\s*\.\s*body)\b"
-    ),
-    "go": re.compile(
-        r"\br\s*\.\s*(?:URL\s*\.\s*Query\s*\(\s*\)\s*\.\s*Get|FormValue|PostFormValue|PathValue)\s*\(|\bmux\s*\.\s*Vars\s*\(|\bc\s*\.\s*(?:Param|Query|PostForm|DefaultQuery|Params\s*\.\s*ByName)\s*\(|\bchi\s*\.\s*URLParam\s*\("
-    ),
-    "java": re.compile(
-        r"\b\w{1,32}\s*\.\s*(?:getParameter|getHeader|getPathInfo|getQueryString)\s*\(|\bcall\s*\.\s*(?:parameters|request\s*\.\s*queryParameters)\s*\["
-    ),
-}
-_REQUEST_SOURCES["typescript"] = _REQUEST_SOURCES["javascript"]
-_REQUEST_SOURCES["kotlin"] = _REQUEST_SOURCES["java"]
+_FS_FUNCS = frozenset(
+    {
+        "readFile",
+        "readFileSync",
+        "createReadStream",
+        "createWriteStream",
+        "writeFile",
+        "writeFileSync",
+        "appendFile",
+        "appendFileSync",
+        "unlink",
+        "unlinkSync",
+        "rm",
+        "rmSync",
+        "readdir",
+        "readdirSync",
+        "open",
+        "openSync",
+    }
+)
+
+
+def _path_sink(f: _File) -> re.Pattern[str]:
+    """JS/TS: ``fs`` functions also under the names the file imports them as."""
+    if f.lang not in _JS:
+        return _PATH_SINKS[f.lang]
+    fs = _js_module(f, r"fs|fs/promises", "fs")
+    modules = {"fs", *fs.modules, *(k for k, v in fs.members.items() if v == "promises")}
+    bare = {k for k, v in fs.members.items() if v in _FS_FUNCS}
+    alts = [
+        r"\bres\s*\.\s*(?:sendFile|download)",
+        r"(?<![\w$.])(?:"
+        + _alternation(modules)
+        + r")(?:\s*\.\s*promises)?\s*\.\s*(?:"
+        + _alternation(_FS_FUNCS)
+        + r")",
+        r"\bpath\s*\.\s*(?:join|resolve)",
+    ]
+    if bare:
+        alts.append(r"(?<![\w$.])(?:" + _alternation(bare) + r")")
+    return re.compile(r"(?:" + "|".join(alts) + r")\s*\(")
+
+
 _PATH_SAFE = re.compile(
     r"\b(?:secure_filename|basename|safe_join|send_from_directory|filepath\s*\.\s*Base|path\s*\.\s*Base|getFileName|FilenameUtils\s*\.\s*getName|sanitize\w{0,16})\b|\broot\s*:"
 )
@@ -3639,13 +5053,13 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
     ``http.ServeFile`` with ``r.URL.Path`` (it rejects ``..``).
     """
     f = _File(ctx)
-    sink, source = _PATH_SINKS[f.lang], _REQUEST_SOURCES[f.lang]
+    sink, source = _path_sink(f), _REQUEST_SOURCES[f.lang]
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        if not sink.search(stmt.masked):
             continue
         view = f.view(stmt)
         for m in sink.finditer(view.code):
-            parsed = _call_args(f, view, m.end() - 1)
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(stmt))
             if parsed is None:
                 continue
             close = parsed[0]
@@ -3653,9 +5067,10 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
             if _PATH_SAFE.search(inside):
                 continue
             extra: list[tuple[int, int]] = []
-            via = source.search(inside)
-            if via is None:
-                for name in set(_WORD.findall(inside)):
+            text = view.text[m.end() : parsed[0]]
+            found = source.search(inside) is not None
+            if not found:
+                for name in sorted(set(_WORD.findall(inside))):
                     pieces = env.lookup(name)
                     if not pieces:
                         continue
@@ -3663,18 +5078,22 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
                     if any(source.search(t) for t in texts) and not any(
                         _PATH_SAFE.search(t) for t in texts
                     ):
-                        via = True  # type: ignore[assignment]
+                        found = True
                         extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
+                        text = f"{text} ({name} = {_binding_text(f, pieces)})"
                         break
-            if via is None:
+            if not found:
                 continue
             ranges = [(stmt.start_line, stmt.end_line), *extra]
             hit = f.hit(
                 stmt.start + m.start(),
                 ranges,
                 "Request value used as a file path",
-                m.group(0).rstrip("( "),
+                f"{_norm(m.group(0).rstrip('( '))}: {_arg_key(text)}",
+                name_sink=True,
             )
             if hit is not None:
                 yield hit
             break
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
