@@ -258,8 +258,8 @@ def shebang_language(text: str | None) -> str | None:
 
 def _sfc_language(text: str | None) -> str:
     if text:
-        for _start, _stop, lang, _tag in lexers.script_blocks(text):
-            if lang in ("ts", "typescript", "tsx"):
+        for block in lexers.script_blocks(text):
+            if block.is_code and block.lang in ("ts", "typescript", "tsx"):
                 return "typescript"
     return "javascript"
 

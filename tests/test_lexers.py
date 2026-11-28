@@ -263,13 +263,88 @@ def test_python_crlf() -> None:
     assert result.issues == ("line 2: unterminated string",)
 
 
+@pytest.mark.parametrize(
+    "first",
+    [
+        "# coding: unicode_escape",
+        "# -*- coding: utf-7 -*-",
+        "# coding=raw_unicode_escape",
+        "# vim: set fileencoding=utf-16 :",
+        "# coding: no-such-codec",
+    ],
+)
+def test_python_unsafe_encoding_cookie_is_partial(first: str) -> None:
+    result = partial("python", first + "\nx = 1 # \\nprint('hidden')\n")
+    assert result.issues[0].startswith("line 1: encoding cookie")
+
+
+def test_python_cookie_on_line_two_after_a_comment() -> None:
+    assert (
+        partial("python", "#!/usr/bin/env python\n# coding: utf-7\n")
+        .issues[0]
+        .startswith("line 2:")
+    )
+    # Not after a code line: Python ignores it, and so does the lexer.
+    clean("python", "x = 1\n# coding: utf-7\n")
+    clean("python", "\n\n# coding: utf-7\n")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "utf-8",
+        "UTF-8",
+        "utf8",
+        "utf_8",
+        "utf-8-sig",
+        "latin-1",
+        "latin1",
+        "iso-8859-1",
+        "iso8859-1",
+        "ISO_8859_1",
+        "ascii",
+        "us-ascii",
+        "cp1252",
+        "windows-1252",
+    ],
+)
+def test_python_ascii_compatible_cookies_are_fine(name: str) -> None:
+    clean("python", f"# -*- coding: {name} -*-\nx = 'a'\n")
+
+
+@pytest.mark.parametrize(
+    ("language", "text", "kind"),
+    [
+        ("python", "\ufeffr'x' # c\n", "raw"),
+        ("shell", "\ufeff# comment\necho 'x'\n", "raw"),
+        ("yaml", "\ufeff# comment\na: 'x'\n", "raw"),
+        ("text", "\ufeff# comment\nflask==1\n", None),
+        ("dockerfile", "\ufeff# syntax=x\nRUN echo 'x'\n", "raw"),
+        ("javascript", "\ufeff/'x'/.test(s)\n", "regex"),
+        ("toml", "\ufeff# c\na = 'x'\n", "raw"),
+    ],
+)
+def test_leading_byte_order_mark_is_whitespace(language: str, text: str, kind: str | None) -> None:
+    path = "requirements.txt" if language == "text" else None
+    result = clean(language, text, path)
+    found, comments = flatten(result)
+    if kind is not None:
+        assert found[0].kind == kind
+    if text.startswith("\ufeff#"):
+        assert comments[0].start == 1
+    assert LineIndex(text).position(1) == (1, 2)
+
+
 # --- JavaScript and TypeScript ---------------------------------------------------------
 
 
 def test_js_regex_versus_division() -> None:
     text = "const r = /a'b\\/c[/]/gi; const d = a / b / c; x = (y) / 2; z = [1] / 3;\n"
     clean("javascript", text)
-    assert strs("javascript", text) == []
+    assert strs("javascript", text) == [("regex", "/a'b\\/c[/]/gi")]
+    (span,) = flatten(lex(text, "javascript"))[0]
+    assert text[span.content_start : span.content_end] == "a'b\\/c[/]"
+    assert masked("javascript", text).startswith("const r = /         /gi;")
 
 
 @pytest.mark.parametrize(
@@ -279,7 +354,7 @@ def test_js_regex_versus_division() -> None:
 def test_js_regex_allowed_after(before: str) -> None:
     text = f"{before} /'/.test(s)\n"
     clean("javascript", text)
-    assert strs("javascript", text) == []
+    assert strs("javascript", text) == [("regex", "/'/")]
 
 
 @pytest.mark.parametrize("before", ["a", "1", ")", "]", "x++", "this.n"])
@@ -292,7 +367,41 @@ def test_js_division_after_values(before: str) -> None:
 def test_js_regex_after_a_comment_keeps_the_previous_token() -> None:
     text = "x = /* c */ /'/; y = a /* c */ / 2; z = 'q'\n"
     clean("javascript", text)
+    assert strs("javascript", text) == [("regex", "/'/"), ("plain", "'q'")]
+
+
+@pytest.mark.parametrize("head", ["if", "while", "for", "with"])
+def test_js_regex_after_a_control_header(head: str) -> None:
+    text = f'{head} (a) /"/.test(s) && eval(x) || /"/.test(t)\n'
+    clean("javascript", text)
+    assert strs("javascript", text) == [("regex", '/"/'), ("regex", '/"/')]
+    assert "eval(x)" in masked("javascript", text)
+
+
+def test_js_division_after_a_call_or_grouping_paren() -> None:
+    text = "x = f(a) / 2 / 'q'; y = (a) / b; if (f(x) / 2) {}\n"
+    clean("javascript", text)
     assert strs("javascript", text) == [("plain", "'q'")]
+
+
+def test_js_regex_with_brackets_does_not_change_statements() -> None:
+    from codeveto.statements import split
+
+    text = (
+        "const re = /[(]/;\nfoo(a,\n  b);\nbar();\n"
+        "const r2 = /\\{/;\nfunction f() {\n  eval(x);\n}\n"
+    )
+    result = lex(text, "javascript")
+    found = [s.text for s in split(text, "javascript", result, mask(text, result))]
+    assert found == [
+        "const re = /[(]/;",
+        "foo(a,\n  b);",
+        "bar();",
+        "const r2 = /\\{/;",
+        "function f() {",
+        "eval(x);",
+        "}",
+    ]
 
 
 def test_js_strings_with_comment_markers_and_comments_with_quotes() -> None:
@@ -482,6 +591,44 @@ def test_kotlin_templates_and_raw_strings() -> None:
     assert interps("kotlin", text) == ["name", 'x + "}"', "y", "z"]
 
 
+def test_kotlin_multi_dollar_strings() -> None:
+    text = 'val s = $$"""$$x $y $${z} $$$w"""; val t = "q $a"\n'
+    clean("kotlin", text)
+    assert strs("kotlin", text)[0] == ("raw", '$$"""$$x $y $${z} $$$w"""')
+    assert interps("kotlin", text) == ["x", "z", "w", "a"]
+    single = 'val s = $$"$$x $y"\n'
+    assert interps("kotlin", single) == ["x"]
+
+
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("java", "// \\u000a Runtime.exec(cmd);\n"),
+        ("java", 'String s = "a\\u0022; exec(cmd); \\u0022";\n'),
+        ("java", "/* \\u002a/ exec(cmd); /* */\n"),
+        ("java", "int \\u0061 = 1;\n"),
+        ("java", "char c = '\\uuuu005c';\n"),
+        ("kotlin", "// \\u000d run()\n"),
+        ("kotlin", "val \\u0061 = 1\n"),
+    ],
+)
+def test_java_kotlin_unicode_escapes_are_partial(language: str, text: str) -> None:
+    result = partial(language, text)
+    assert "escape the compiler decodes before lexing" in result.issues[0]
+
+
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("java", 'String s = "caf\\u00e9"; // \\u00e9\n'),
+        ("java", 'String s = "\\\\u000a";\n'),
+        ("kotlin", 'val s = "\\u00e9"\n'),
+    ],
+)
+def test_harmless_unicode_escapes_are_fine(language: str, text: str) -> None:
+    clean(language, text)
+
+
 def test_kotlin_nested_comments() -> None:
     assert comms("kotlin", "/* a /* b */ c */ /** d */\n") == [
         ("block", "/* a /* b */ c */"),
@@ -555,6 +702,20 @@ def test_shell_heredoc_delimiter_must_match_whole_line() -> None:
     text = "cat <<EOF\nEOF \nEOFX\n EOF\nEOF\n"
     clean("shell", text)
     assert strs("shell", text) == [("heredoc", "EOF \nEOFX\n EOF\nEOF")]
+
+
+def test_shell_case_inside_command_substitution() -> None:
+    text = 'echo "$(case $a in b) echo "x";; (c) y;; esac)" # c\nz=\'q\'\n'
+    clean("shell", text)
+    assert strs("shell", text) == [
+        ("plain", '"$(case $a in b) echo "x";; (c) y;; esac)"'),
+        ("plain", '"x"'),
+        ("raw", "'q'"),
+    ]
+    assert comms("shell", text) == [("line", "# c")]
+    nested = "x=$(case $1 in a) $(case $2 in b) echo;; esac);; esac) # c\n"
+    clean("shell", nested)
+    assert comms("shell", nested) == [("line", "# c")]
 
 
 def test_shell_unterminated_cases() -> None:
@@ -637,6 +798,15 @@ def test_dockerfile_directives_only_at_the_top() -> None:
     assert docker_escape("# syntax=x\n# escape=`\n") == "`"
 
 
+def test_dockerfile_syntax_then_escape_directive() -> None:
+    text = '# syntax=docker/dockerfile:1\n# escape=`\nFROM x\nRUN a `\n  b "c" # d\n'
+    assert docker_escape(text) == "`"
+    clean("dockerfile", text)
+    assert strs("dockerfile", text) == [("plain", '"c"')]
+    late = "FROM x\n# escape=`\nRUN a `\n b\n"
+    assert docker_escape(late) == "\\"
+
+
 def test_dockerfile_non_posix_shell() -> None:
     text = 'SHELL ["powershell", "-Command"]\nRUN Write-Host "a" # b\n'
     clean("dockerfile", text)
@@ -697,6 +867,18 @@ def test_yaml_block_scalar_in_sequence_mapping() -> None:
     assert comms("yaml", text) == [("line", "# y")]
 
 
+def test_yaml_explicit_key_value_is_a_scalar_position() -> None:
+    text = "? 'a'\n: 'b'\n"
+    assert strs("yaml", text) == [("raw", "'a'"), ("raw", "'b'")]
+
+
+def test_yaml_plain_continuation_lines_hold_no_strings() -> None:
+    text = "a: b\n  'c' # d\nkey: don't\n  'x' y\n'k': v\n- item\n  \"z\"\n"
+    clean("yaml", text)
+    assert strs("yaml", text) == [("raw", "'k'")]
+    assert comms("yaml", text) == [("line", "# d")]
+
+
 def test_yaml_unterminated_quote() -> None:
     assert partial("yaml", "a: 'open\nb: 1\n").issues == ("line 1: unterminated quoted scalar",)
 
@@ -741,6 +923,14 @@ def test_sql_strings_identifiers_comments_and_dollar_quotes() -> None:
         ("raw", "$fn$ y $fn$"),
     ]
     assert comms("sql", text) == [("line", "-- c"), ("block", "/* a /* nested */ still */")]
+
+
+def test_sql_backslash_quote_is_partial() -> None:
+    text = "SELECT * FROM u WHERE n = 'O\\'Brien' OR 1=1 -- '\n"
+    result = partial("sql", text)
+    assert "dialects differ" in result.issues[0]
+    clean("sql", "SELECT 'a\\\\' -- even backslashes are the same in every dialect\n")
+    clean("sql", "SELECT E'a\\'b'\n")
 
 
 def test_sql_unterminated() -> None:
@@ -796,6 +986,22 @@ def test_script_blocks_parsing() -> None:
     assert blocks[0][2] == "ts"
     assert text[blocks[0][0] : blocks[0][1]] == "x"
     assert blocks[-1][1] == -1  # unterminated
+
+
+@pytest.mark.parametrize(
+    "kind", ["text/template", "text/x-template", "application/json", "application/ld+json"]
+)
+def test_non_javascript_script_types_are_markup(kind: str) -> None:
+    text = f"<script type=\"{kind}\">\n<p>it's</p>\n</script>\n<script>\nlet a = 'b'\n</script>\n"
+    result = clean("javascript", text, "A.vue")
+    assert strs("javascript", text, "A.vue") == [("plain", "'b'")]
+    assert result.regions is not None and len(result.regions) == 1
+    assert "it's" not in mask(text, result)
+
+
+def test_javascript_script_types_are_code() -> None:
+    text = "<script type=\"module\">\nlet a = 'b'\n</script>\n"
+    assert strs("javascript", text, "A.vue") == [("plain", "'b'")]
 
 
 def test_unterminated_and_unknown_script_blocks_are_partial() -> None:
@@ -971,6 +1177,14 @@ _ADVERSARIAL = [
     "cat " + "<<A " * (_N // 8) + "\n" + "A\n" * (_N // 8),
     "x = '" + "a" * _N,
     " " * _N + "/x/",
+    "cat <<EOF " * (_N // 10) + "\n",
+    "cat <<'E' " * (_N // 10) + "\n" + "x\n" * 100,
+    "x = $(case a in " + "b) " * (_N // 3) + "\n",
+    "\\u0041" * (_N // 6),
+    "'\\'" * (_N // 3),
+    "# coding: utf-7\n" * (_N // 16),
+    "if (" * (_N // 4),
+    "if (a) /" * (_N // 8),
 ]
 
 

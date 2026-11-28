@@ -42,7 +42,7 @@ import re
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 
 __all__ = [
     "MAX_DEPTH",
@@ -51,6 +51,7 @@ __all__ = [
     "Interp",
     "LexResult",
     "LineIndex",
+    "ScriptBlock",
     "Span",
     "StringKind",
     "StringSpan",
@@ -69,7 +70,7 @@ MAX_DEPTH = 64
 
 _MAX_ISSUES = 20
 
-StringKind = Literal["plain", "raw", "template", "fstring", "tstring", "heredoc", "char"]
+StringKind = Literal["plain", "raw", "template", "fstring", "tstring", "heredoc", "char", "regex"]
 CommentKind = Literal["line", "block", "doc"]
 
 
@@ -330,10 +331,71 @@ class _PyStr:
         self.fields: list[str] = []
 
 
+# PEP 263 cookie; names Python reads like UTF-8 or Latin-1 are allowed.
+_COOKIE = re.compile(r"[ \t\f]*#[^\r\n]*?coding[:=][ \t]*([-A-Za-z0-9_.]+)")
+_COOKIE_BLANK = re.compile(r"[ \t\f]*(?:#[^\r\n]*)?\r?(?:\n|$)")
+_SAFE_ENCODINGS = frozenset(
+    {
+        "utf-8",
+        "utf8",
+        "u8",
+        "utf",
+        "cp65001",
+        "iso-8859-1",
+        "iso8859-1",
+        "8859",
+        "latin1",
+        "l1",
+        "cp819",
+        "ascii",
+        "us-ascii",
+        "us",
+        "646",
+        "cp367",
+        "cp1252",
+        "windows-1252",
+    }
+)
+
+
+def _normal_encoding(name: str) -> str:
+    # As the tokenizer's get_normal_name: utf-8* and latin-1* spellings.
+    name = name.lower().replace("_", "-")
+    if name == "utf-8" or name.startswith("utf-8-"):
+        return "utf-8"
+    for latin in ("latin-1", "iso-8859-1", "iso-latin-1"):
+        if name == latin or name.startswith(latin + "-"):
+            return "iso-8859-1"
+    return name
+
+
+def _cookie_issue(text: str, start: int) -> tuple[int, str] | None:
+    """An encoding cookie on line 1 or 2 that is not ASCII-compatible."""
+    pos = start
+    for _line in range(2):
+        nl = text.find("\n", pos, pos + 4096)
+        stop = len(text) if nl < 0 else nl
+        m = _COOKIE.match(text, pos, min(stop, pos + 4096))
+        if m is not None:
+            name = _normal_encoding(m.group(1))
+            if name not in _SAFE_ENCODINGS:
+                return pos, m.group(1)
+            return None
+        if nl < 0 or _COOKIE_BLANK.match(text, pos, nl + 1) is None:
+            return None  # a code line ends the search for a cookie
+        pos = nl + 1
+    return None
+
+
 class _PythonLexer(_Base):
     def run(self) -> LexResult:
         stack: list[_PyCode | _PyStr] = [_PyCode(None, self.out)]
         pos = self.start
+        cookie = _cookie_issue(self.text, self.start)
+        if cookie is not None:
+            self.issue(
+                cookie[0], f"encoding cookie {cookie[1]!r}: Python decodes this file differently"
+            )
         try:
             pos = self._loop(stack, pos)
             self._finish(stack, self.end, report=True)
@@ -509,10 +571,27 @@ _JSX_NAME = re.compile(r"[A-Za-z0-9_$.:\-\x80-\U0010ffff]+")
 _NESTED_COMMENT = re.compile(r"/\*|\*/")
 _REGEX_BODY = re.compile(r"[\\/\[\]\n]")
 _KOTLIN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_HEX = frozenset("0123456789abcdefABCDEF")
+
+
+_CONTROL_HEADS = frozenset({"if", "while", "for", "with"})
+_BLOCK_WORDS = frozenset({"else", "do"})
+_DOLLAR_RUN = re.compile(r"\$+")
 
 
 class _CCode:
-    __slots__ = ("depth", "fence", "fence_prev", "interp_start", "kind", "spans")
+    __slots__ = (
+        "braces",
+        "ctrl_close",
+        "depth",
+        "fence",
+        "fence_prev",
+        "interp_start",
+        "kind",
+        "obj_close",
+        "parens",
+        "spans",
+    )
 
     def __init__(self, kind: str, spans: list[Span], start: int) -> None:
         self.kind = kind  # "top" | "interp" | "jsx"
@@ -521,16 +600,27 @@ class _CCode:
         self.fence = start
         self.fence_prev = "start"
         self.interp_start = start if kind == "interp" else None
+        # For each open "(": does it start an if/while/for/with header? A "/"
+        # after the ")" closing such a header starts a regex.
+        self.parens: list[bool] = []
+        self.ctrl_close = -1
+        # For each open "{": does it open an object literal? A "/" after its
+        # "}" is a division; after a block's "}" it starts a regex.
+        self.braces: list[bool] = []
+        self.obj_close = -1
 
 
 class _CStr:
-    __slots__ = ("cstart", "interps", "kind", "start", "style")
+    __slots__ = ("cstart", "dollars", "interps", "kind", "start", "style")
 
-    def __init__(self, kind: StringKind, start: int, cstart: int, style: str) -> None:
+    def __init__(
+        self, kind: StringKind, start: int, cstart: int, style: str, dollars: int = 1
+    ) -> None:
         self.kind = kind
         self.start = start
         self.cstart = cstart
         self.style = style  # "js" | "kt" | "kt-raw"
+        self.dollars = dollars  # Kotlin multi-dollar strings: "$$" opens a template
         self.interps: list[Interp] = []
 
 
@@ -570,18 +660,29 @@ class _CLexer(_Base):
         code = "/'\"{}"
         if lang in ("javascript", "typescript", "go"):
             code += "`"
+        if self.js:
+            code += "()"
         if self.jsx:
             code += "<"
         self.code_rx = _rx(code)
 
     def run(self) -> LexResult:
         stack: list[_CFrame] = [_CCode("top", self.out, self.start)]
+        begin = self.start
+        if self.js and self.text.startswith("#!", begin):
+            # A hashbang line is a comment to JavaScript engines.
+            span = self.line_comment(begin, 2)
+            self.out.append(span)
+            begin = span.end
+            stack[0].fence = begin
         try:
-            self._loop(stack, self.start)
+            self._loop(stack, begin)
             self._finish(stack, self.end, report=True)
         except _Abort as stop:
             self.issue(stop.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
             self._finish(stack, stop.pos, report=False)
+        if self.lang in ("java", "kotlin"):
+            self._unicode_escapes()
         return self.result()
 
     def _push(self, stack: list[_CFrame], frame: _CFrame, pos: int) -> None:
@@ -590,7 +691,7 @@ class _CLexer(_Base):
             raise _Abort(pos)
 
     # The token before ``pos`` decides whether "/" starts a regex and "<" JSX.
-    def _prev(self, fr: _CCode, pos: int) -> str:
+    def _prev(self, fr: _CCode, pos: int, *, inner: bool = False) -> str:
         text = self.text
         k = pos - 1
         fence = fr.fence
@@ -603,12 +704,53 @@ class _CLexer(_Base):
             s = k
             while s > fence and (_is_word(text[s - 1]) or text[s - 1] == "$"):
                 s -= 1
+            if s > fence and text[s - 1] == ".":
+                return "value"  # a property name: obj.return, a.of
             return "op" if text[s : k + 1] in _REGEX_KEYWORDS else "value"
-        if c in ")]":
+        if c == ")":
+            return "op" if k == fr.ctrl_close else "value"
+        if c == "]":
             return "value"
-        if c in "+-" and k - 1 >= fence and text[k - 1] == c:
-            return "value"
+        if c == "}":
+            return "value" if k == fr.obj_close else "op"
+        if c in "+-" and k - 1 >= fence and text[k - 1] == c and not inner:
+            # Postfix after a value on the same line; prefix otherwise
+            # (a line break before "++" makes it prefix, by ASI).
+            before = k - 2
+            while before >= fence and text[before] in " \t\f\v":
+                before -= 1
+            if before >= fence and text[before] in "\r\n":
+                return "op"
+            return "value" if self._prev(fr, k - 1, inner=True) == "value" else "op"
         return "op"
+
+    def _object_brace(self, fr: _CCode, pos: int) -> bool:
+        # A "{" where a value goes opens an object literal; after ")", "=>",
+        # a statement end or a block keyword it opens a block.
+        text = self.text
+        k = pos - 1
+        while k >= fr.fence and text[k] in " \t\r\n\f\v":
+            k -= 1
+        if k < fr.fence:
+            if fr.fence_prev == "start":
+                return fr.kind != "top"  # "${ {a: 1} }" or "{ {a: 1} }" in JSX
+            return fr.fence_prev == "op"
+        c = text[k]
+        if c in ")};{" or (c == ">" and k > fr.fence and text[k - 1] == "="):
+            return False
+        if _is_word(c) or c == "$":
+            return self._word_before(fr, pos) in _REGEX_KEYWORDS - _BLOCK_WORDS
+        return True
+
+    def _word_before(self, fr: _CCode, pos: int) -> str:
+        text = self.text
+        k = pos - 1
+        while k >= fr.fence and text[k] in " \t\r\n\f\v":
+            k -= 1
+        s = k
+        while s >= fr.fence and (_is_word(text[s]) or text[s] == "$"):
+            s -= 1
+        return text[s + 1 : k + 1]
 
     def _emit(self, fr: _CCode, span: Span, *, value: bool = True) -> int:
         if value:
@@ -652,15 +794,25 @@ class _CLexer(_Base):
                 return self._emit(fr, StringSpan("raw", pos, close + 1, pos + 1, close))
             self._push(stack, _CStr("template", pos, pos + 1, "js"), pos)
             return pos + 1
+        if c == "(":
+            fr.parens.append(self._word_before(fr, pos) in _CONTROL_HEADS)
+            return pos + 1
+        if c == ")":
+            if fr.parens and fr.parens.pop():
+                fr.ctrl_close = pos
+            return pos + 1
         if c == "{":
+            if self.js:
+                fr.braces.append(self._object_brace(fr, pos))
             if fr.kind != "top":
                 fr.depth += 1
             return pos + 1
         if c == "}":
-            if fr.kind == "top":
-                return pos + 1
-            if fr.depth:
-                fr.depth -= 1
+            if fr.kind == "top" or fr.depth:
+                if fr.braces and fr.braces.pop():
+                    fr.obj_close = pos
+                if fr.depth:
+                    fr.depth -= 1
                 return pos + 1
             stack.pop()
             if fr.kind == "interp":
@@ -713,9 +865,7 @@ class _CLexer(_Base):
                 m = _JS_WORD_RUN.match(text, e, end)
                 if m is not None:
                     e = m.end()
-                fr.fence = e
-                fr.fence_prev = "value"
-                return e
+                return self._emit(fr, StringSpan("regex", pos, e, pos + 1, close))
         return pos + 1
 
     def _comment(self, fr: _CCode, span: CommentSpan) -> int:
@@ -809,10 +959,16 @@ class _CLexer(_Base):
                 self.issue(start, "unterminated string")
             return self._emit(fr, StringSpan("plain", start, e, pos + 1, cend))
         if lang == "kotlin":
+            # A multi-dollar prefix ($$"...") makes "$$" the template opener.
+            k = pos
+            while k > self.start and text[k - 1] == "$":
+                k -= 1
+            dollars = pos - k if pos - k >= 2 else 1
+            start = k if dollars > 1 else pos
             if text.startswith('"""', pos):
-                self._push(stack, _CStr("raw", pos, pos + 3, "kt-raw"), pos)
+                self._push(stack, _CStr("raw", start, pos + 3, "kt-raw", dollars), pos)
                 return pos + 3
-            self._push(stack, _CStr("plain", pos, pos + 1, "kt"), pos)
+            self._push(stack, _CStr("plain", start, pos + 1, "kt", dollars), pos)
             return pos + 1
         if lang == "java" and text.startswith('"""', pos):
             close = self._text_block_end(pos + 3)
@@ -879,15 +1035,23 @@ class _CLexer(_Base):
         if c == "\\":
             return self.esc_skip(pos)
         if c == "$":
-            if text.startswith("{", pos + 1):
-                self._push(stack, _CCode("interp", [], pos + 2), pos)
-                return pos + 2
-            if style != "js":
-                m2 = _KOTLIN_IDENT.match(text, pos + 1, end)
-                if m2 is not None:
-                    s.interps.append(Interp(pos + 1, m2.end()))
-                    return m2.end()
-            return pos + 1
+            if style == "js":
+                if text.startswith("{", pos + 1):
+                    self._push(stack, _CCode("interp", [], pos + 2), pos)
+                    return pos + 2
+                return pos + 1
+            run = _DOLLAR_RUN.match(text, pos, end)
+            after = pos + 1 if run is None else run.end()
+            if after - pos < s.dollars:
+                return after
+            if text.startswith("{", after):
+                self._push(stack, _CCode("interp", [], after + 1), pos)
+                return after + 1
+            m2 = _KOTLIN_IDENT.match(text, after, end)
+            if m2 is not None:
+                s.interps.append(Interp(after, m2.end()))
+                return m2.end()
+            return after
         if c == "\n":
             self.issue(s.start, "unterminated string")
             e = self.trim_cr(s.cstart, pos)
@@ -991,6 +1155,34 @@ class _CLexer(_Base):
             return pos + 1 if m2 is None else m2.end()
         return pos + 1
 
+    def _unicode_escapes(self) -> None:
+        """Java (and Kotlin) read ``\\uXXXX`` escapes the lexer does not decode.
+
+        One outside a string or comment, or one decoding to a line break,
+        quote, ``*``, ``/`` or backslash, can move a comment or string boundary
+        the compiler sees, so the result is partial.
+        """
+        text, end = self.text, self.end
+        pos = text.find("\\u", self.start, end)
+        if pos < 0:
+            return
+        masked = mask(text, LexResult(tuple(self.out)))
+        reported = 0
+        while pos >= 0 and reported < 3:
+            run = 1
+            while pos - run >= self.start and text[pos - run] == "\\":
+                run += 1
+            u = pos + 1
+            while u < end and text[u] == "u":
+                u += 1
+            digits = text[u : u + 4]
+            if run % 2 == 1 and len(digits) == 4 and all(c in _HEX for c in digits):
+                decoded = chr(int(digits, 16))
+                if masked[pos] != " " or decoded in "\n\r\"'*/\\":
+                    self.issue(pos, f"\\u{digits} escape the compiler decodes before lexing")
+                    reported += 1
+            pos = text.find("\\u", u, end)
+
     def _finish(self, stack: list[_CFrame], at: int, *, report: bool) -> None:
         while len(stack) > 1:
             fr = stack[-1]
@@ -1021,8 +1213,21 @@ _SHELL_WORD_START = frozenset(" \t\n;&|()<>`")
 _SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]|[@*#?$!\-]")
 
 
+_CASE_WORD = re.compile(r"(?<![A-Za-z0-9_$])(?:case|esac)(?![A-Za-z0-9_])")
+
+
 class _SCode:
-    __slots__ = ("depth", "docker", "interp_start", "kind", "limit", "shell", "spans")
+    __slots__ = (
+        "case_open",
+        "case_scan",
+        "depth",
+        "docker",
+        "interp_start",
+        "kind",
+        "limit",
+        "shell",
+        "spans",
+    )
 
     def __init__(
         self,
@@ -1041,6 +1246,10 @@ class _SCode:
         self.docker = docker
         self.shell = shell
         self.depth = 0
+        # Inside $( ... ): open "case" statements, whose "pat)" does not close
+        # the substitution, and how far the text was scanned for them.
+        self.case_open = 0
+        self.case_scan = -1
 
 
 class _SStr:
@@ -1091,6 +1300,7 @@ class _ShellLexer(_Base):
         super().__init__(text, start, end, index)
         self.pending: deque[tuple[str, bool, bool, int]] = deque()
         self.esc = "\\"
+        self._eol_cache = (-1, -2)
 
     def run(self) -> LexResult:
         stack: list[_SFrame] = [_SCode("top", self.out, self.end)]
@@ -1223,6 +1433,17 @@ class _ShellLexer(_Base):
                 return p
         return p
 
+    def _in_case(self, fr: _SCode, pos: int) -> bool:
+        """Is the ``)`` at ``pos`` a case pattern end inside this ``$( ... )``?
+
+        The frame's text is scanned once, incrementally, for ``case``/``esac``.
+        """
+        for m in _CASE_WORD.finditer(self.text, fr.case_scan, pos):
+            fr.case_open += 1 if m.group() == "case" else -1
+            fr.case_open = max(fr.case_open, 0)
+        fr.case_scan = pos
+        return fr.case_open > 0
+
     def _child(self, fr: _SFrame, kind: str, interp_start: int | None) -> _SCode:
         spans: list[Span] = [] if interp_start is not None else _sink(fr)
         return _SCode(
@@ -1274,6 +1495,8 @@ class _ShellLexer(_Base):
             if fr.depth:
                 fr.depth -= 1
                 return pos + 1
+            if fr.kind == "cmd" and self._in_case(fr, pos):
+                return pos + 1
             if fr.kind == "cmd":
                 self._close_one(stack, pos, pos + 1)
                 return pos + 1
@@ -1309,7 +1532,9 @@ class _ShellLexer(_Base):
             if text.startswith("((", pos + 1):
                 self._push(stack, self._child(fr, "arith", pos + 3 if interp else None), pos)
                 return pos + 3
-            self._push(stack, self._child(fr, "cmd", pos + 2 if interp else None), pos)
+            frame = self._child(fr, "cmd", pos + 2 if interp else None)
+            frame.case_scan = pos + 2
+            self._push(stack, frame, pos)
             return pos + 2
         if nxt == "{":
             self._push(stack, self._child(fr, "param", pos + 2 if interp else None), pos)
@@ -1380,6 +1605,15 @@ class _ShellLexer(_Base):
         self._push(stack, self._child(fr, "tick", pos + 1), pos)
         return pos + 1
 
+    def _line_end(self, i: int) -> int:
+        # The end of the line holding ``i``, cached so that many heredoc
+        # operators on one long line cost linear time.
+        lo, hi = self._eol_cache
+        if not lo <= i <= hi:
+            hi = self.eol(i)
+            self._eol_cache = (i, hi)
+        return hi
+
     def _heredoc_op(self, pos: int) -> int:
         text, end = self.text, self.end
         i = pos + 2
@@ -1391,13 +1625,12 @@ class _ShellLexer(_Base):
             i = m.end()
         parts: list[str] = []
         quoted = False
-        line_end = self.eol(i)
         while i < end:
             c = text[i]
             if c in _HEREDOC_STOP:
                 break
             if c in "'\"":
-                close = text.find(c, i + 1, line_end)
+                close = text.find(c, i + 1, self._line_end(i))
                 if close < 0:
                     break
                 parts.append(text[i + 1 : close])
@@ -1546,7 +1779,7 @@ class _DockerLexer(_Base):
                     elif d.group(1).lower() == "escape" and d.group(2) in ("\\", "`"):
                         sh.esc = d.group(2)
                 self.out.append(span)
-                pos = span.end
+                pos = min(self.eol(j) + 1, end)
                 continue
             directives = False
             w = _DOCKER_WORD.match(text, j, end)
@@ -1661,22 +1894,35 @@ class _YamlLexer(_Base):
     def run(self) -> LexResult:
         pos = self.start
         flow = 0
+        plain: int | None = None
         while pos < self.end:
-            pos, flow, block = self._line(pos, flow)
+            pos, flow, block, plain = self._line(pos, flow, plain)
             if block is not None:
                 pos = self._block_scalar(pos, *block)
         return self.result()
 
-    def _line(self, pos: int, flow: int) -> tuple[int, int, tuple[int, int] | None]:
+    def _line(
+        self, pos: int, flow: int, plain: int | None
+    ) -> tuple[int, int, tuple[int, int] | None, int | None]:
+        """Lex one line; ``plain`` is the parent indentation of a plain scalar
+        the previous line left open (its more-indented continuation lines are
+        plain text, so a quote there starts no string)."""
         text, end = self.text, self.end
         line_start = pos
         e = self.eol(pos)
         line_end = self.trim_cr(pos, e)
         k = _HSPACE.match(text, pos, line_end).end()  # type: ignore[union-attr]
         indent = k - line_start
-        value = True
+        if k >= line_end:  # a blank line keeps a plain scalar open
+            return (end if e >= end else e + 1), flow, None, plain
+        marker = k == line_start and text.startswith(("---", "..."), k)
+        continued = (
+            flow == 0 and plain is not None and indent > plain and text[k] != "#" and not marker
+        )
+        value = not continued
         indicator = ""
         key_col = seq_col = token_col = -1
+        last_plain = continued
         block: tuple[int, int] | None = None
         if (
             flow == 0
@@ -1695,6 +1941,7 @@ class _YamlLexer(_Base):
                 self.out.append(CommentSpan("line", k, line_end, k + 1, line_end))
                 break
             if value:
+                last_plain = False
                 if c in "'\"":
                     token_col = k - line_start
                     k = self._quoted(k, c)
@@ -1723,10 +1970,13 @@ class _YamlLexer(_Base):
                     block = (parent, explicit)
                     value = False
                     continue
-                if c in "-?" and flow == 0 and (k + 1 >= line_end or text[k + 1] in " \t"):
+                if c in "-?:" and flow == 0 and (k + 1 >= line_end or text[k + 1] in " \t"):
                     if c == "-":
                         seq_col = k - line_start
                         indicator = "-"
+                    elif c == ":":  # the value of an explicit "? key"
+                        key_col = k - line_start
+                        indicator = ":"
                     k += 1
                     continue
                 if c in "[{":
@@ -1747,6 +1997,7 @@ class _YamlLexer(_Base):
                     continue
                 token_col = k - line_start
                 value = False
+                last_plain = flow == 0
                 k += 1
                 continue
             if c == ":" and (
@@ -1770,7 +2021,18 @@ class _YamlLexer(_Base):
                     flow -= 1
             k += 1
         nxt = end if e >= end else e + 1
-        return nxt, flow, (block if flow == 0 else None)
+        if continued:
+            keep = plain
+        elif last_plain and not value and flow == 0:
+            if indicator == ":":
+                keep = key_col
+            elif indicator == "-":
+                keep = seq_col
+            else:
+                keep = indent - 1
+        else:
+            keep = None
+        return nxt, flow, (block if flow == 0 else None), keep
 
     def _quoted(self, k: int, q: str) -> int:
         text, end = self.text, self.end
@@ -1885,6 +2147,7 @@ class _SqlLexer(_Base):
         text, end = self.text, self.end
         rx = _rx("'\\" if escapes else "'")
         i = pos + 1
+        flagged = False
         while True:
             m = rx.search(text, i, end)
             if m is None:
@@ -1894,7 +2157,16 @@ class _SqlLexer(_Base):
             j = m.start()
             if text[j] == "\\":
                 i = self.esc_skip(j)
-            elif text.startswith("''", j):
+                continue
+            if not escapes and not flagged and text[j - 1] == "\\":
+                run = 1
+                while j - 1 - run > pos and text[j - 1 - run] == "\\":
+                    run += 1
+                if run % 2 == 1:
+                    # MySQL reads \' as an escaped quote, standard SQL does not.
+                    self.issue(start, "backslash before a quote in a string; dialects differ")
+                    flagged = True
+            if text.startswith("''", j):
                 i = j + 2
             else:
                 self.out.append(StringSpan("plain", start, j + 1, pos + 1, j))
@@ -2021,14 +2293,44 @@ def _script_tag(text: str, i: int) -> tuple[dict[str, str], int]:
     return attrs, end
 
 
-def script_blocks(text: str) -> tuple[tuple[int, int, str, int], ...]:
-    """``(content_start, content_end, lang, tag_start)`` of each ``<script>`` block.
+class ScriptBlock(NamedTuple):
+    """One ``<script>`` block of a Vue/Svelte file.
 
-    ``lang`` is the lower-cased ``lang`` attribute (``""`` when absent);
-    ``content_end`` is ``-1`` for an unterminated block. ``<script>`` inside an
-    HTML comment does not count.
+    ``lang`` and ``type`` are the lower-cased attributes (``""`` when absent);
+    ``content_end`` is ``-1`` for an unterminated block.
     """
-    blocks: list[tuple[int, int, str, int]] = []
+
+    content_start: int
+    content_end: int
+    lang: str
+    tag_start: int
+    type: str = ""
+
+    @property
+    def is_code(self) -> bool:
+        """Is the block JavaScript (no ``type``, or a JavaScript/module type)?"""
+        return self.type.split(";", 1)[0].strip() in _JS_TYPES
+
+
+_JS_TYPES = frozenset(
+    {
+        "",
+        "module",
+        "text/javascript",
+        "application/javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+        "text/jsx",
+        "text/babel",
+        "text/typescript",
+        "application/typescript",
+    }
+)
+
+
+def script_blocks(text: str) -> tuple[ScriptBlock, ...]:
+    """Each ``<script>`` block; one inside an HTML comment does not count."""
+    blocks: list[ScriptBlock] = []
     pos = 0
     end = len(text)
     while True:
@@ -2043,8 +2345,9 @@ def script_blocks(text: str) -> tuple[tuple[int, int, str, int], ...]:
             continue
         attrs, i = _script_tag(text, m.end())
         lang = attrs.get("lang", "").lower()
+        kind = attrs.get("type", "").lower()
         if i >= end:
-            blocks.append((end, -1, lang, m.start()))
+            blocks.append(ScriptBlock(end, -1, lang, m.start(), kind))
             break
         if text.startswith("/>", i):
             pos = i + 2
@@ -2052,9 +2355,9 @@ def script_blocks(text: str) -> tuple[tuple[int, int, str, int], ...]:
         content = i + 1
         close_m = _SFC_CLOSE.search(text, content)
         if close_m is None:
-            blocks.append((content, -1, lang, m.start()))
+            blocks.append(ScriptBlock(content, -1, lang, m.start(), kind))
             break
-        blocks.append((content, close_m.start(), lang, m.start()))
+        blocks.append(ScriptBlock(content, close_m.start(), lang, m.start(), kind))
         pos = close_m.end()
     return tuple(blocks)
 
@@ -2064,7 +2367,10 @@ def _lex_sfc(text: str, index: LineIndex) -> LexResult:
     issues: list[str] = []
     partial = False
     regions: list[tuple[int, int]] = []
-    for start, stop, lang, tag in script_blocks(text):
+    for block in script_blocks(text):
+        start, stop, lang, tag = block[:4]
+        if not block.is_code:
+            continue  # <script type="text/template"> and the like are markup
         end = len(text) if stop < 0 else stop
         if stop < 0:
             partial = True
@@ -2126,27 +2432,29 @@ def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
         return _EMPTY
     index = LineIndex(text)
     end = len(text)
+    # A leading byte order mark is whitespace: lexing starts after it.
+    begin = 1 if text.startswith("\ufeff") else 0
     try:
         if fam == "sfc":
             return _lex_sfc(text, index)
         if fam == "python":
-            return _PythonLexer(text, 0, end, index).run()
+            return _PythonLexer(text, begin, end, index).run()
         if fam == "c":
             jsx = language == "javascript" or bool(path and path.endswith(".tsx"))
-            return _CLexer(text, 0, end, index, language, jsx=jsx).run()
+            return _CLexer(text, begin, end, index, language, jsx=jsx).run()
         if fam == "shell":
-            return _ShellLexer(text, 0, end, index).run()
+            return _ShellLexer(text, begin, end, index).run()
         if fam == "dockerfile":
-            return _DockerLexer(text, 0, end, index).run()
+            return _DockerLexer(text, begin, end, index).run()
         if fam == "sql":
-            return _SqlLexer(text, 0, end, index).run()
+            return _SqlLexer(text, begin, end, index).run()
         if fam == "yaml":
-            return _YamlLexer(text, 0, end, index).run()
+            return _YamlLexer(text, begin, end, index).run()
         if fam == "toml":
-            return _TomlLexer(text, 0, end, index).run()
+            return _TomlLexer(text, begin, end, index).run()
         if fam == "requirements":
-            return _RequirementsLexer(text, 0, end, index).run()
-        return _JsonLexer(text, 0, end, index, comments=fam == "jsonc").run()
+            return _RequirementsLexer(text, begin, end, index).run()
+        return _JsonLexer(text, begin, end, index, comments=fam == "jsonc").run()
     except Exception as exc:  # the lexer must never raise on input
         return LexResult((), True, (f"internal lexer error ({type(exc).__name__}); not lexed",))
 
