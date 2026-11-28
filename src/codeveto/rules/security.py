@@ -333,8 +333,8 @@ def _call_args(
 
 _CALLBACK = re.compile(
     r"\s*(?:(?:async\b\s*)?(?:function\b[^(){};]{0,80}\([^()]{0,400}\)|\([^()]{0,400}\)|"
-    r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\)\s*(?:\([^()]{0,400}\))?)"
-    r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:=>|->)?\s*[^(){};=]{0,80}|"
+    r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\)(?:\s*\([^()]{0,400}\))?)"
+    r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:(?:=>|->)\s*)?[^(){};=]{0,80}|"
     r"(?:\[\d{0,8}\]|map\[[\w.*\[\]]{1,64}\])[\w.*\[\]]{1,64})\{\s*\Z"
 )
 """A callback (JS function or arrow, Java lambda, Go func literal) or a Go composite
@@ -1933,7 +1933,7 @@ _PROMISE_RECEIVER = re.compile(r"(?<![\w$.])Promise\s{0,4}\Z")
 """``Promise.all(...)`` takes promises, not SQL (sqlite's ``db.all(sql)`` does)."""
 _SQLITE_NAMES = frozenset({"all", "each", "get", "run"})
 _JS_NOT_SQL_FIRST = re.compile(
-    r"\s*(?:\{|\[|(?:async\s+)?function\b|\(?\s*[\w$]{1,64}\s*=>|\([^()]{0,400}\)\s*=>)"
+    r"\s*(?:\{|\[|(?:async\s+)?function\b|(?:\(\s*)?[\w$]{1,64}\s*=>|\([^()]{0,400}\)\s*=>)"
 )
 """A first argument that is an object, array or function: no SQL string. sqlite's
 ``each``/``get``/``all``/``run`` take the SQL first, so an unreadable ``jQuery.each({...``
@@ -4597,7 +4597,7 @@ _TLS_PATS = (
     _Pat(
         _JS,
         re.compile(
-            r"\bcheckServerIdentity\s*:\s*(?:(?:async\s+)?(?:\(\s*[\w$\s,]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:undefined\b|null\b|void\s+0\b|\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})|function\s*[\w$]{0,40}\s*\([\w$\s,]{0,80}\)\s*\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})"
+            r"\bcheckServerIdentity\s*:\s*(?:(?:async\s+)?(?:\(\s*[\w$\s,]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:undefined\b|null\b|void\s+0\b|\{\s*(?:return\s*(?:(?:undefined|null)\s*)?(?:;\s*)?)?\})|function\s*(?:[\w$]{1,40}\s*)?\([\w$\s,]{0,80}\)\s*\{\s*(?:return\s*(?:(?:undefined|null)\s*)?(?:;\s*)?)?\})"
         ),
         "Host name verification accepts every certificate name",
     ),
@@ -7077,7 +7077,7 @@ _CSRF_PATS = (
     _Pat(
         _PY,
         re.compile(
-            r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\(|\bmethod_decorator\s*\(\s*\[?\s*csrf_exempt\b"
+            r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\(|\bmethod_decorator\s*\(\s*(?:\[\s*)?csrf_exempt\b"
         ),
         "CSRF protection is turned off for this view",
     ),
@@ -8523,7 +8523,7 @@ _HOSTKEY_PATS = (
     _Pat(
         _GO,
         re.compile(
-            r"\bssh\s*\.\s*InsecureIgnoreHostKey\s*\(|\bHostKeyCallback\s*:\s*func\s*\([^)]{0,200}\)\s*error\s*\{\s*return\s+nil\s*;?\s*\}"
+            r"\bssh\s*\.\s*InsecureIgnoreHostKey\s*\(|\bHostKeyCallback\s*:\s*func\s*\([^)]{0,200}\)\s*error\s*\{\s*return\s+nil\s*(?:;\s*)?\}"
         ),
         "SSH client accepts any host key",
     ),
@@ -8544,7 +8544,7 @@ _HOSTKEY_PATS = (
     _Pat(
         _JS,
         re.compile(
-            r"\bhostVerifier\s*:\s*(?:(?:async\s+)?(?:\([^)]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:true\b|\{\s*return\s+true\s*;?\s*\})|function\s*[\w$]{0,40}\s*\([^)]{0,80}\)\s*\{\s*return\s+true\s*;?\s*\})"
+            r"\bhostVerifier\s*:\s*(?:(?:async\s+)?(?:\([^)]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:true\b|\{\s*return\s+true\s*(?:;\s*)?\})|function\s*(?:[\w$]{1,40}\s*)?\([^)]{0,80}\)\s*\{\s*return\s+true\s*(?:;\s*)?\})"
         ),
         "SSH client accepts any host key",
     ),
@@ -9815,7 +9815,7 @@ _URL_FIXED = re.compile(
     r"\A(?:[A-Za-z][\w+.-]{0,20}://[^/?#\s\\]{1,253}[/?#]|/(?![/\\])|\.{1,2}/|[?#])"
 )
 _URL_LEAD = re.compile(
-    r"\A\s*(?:fmt\s*\.\s*Sprintf\s*\(|String\s*\.\s*format\s*\(|new\s+URL\s*\(|URL\s*\(|\()?\s*\Z"
+    r"\A\s*(?:(?:fmt\s*\.\s*Sprintf\s*\(|String\s*\.\s*format\s*\(|new\s+URL\s*\(|URL\s*\(|\()\s*)?\Z"
 )
 _URL_CONST_LEAD = re.compile(r"\A\s*([A-Za-z_$][\w$.]{0,127})\s*\+\s*\Z")
 _CONST_HOST = "https://constant.invalid"

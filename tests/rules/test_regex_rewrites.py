@@ -156,6 +156,53 @@ CASES = [
         r"\.\s*AllowAnyOrigin\s*\(\s*\)",
         [".SetIsOriginAllowed", "(", ")", "o", "_", " ", "=>true"],
     ),
+    (
+        "security._CALLBACK",
+        r"\s*(?:(?:async\b\s*)?(?:function\b[^(){};]{0,80}\([^()]{0,400}\)|\([^()]{0,400}\)|"
+        r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\)\s*(?:\([^()]{0,400}\))?)"
+        r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:=>|->)?\s*[^(){};=]{0,80}|"
+        r"(?:\[\d{0,8}\]|map\[[\w.*\[\]]{1,64}\])[\w.*\[\]]{1,64})\{\s*\Z",
+        ["func()", "(x)", " ", ":", "T", "=>", "->", "{", "\n"],
+    ),
+    (
+        "security._JS_NOT_SQL_FIRST",
+        r"\s*(?:\{|\[|(?:async\s+)?function\b|\(?\s*[\w$]{1,64}\s*=>|\([^()]{0,400}\)\s*=>)",
+        ["(", " ", "x", "=>", "{", ")", "\t"],
+    ),
+    (
+        "security._URL_LEAD",
+        r"\A\s*(?:fmt\s*\.\s*Sprintf\s*\(|String\s*\.\s*format\s*\(|new\s+URL\s*\(|URL\s*\(|"
+        r"\()?\s*\Z",
+        ["URL(", "(", " ", "\n", "x", "fmt.Sprintf("],
+    ),
+    (
+        "security._TLS_PATS[4].regex",
+        r"\bcheckServerIdentity\s*:\s*(?:(?:async\s+)?(?:\(\s*[\w$\s,]{0,80}\)|[\w$]{1,40})"
+        r"\s*=>\s*(?:undefined\b|null\b|void\s+0\b|\{\s*(?:return\s*(?:undefined|null)"
+        r"?\s*;?\s*)?\})|"
+        r"function\s*[\w$]{0,40}\s*\([\w$\s,]{0,80}\)\s*\{\s*(?:return\s*(?:undefined|null)"
+        r"?\s*;?\s*)?\})",
+        ["checkServerIdentity:", "function", "f", "()", "{", "return", " ", "null", ";", "}"],
+    ),
+    (
+        "security._CSRF_PATS[0].regex",
+        r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\(|"
+        r"\bmethod_decorator\s*\(\s*\[?\s*csrf_exempt\b",
+        ["method_decorator", "(", "[", " ", "\t", "csrf_exempt", "x"],
+    ),
+    (
+        "security._HOSTKEY_PATS[1].regex",
+        r"\bssh\s*\.\s*InsecureIgnoreHostKey\s*\(|\bHostKeyCallback\s*:\s*func\s*"
+        r"\([^)]{0,200}\)\s*error\s*\{\s*return\s+nil\s*;?\s*\}",
+        ["HostKeyCallback:func()error", "{", "return", " ", "nil", ";", "}"],
+    ),
+    (
+        "security._HOSTKEY_PATS[4].regex",
+        r"\bhostVerifier\s*:\s*(?:(?:async\s+)?(?:\([^)]{0,80}\)|[\w$]{1,40})"
+        r"\s*=>\s*(?:true\b|\{\s*return\s+true\s*;?\s*\})|"
+        r"function\s*[\w$]{0,40}\s*\([^)]{0,80}\)\s*\{\s*return\s+true\s*;?\s*\})",
+        ["hostVerifier:", "function", "f", "()", "{", "return", " ", "true", ";", "}"],
+    ),
 ]
 
 
