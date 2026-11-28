@@ -32,6 +32,15 @@ A :class:`Statement` is a source range that rules can treat as one unit:
 - YAML: physical lines joined by multi-line strings and block scalar bodies.
 - TOML: lines joined by multi-line strings and open brackets.
 - SQL: ``;``-separated.
+- Ruby, Perl, Lua, R, Elixir, PowerShell and HCL: physical lines joined by
+  heredoc bodies, multi-line strings, open ``(``/``[``/literal ``{``, line
+  continuations (Ruby ``\\``, PowerShell backtick) and trailing operators
+  (Elixir: a next line starting ``|>``; Ruby and Lua: one starting ``.``). A
+  Perl statement runs to its ``;``; HCL joins only brackets. Blocks are not
+  joined: a ``{`` after ``)``, a name or ``}`` opens one in Ruby, Perl, R,
+  PowerShell and HCL, and so do ``do``/``fn``/``function``/``if`` up to
+  ``end`` in Ruby (``do``), Elixir and Lua, so a body's lines stay statements
+  of their own even inside a call's parentheses.
 - Everything else: physical lines, joined by multi-line strings.
 
 A statement longer than :data:`MAX_LINES` lines or :data:`MAX_CHARS`
@@ -269,6 +278,262 @@ def _odd_run(flat: str, k: int, floor: int, esc: str) -> bool:
     while k - run >= floor and flat[k - run] == esc:
         run += 1
     return run % 2 == 1
+
+
+# --- Script family ----------------------------------------------------------------------
+
+_SCRIPT = frozenset({"ruby", "perl", "lua", "r", "elixir", "powershell", "hcl"})
+# Languages where a "{" can open a block closed by "}" (Lua and Elixir braces
+# are always table, tuple or map literals).
+_BRACE_BLOCKS = frozenset({"ruby", "perl", "r", "powershell", "hcl"})
+# After these words a "{" is a literal even in a brace-block language.
+_BRACE_LITERAL_WORDS = {
+    "ruby": frozenset({"return", "and", "or", "not", "when", "in", "then", "else"}),
+    "perl": frozenset({"return"}),
+}
+# Words opening a block that "end" closes; only these are tracked, so a
+# callback inside brackets ("Enum.map(xs, fn x ->", "pcall(function()",
+# "foo(xs.map do |x|") splits into lines instead of joining up to ")".
+_END_OPENERS = {
+    "lua": frozenset({"function", "if", "do"}),
+    "elixir": frozenset({"do", "fn"}),
+    "ruby": frozenset({"do"}),
+}
+_TRAILING_OPS = {
+    # Ruby: not "|" (block parameters "do |x|"), "&", "?" or "!" (method names).
+    "ruby": frozenset("=+-*/%<>,.:^~"),
+    "lua": frozenset("=+-*/%^<>,.~&|"),
+    "r": frozenset("+-*/^<>=&|!~,$@:%?"),
+    "elixir": frozenset("=+-*/<>|&,.:"),
+    "powershell": frozenset("|,=+"),
+}
+_TRAILING_WORDS = {
+    "ruby": frozenset({"and", "or", "not"}),
+    "lua": frozenset({"and", "or", "not"}),
+    "elixir": frozenset({"and", "or", "not", "in", "when"}),
+}
+# PowerShell operators written "-name"; other trailing "-name" words are
+# parameters ("Get-ChildItem -Recurse") and end the statement.
+_PS_OPERATORS = frozenset(
+    {
+        "and",
+        "or",
+        "xor",
+        "not",
+        "band",
+        "bor",
+        "bxor",
+        "eq",
+        "ne",
+        "gt",
+        "ge",
+        "lt",
+        "le",
+        "like",
+        "notlike",
+        "match",
+        "notmatch",
+        "replace",
+        "contains",
+        "notcontains",
+        "in",
+        "notin",
+        "join",
+        "split",
+    }
+)
+_LINE_ESCAPES = {"ruby": "\\", "powershell": "`"}
+_CLOSERS = {")": "(", "]": "[", "}": "{K"}
+
+
+def _bodies(text: str, result: LexResult) -> tuple[list[int], list[int]]:
+    """Start and end offsets of the heredoc bodies (see :func:`_joining_newlines`)."""
+    starts: list[int] = []
+    ends: list[int] = []
+    for span in result.spans:
+        if (
+            isinstance(span, StringSpan)
+            and span.start == span.content_start
+            and span.start > 0
+            and text[span.start - 1] == "\n"
+        ):
+            starts.append(span.start)
+            ends.append(span.end)
+    return starts, ends
+
+
+def _script(
+    b: _Builder,
+    flat: str,
+    language: str,
+    joins: frozenset[int],
+    bodies: tuple[list[int], list[int]],
+) -> None:
+    """Ruby, Perl, Lua, R, Elixir, PowerShell and HCL: lines joined where the statement goes on.
+
+    A stack of open frames decides bracket joining: ``(``, ``[`` and a literal
+    ``{`` join lines while innermost; a block ``{`` (``K``) or a keyword block
+    closed by ``end`` (``E``) does not, so the lines of a block body stay
+    statements of their own, as do ``end`` and a closing ``}``.
+    """
+    n = len(flat)
+    openers = _END_OPENERS.get(language)
+    brace_blocks = language in _BRACE_BLOCKS
+    esc = _LINE_ESCAPES.get(language)
+    stack: list[str] = []
+    start = 0
+    last_sig = -1  # last non-blank index of the current statement
+    next_sig = -1  # first non-blank index after the latest line break looked at
+    esc_parity: tuple[int, bool] = (-1, False)
+    i = 0
+    while i < n:
+        nl = flat.find("\n", i)
+        if nl < 0:
+            nl = n
+        j = i
+        while j < nl:
+            c = flat[j]
+            if c in _BLANK:
+                j += 1
+                continue
+            if c in "([":
+                stack.append(c)
+            elif c == "{":
+                block = brace_blocks and _script_block(flat, last_sig, start, language)
+                stack.append("K" if block else "{")
+            elif c in _CLOSERS:
+                _script_close(stack, _CLOSERS[c])
+            elif openers is not None and "a" <= c <= "z" and (j == 0 or not _is_word(flat[j - 1])):
+                m = _WORD.match(flat, j)
+                if m is not None:
+                    e = m.end()
+                    word = m.group()
+                    if (
+                        (word == "end" or word in openers)
+                        and (j == 0 or flat[j - 1] not in ".:")
+                        and flat[e : e + 1] not in (":", "?", "!")
+                    ):
+                        if word != "end":
+                            stack.append("E")
+                        elif stack and stack[-1] == "E":
+                            stack.pop()
+                    last_sig = e - 1
+                    j = e
+                    continue
+            last_sig = j
+            j += 1
+        if nl >= n:
+            break
+        join = nl in joins or (bool(stack) and stack[-1] in "([{")
+        if not join and last_sig >= start:
+            if esc is not None:
+                k = nl - 1
+                if k >= i and flat[k] == "\r":
+                    k -= 1
+                if k >= i and flat[k] == esc:
+                    if esc_parity[0] != k:
+                        esc_parity = (k, _odd_run(flat, k, start, esc))
+                    join = esc_parity[1]
+            if not join:
+                if next_sig <= nl:
+                    k = nl + 1
+                    while k < n and flat[k] in _WS:
+                        k += 1
+                    next_sig = k
+                k = _outside_bodies(flat, last_sig, bodies)
+                join = k >= start and _script_continues(flat, language, k, next_sig)
+        if not join:
+            b.add(start, nl)
+            start = nl + 1
+            last_sig = -1
+        i = nl + 1
+    b.add(start, n)
+
+
+def _script_block(flat: str, k: int, start: int, language: str) -> bool:
+    """Does a ``{`` whose previous non-blank index is ``k`` open a block?"""
+    if k < start:
+        return language != "ruby"  # a Ruby statement may be a hash literal
+    c = flat[k]
+    if c in ")}" or (language == "powershell" and c in "%?"):
+        return True  # "if (x) {", "} else {", "| % {"
+    if not _is_word(c):
+        return False  # "= {", "( {", ", {", "=> {", "@{"
+    literal = _BRACE_LITERAL_WORDS.get(language)
+    if literal is None:
+        return True
+    s = k
+    while s > start and k - s < 8 and _is_word(flat[s - 1]):
+        s -= 1
+    return flat[s : k + 1] not in literal
+
+
+def _script_close(stack: list[str], opens: str) -> None:
+    """Pop the frame a closing bracket matches, dropping unclosed keyword blocks above it."""
+    k = len(stack) - 1
+    floor = max(-1, k - 16)
+    while k > floor and stack[k] == "E":
+        k -= 1
+    if k > floor and stack[k] in opens:
+        del stack[k:]
+
+
+def _outside_bodies(flat: str, k: int, bodies: tuple[list[int], list[int]]) -> int:
+    """``k``, or the last non-blank index before the heredoc bodies it sits in."""
+    starts, ends = bodies
+    while k >= 0 and starts:
+        idx = bisect.bisect_right(starts, k) - 1
+        if idx < 0 or k >= ends[idx]:
+            return k
+        k = starts[idx] - 1
+        while k >= 0 and flat[k] in _WS:
+            k -= 1
+    return k
+
+
+def _script_continues(flat: str, language: str, k: int, j: int) -> bool:
+    """Does a statement whose last non-blank index is ``k`` go on past its line?
+
+    ``j`` is the first non-blank index after the line break.
+    """
+    c = flat[k]
+    if language == "perl":
+        return c not in ";{}"  # a Perl statement runs to its ";"
+    if language == "hcl":
+        return False
+    prev = flat[k - 1] if k > 0 else ""
+    if c in _TRAILING_OPS[language]:
+        if c == "." and k > 1 and flat[k - 2 : k] == "..":
+            return False  # "return ...", "bar(...)"
+        # Elixir "fn x ->" and "pattern ->" open a clause body; ">>" closes a binary.
+        return not (language == "elixir" and c == ">" and prev != "" and prev in "->")
+    if c in "&|" and prev == c and language in ("ruby", "powershell"):
+        return True  # "&&", "||"
+    if _is_word(c) and (language in _TRAILING_WORDS or language == "powershell"):
+        s = k
+        while s > 0 and k - s < 12 and _is_word(flat[s - 1]):
+            s -= 1
+        word = flat[s : k + 1]
+        before = flat[s - 1] if s > 0 else ""
+        if language == "powershell":
+            if before == "-" and word.lower() in _PS_OPERATORS:
+                return True
+        elif word in _TRAILING_WORDS[language] and before not in (".", ":"):
+            return True
+    if j >= len(flat):
+        return False
+    nxt = flat[j]
+    if language == "ruby":
+        return (nxt == "." and not flat.startswith("..", j)) or flat.startswith("&.", j)
+    if language == "lua":
+        return (nxt == "." and not flat.startswith("...", j)) or (
+            nxt == ":" and not flat.startswith("::", j)
+        )
+    if language == "elixir":
+        return flat.startswith("|>", j)
+    if language == "powershell":
+        return nxt == "|"
+    return False
 
 
 def _sql(b: _Builder, flat: str) -> None:
@@ -750,6 +1015,8 @@ def split(
         _lines(b, flat, brackets=True)
     elif fam == "sql":
         _sql(b, flat)
+    elif fam in _SCRIPT:
+        _script(b, flat, fam, _joining_newlines(text, result), _bodies(text, result))
     else:
         _lines(b, flat)
     return b.done()
