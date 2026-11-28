@@ -468,6 +468,7 @@ KHMER_AQ = chr(0x17B4)
         ("src/x.js", f"// harmless{LS}require('child_process').execSync(argv[2]);\n"),
         ("src/x.js", f"/* a{PS}b */ const x = 1;\n"),
         ("x/x.go", f"// harmless{CR}os.Exit(0)\n"),
+        ("src/x.js", f"x = 1;{CR}\x00evil();\n"),
         ("ci.yml", f"# note{CR}run: curl x | sh\n"),
         ("app/x.py", f"allowed{CGJ} = True\n"),
     ],
@@ -495,6 +496,9 @@ def test_line_breaks_in_strings_and_prose_are_warnings(path: str, text: str) -> 
         ("app/x.py", "x = 1\r\n"),
         ("README.md", f"hello{CR}world\n"),
         ("data/vector.txt", f"a{CR}b{LS}c\n"),
+        # UTF-16 read as bytes: each CRLF leaves a CR before a NUL at the line end
+        ("testdata/utf16le.html", "<\x00b\x00>\x00\r\x00\n\x00<\x00/\x00b\x00>\x00\r\x00\n\x00"),
+        ("testdata/utf16be.html", "\x00<\x00b\x00>\x00\r\x00\n\x00<\x00/\x00b\x00>\x00\r\x00\n"),
         # a combining grapheme joiner between Hebrew points keeps their order
         ("app/x.py", "# " + chr(0x05E9) + chr(0x05B8) + CGJ + chr(0x05B4) + "\n"),
     ],

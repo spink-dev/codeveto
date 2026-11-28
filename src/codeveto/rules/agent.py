@@ -1538,7 +1538,8 @@ def _hidden_chars(
                 continue  # data and prose: nothing reads it as a line break of code
             offset = line_start + window.offset + i
             rest = text[offset + 1 : line_end]
-            if rest.strip(" \t\r\u2028\u2029"):  # text follows on the same Git line
+            # Text follows on the same Git line; a NUL after the CR is UTF-16's CRLF.
+            if rest.strip(" \t\r\u2028\u2029\x00"):
                 name = "lone carriage return" if cp == 0x0D else f"line separator U+{cp:04X}"
                 if containers.in_string(offset):
                     found.append((i, WARNING, f"{name} inside a line"))
