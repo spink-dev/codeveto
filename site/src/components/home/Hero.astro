@@ -5,15 +5,25 @@ import Terminal from './Terminal.astro';
 import SplitText from '../motion/SplitText';
 import { hero, installers, releasePill, terminal } from '../../data/home';
 import { getReleaseData } from '../../lib/releases';
-// Classic scripts that must run during parsing; served as files so the CSP needs no hash.
-import prepaintUrl from '../../scripts/hero-prepaint.js?url';
-import terminalUrl from '../../scripts/hero-terminal.js?url';
 
 const release = releasePill((await getReleaseData()).latest);
 ---
 
 <section class="hero wrap">
-  <script is:inline src={prepaintUrl}></script>
+  <script is:inline>
+    // Motion pre-paint (home hero only): with script and without reduced motion, hide the
+    // headline and the terminal output until their islands have set the start state. The
+    // timeout shows the final state if the islands never load. No script, no classes: the
+    // server-rendered text shows as is.
+    (function () {
+      var d = document.documentElement;
+      if (!window.matchMedia || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      d.classList.add('cv-intro', 'cv-intro-term');
+      setTimeout(function () {
+        d.classList.remove('cv-intro', 'cv-intro-term');
+      }, 3000);
+    })();
+  </script>
   <div class="hero-head">
     {
       release && (
@@ -31,7 +41,16 @@ const release = releasePill((await getReleaseData()).latest);
   </div>
 
   <Terminal label={terminal.label} cwd={terminal.cwd} exitCode={terminal.exitCode} lines={terminal.lines} />
-  <script is:inline src={terminalUrl}></script>
+  <script is:inline>
+    // The terminal plays when in view. Below the fold, its island hides the output before
+    // the reader gets there, so it need not stay hidden from first paint.
+    (function () {
+      var t = document.querySelector('.hero .term');
+      if (t && t.getBoundingClientRect().top >= window.innerHeight) {
+        document.documentElement.classList.remove('cv-intro-term');
+      }
+    })();
+  </script>
 </section>
 
 <style>
@@ -62,7 +81,7 @@ const release = releasePill((await getReleaseData()).latest);
     display: block;
   }
 
-  /* Pre-paint hiding set by the classic scripts above; layout is unchanged while hidden. */
+  /* Pre-paint hiding set by the inline scripts above; layout is unchanged while hidden. */
   :global(html.cv-intro) .hero-head :global(h1),
   :global(html.cv-intro-term) .hero :global(.term code) {
     visibility: hidden;

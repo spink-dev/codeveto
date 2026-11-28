@@ -2,11 +2,9 @@
 /**
  * Optional filter for the rule catalogue: text (ID, title, rationale, hint) and severity.
  * Without script the controls stay hidden and every rule shows; an inline script unhides
- * them before first paint (src/scripts/rule-filter-unhide.js, a classic script served as a
- * file so the CSP needs no hash), so nothing shifts when the module script attaches.
+ * them before first paint, so nothing shifts when the module script attaches.
  */
 import type { SeverityCounts } from '../../data/rules';
-import unhideUrl from '../../scripts/rule-filter-unhide.js?url';
 
 interface Props {
   total: number;
@@ -32,7 +30,9 @@ const { total, counts } = Astro.props;
   </div>
   <p class="status" role="status" aria-live="polite" data-filter-status></p>
 </div>
-<script is:inline src={unhideUrl}></script>
+<script is:inline>
+  document.currentScript.previousElementSibling.hidden = false;
+</script>
 
 <script>
   const root = document.querySelector<HTMLElement>('[data-rule-filter]');
