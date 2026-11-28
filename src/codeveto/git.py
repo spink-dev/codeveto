@@ -58,6 +58,7 @@ __all__ = [
     "read_commit",
     "read_range",
     "read_staged",
+    "repository_identities",
 ]
 
 FLAG_NUL_BYTES = "nul-bytes"
@@ -1423,6 +1424,35 @@ def read_anchor_file(
         if mode not in (b"100644", b"100755"):
             raise GitError(f"{name} at the anchor is not a regular file", reason="not-regular")
         return git.verified([oid], "blob", cap)[oid]
+
+
+def repository_identities(repo: str | os.PathLike[str]) -> frozenset[tuple[int, int]]:
+    """(st_dev, st_ino) of ``repo``, its working tree top, Git directory and common Git directory.
+
+    These are the places the change under review can write. Unlike the PATH
+    check, enclosing repositories are not included: a home directory kept in
+    Git is not part of the reviewed repository. Test a path with ``_inside``.
+    """
+    with _session(repo, DEFAULT_LIMITS) as git:
+        places = [git.source]
+        for args in (
+            ["rev-parse", "--show-toplevel"],  # exits 128 in a bare repository
+            ["rev-parse", "--absolute-git-dir"],
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ):
+            code, out = git.run_status(args, source=True, ok=(0, 128))
+            raw = out.removesuffix(b"\n")
+            if code != 0:
+                continue
+            path = Path(os.fsdecode(raw))
+            if not raw or b"\n" in raw or not path.is_absolute():
+                raise GitError("Git directory unavailable", reason="bad-path")
+            places.append(path)
+        identities = set()
+        for place in places:
+            info = place.stat()
+            identities.add((info.st_dev, info.st_ino))
+        return frozenset(identities)
 
 
 def read_staged(
