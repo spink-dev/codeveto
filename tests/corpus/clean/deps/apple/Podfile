@@ -1,0 +1,26 @@
+source 'https://cdn.cocoapods.org/'
+
+platform :ios, '16.0'
+inhibit_all_warnings!
+
+target 'Shop' do
+  use_frameworks!
+
+  pod 'Alamofire', '~> 5.10'
+  pod 'Kingfisher', '~> 8.1'
+  pod 'ShopCore', :path => '../ShopCore'
+  pod 'Charts', :git => 'https://github.com/ChartsOrg/Charts.git', :tag => 'v5.1.0'
+
+  target 'ShopTests' do
+    inherit! :search_paths
+    pod 'Quick', '~> 7.6'
+  end
+end
+
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    target.build_configurations.each do |config|
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
+    end
+  end
+end

@@ -1,0 +1,15 @@
+requires 'perl', '5.026';
+
+requires 'Mojolicious', '9.38';
+requires 'DBI', '>= 1.643, < 2';
+requires 'Try::Tiny';
+requires 'JSON::MaybeXS' => '1.004008';
+
+on 'test' => sub {
+    requires 'Test2::V0', '0.000163';
+    requires 'Test::Mojo';
+};
+
+on 'develop' => sub {
+    recommends 'Perl::Tidy', '20240903';
+};

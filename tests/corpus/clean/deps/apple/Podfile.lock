@@ -1,0 +1,44 @@
+PODS:
+  - Alamofire (5.10.2)
+  - Charts (5.1.0):
+    - Charts/Core (= 5.1.0)
+  - Charts/Core (5.1.0)
+  - Kingfisher (8.1.3)
+  - Quick (7.6.2)
+  - ShopCore (0.4.0)
+
+DEPENDENCIES:
+  - Alamofire (~> 5.10)
+  - Charts (from `https://github.com/ChartsOrg/Charts.git`, tag `v5.1.0`)
+  - Kingfisher (~> 8.1)
+  - Quick (~> 7.6)
+  - ShopCore (from `../ShopCore`)
+
+SPEC REPOS:
+  trunk:
+    - Alamofire
+    - Kingfisher
+    - Quick
+
+EXTERNAL SOURCES:
+  Charts:
+    :git: https://github.com/ChartsOrg/Charts.git
+    :tag: v5.1.0
+  ShopCore:
+    :path: "../ShopCore"
+
+CHECKOUT OPTIONS:
+  Charts:
+    :git: https://github.com/ChartsOrg/Charts.git
+    :tag: v5.1.0
+
+SPEC CHECKSUMS:
+  Alamofire: 7193b3b92c74a07f85569e1a6c4f4237291e7496
+  Charts: 9a9a3f4f8ed0e4b4b07a6e0a1e3c0f7f6d4b2c1a
+  Kingfisher: 4c4b5a6e2e1c8d7f9a0b3c5d6e7f8a9b0c1d2e3f
+  Quick: 5b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c
+  ShopCore: 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b
+
+PODFILE CHECKSUM: 0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6
+
+COCOAPODS: 1.16.2
