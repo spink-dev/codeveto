@@ -54,6 +54,7 @@ __all__ = [
     "Git",
     "GitError",
     "Limits",
+    "read_anchor_file",
     "read_commit",
     "read_range",
     "read_staged",
@@ -1375,6 +1376,53 @@ def _copy_target_index(git: Git) -> None:
         shared = _split_index_name(private, git.oid_length // 2)
         if shared:
             _copy_index(index.with_name(shared), git.bare / shared)
+
+
+def read_anchor_file(
+    repo: str | os.PathLike[str],
+    anchor: str,
+    name: str = ".codeveto.toml",
+    *,
+    cap: int = 64 * 1024,
+    limits: Limits = DEFAULT_LIMITS,
+) -> bytes | None:
+    """Bytes of the top-level file ``name`` in the trust anchor's tree (SPEC 7.2).
+
+    Only Git objects are read, through the isolation repository: the anchor
+    commit, its root tree and the blob are each hash-verified, so the working
+    tree, the index, the reviewed head and forged objects never apply.
+    Returns ``None`` when the tree has no such entry or ``anchor`` is the
+    empty tree (a root commit's anchor). A non-regular entry (symlink,
+    directory, submodule), a duplicated entry or a blob over ``cap`` bytes
+    raises :class:`GitError` (reasons ``not-regular``, ``bad-tree`` and
+    ``output-cap``).
+    """
+    if not name or "/" in name or "\0" in name or name in (".", ".."):
+        raise ValueError("name must be a top-level file name")
+    with _session(repo, limits) as git:
+        if anchor == git.empty_tree:
+            return None
+        tree = git.commit(git.resolve_anchor(anchor))[0]
+        data = git.verified([tree], "tree", MAX_RAW_BYTES)[tree]
+        wanted, width = name.encode("utf-8"), git.oid_length // 2
+        found: list[tuple[bytes, str]] = []
+        pos = 0
+        while pos < len(data):
+            space = data.find(b" ", pos)
+            nul = data.find(b"\0", space + 1) if space >= 0 else -1
+            if nul < 0 or nul + 1 + width > len(data):
+                raise GitError("Git tree is malformed", reason="bad-tree")
+            if data[space + 1 : nul] == wanted:
+                found.append((data[pos:space], data[nul + 1 : nul + 1 + width].hex()))
+            pos = nul + 1 + width
+        if not found:
+            return None
+        if len(found) > 1:
+            raise GitError(f"{name} appears twice in the anchor tree", reason="bad-tree")
+        mode, oid = found[0]
+        if mode not in (b"100644", b"100755"):
+            raise GitError(f"{name} at the anchor is not a regular file", reason="not-regular")
+        return git.verified([oid], "blob", cap)[oid]
 
 
 def read_staged(
