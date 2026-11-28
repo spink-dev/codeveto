@@ -688,8 +688,8 @@ def test_new_extensions(ext: str, language: str) -> None:
         ("Gemfile.lock", "text"),
         ("Podfile.lock", "text"),
         ("cpanfile.snapshot", "text"),
-        ("Jenkinsfile.prod", "text"),
-        ("jenkinsfile", "text"),
+        ("Jenkinsfile.prod", "groovy"),
+        ("Jenkinsfile.txt", "text"),
         ("rakefile.txt", "text"),
     ],
 )
@@ -1006,3 +1006,23 @@ def test_new_language_and_class_together(path: str, info: FileInfo) -> None:
 )
 def test_new_class_precedence(path: str, cls: str, why: str) -> None:
     assert _class(path) == cls, why
+
+
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        ("Jenkinsfile", "groovy"),
+        ("ci/JenkinsFile", "groovy"),
+        ("jenkinsfile", "groovy"),
+        ("Jenkinsfile.release", "groovy"),
+        ("pipelines/Jenkinsfile-deploy", "groovy"),
+        ("Jenkinsfile_nightly", "groovy"),
+        ("Jenkinsfile.groovy", "groovy"),
+        ("deploy.jenkinsfile", "groovy"),
+        ("docs/Jenkinsfile.md", "markdown"),
+        ("Jenkinsfile.yml", "yaml"),
+        ("JenkinsfileHelper.java", "java"),
+    ],
+)
+def test_jenkinsfile_variants(path: str, language: str) -> None:
+    assert language_of(path) == language

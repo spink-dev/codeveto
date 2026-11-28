@@ -388,6 +388,14 @@ def _path_language(path: str, text: str | None) -> str | None:
         return "dockerfile"
     if name.endswith((".Dockerfile", ".Containerfile")):
         return "dockerfile"
+    # Jenkins pipeline variants (JenkinsFile, Jenkinsfile.release, Jenkinsfile-deploy);
+    # a known extension of another language (Jenkinsfile.md) still wins.
+    lower = name.lower()
+    if lower == "jenkinsfile" or (
+        lower.startswith(("jenkinsfile.", "jenkinsfile-", "jenkinsfile_"))
+        and _EXTENSIONS.get(_extension(lower)) in (None, "groovy")
+    ):
+        return "groovy"
     ext = _extension(name)
     if ext in (".vue", ".svelte"):
         return _sfc_language(text)
