@@ -88,7 +88,11 @@
 - `site/src/layouts/Base.astro` — document shell: meta, canonical, OG, font preload, pre-paint theme script, nav, footer
 - `site/src/components/` — shared components: Nav, Footer, ThemeToggle, Brand, Button, CodeBlock (copy), InstallTabs, Snippet, InlineText, Placeholder
 - `site/src/components/home/` — home page sections (Hero, Terminal, RulesSection, TrustSection, WhereSection, AiSection, Cta, ArrowLink)
-- `site/src/data/home.ts` — hard-coded home page content (replaced by generated data in D1)
+- `site/src/components/motion/` — vendored React Bits `SplitText` (hero headline rise) and `TextType` (typed terminal command), restyled
+- `site/src/components/home/TerminalPlayback.tsx` — hero terminal island: one-time playback, lazy Lottie veto stamp
+- `site/src/assets/lottie/veto-stamp.json` — hand-authored veto-mark stamp animation
+- `site/src/scripts/smooth-scroll.ts` — Lenis smooth scroll on the home page only
+- `site/src/data/home.ts` — home page content and the `TerminalDemo` shape (terminal data replaced by generated `demo.json` in D1)
 - `site/src/lib/highlight.ts` — build-time YAML/shell token colouring for snippets
 - `site/src/lib/releases.ts` — build-time GitHub Releases fetch, tag-to-commit resolution, strict or fixture fallback (env vars in `site/README.md`)
 - `site/src/lib/releases-core.mjs` (+ `.d.mts`) — pure release normalisation, GitHub-latest assembly, refresh decision, size/date formatting; shared by build and browser

@@ -98,7 +98,7 @@ C1 tests use a fake provider and recorded fixtures (no network in CI) and follow
 | # | Task | Tier |
 | --- | --- | --- |
 | D1 | `scripts/site_data.py`, `examples/demo/`, generated `rules.json` + `demo.json`, determinism test | Medium |
-| D2 | Home page wiring and motion (SplitText, TextType, GSAP timeline, Lottie stamp, Lenis) | Careful |
+| D2 | Home page wiring and motion (SplitText, TextType, GSAP timeline, Lottie stamp, Lenis) (done) | Careful |
 | D3 | Rules, download and changelog pages (GitHub Releases at build + in browser); download and changelog done (D3a), rules page left (D3b) | Medium |
 | D4 | Docs content | Medium |
 
