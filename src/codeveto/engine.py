@@ -21,6 +21,12 @@ Order of work:
    ``partial`` whatever file rules handle its kind. Lexer and YAML
    ``text_issues`` make a text file ``partial``; long lines do not, since
    ``changed_lines()`` hands them to rules as overlapping windows.
+   A rename that changes the file's language or class (``docs/x.txt`` to
+   ``.github/workflows/x.yml``, ``notes.txt`` to ``app/tasks.py``) brings in
+   text no rule ever read as that kind of file, so it is reviewed as a full
+   rewrite: every new-side line is added and every old-side line removed,
+   introduced-only pairing (step 4) is skipped for it, and it is never a
+   benign pure rename.
 2. ``line`` and ``file`` rules run per file, sorted by ID, selected by
    language, class and kind. Classes suppress packs as SPEC 5.4 says: ``docs``
    suppresses the language bug-pattern packs, ``generated``/``vendored``/
@@ -488,14 +494,28 @@ def _is_benign_image(change: FileChange) -> bool:
     )
 
 
-def _skip_reason(change: FileChange) -> str:
+def _skip_reason(change: FileChange, *, reclassified: bool = False) -> str:
     if change.status is FileStatus.DELETED:
         return REASON_DELETED
-    if _is_pure_rename(change):
+    if not reclassified and _is_pure_rename(change):
         return REASON_PURE_RENAME
     if _is_benign_image(change):
         return REASON_IMAGE_BINARY
     return _KIND_REASONS.get(change.kind, "not reviewable")
+
+
+def _as_rewrite(change: FileChange) -> FileChange:
+    """``change`` with every new line added and every old line removed, in one hunk."""
+    old_count, new_count = len(git_lines(change.old_text)), len(git_lines(change.new_text))
+    hunks: tuple[Hunk, ...] = ()
+    if old_count or new_count:
+        hunks = (Hunk(1 if old_count else 0, old_count, 1 if new_count else 0, new_count),)
+    return dataclasses.replace(
+        change,
+        added_lines=frozenset(range(1, new_count + 1)),
+        removed_lines=frozenset(range(1, old_count + 1)),
+        hunks=hunks,
+    )
 
 
 def _reversed(change: FileChange) -> FileChange:
@@ -727,6 +747,7 @@ class _FileState:
         self._old_ctx_built = False
         self._ignores: dict[int, list[tuple[_Ignore, bool]]] | None = None
         self.old_unscanned = False  # removed lines not fully scanned for secrets
+        self.reclassified = False  # a rename into another language or class
 
     def mark(self, status: CoverageStatus, reason: str) -> None:
         if _STATUS_RANK[status] > _STATUS_RANK[self.status]:
@@ -815,6 +836,7 @@ class _Review:
         self.rule_errors: set[tuple[str, str | None]] = set()
         self.files: list[_FileState] = []
         self.by_path: dict[str, _FileState] = {}
+        self._classified: dict[tuple[str, str | None, str | None], tuple[str, str]] = {}
 
     def effective(self, raw: _Raw) -> Severity:
         """The lower of the hit's own severity and the rule's policy severity."""
@@ -923,6 +945,12 @@ class _Review:
     # Contexts.
 
     def classify(self, path: str, text: str | None, mode: str | None) -> tuple[str, str]:
+        key = (path, text, mode)
+        if key not in self._classified:
+            self._classified[key] = self._classify(path, text, mode)
+        return self._classified[key]
+
+    def _classify(self, path: str, text: str | None, mode: str | None) -> tuple[str, str]:
         info = languages.classify(path, text=text, executable=mode == _EXECUTABLE)
         trusted = self.policy.file_class(path)
         if trusted is None:
@@ -937,9 +965,18 @@ class _Review:
             text = change.new_text if change.new_text is not None else change.old_text
             mode = change.new_mode if change.new_mode is not None else change.old_mode
             language, file_class = self.classify(change.path, text, mode)
+            reclassified = (
+                change.status is FileStatus.RENAMED
+                and change.old_path is not None
+                and self.classify(change.old_path, change.old_text, change.old_mode)
+                != (language, file_class)
+            )
+            if reclassified and change.kind is FileKind.TEXT:
+                change = _as_rewrite(change)
             fs = _FileState(
                 index, change, FileContext(change, language, file_class, self.changeset)
             )
+            fs.reclassified = reclassified
             self.files.append(fs)
             self.by_path.setdefault(change.path, fs)
 
@@ -1057,8 +1094,8 @@ class _Review:
 
     def introduced(self, rule: Rule, fs: _FileState, raws: list[_Raw]) -> list[_Raw]:
         fresh = [r for r in raws if r.side is Side.NEW and r.line is not None]
-        if not fresh:
-            return raws
+        if not fresh or fs.reclassified:
+            return raws  # nothing to pair, or the old side was another kind of file
         old_ctx = self.old_context(fs)
         if old_ctx is None or not _applies(rule.meta, old_ctx.language, old_ctx.file_class):
             return raws
@@ -1113,7 +1150,10 @@ class _Review:
                     and _applies(r.meta, ctx.language, ctx.file_class)
                 ]
                 if not selected:
-                    fs.mark(CoverageStatus.SKIPPED, _skip_reason(change))
+                    fs.mark(
+                        CoverageStatus.SKIPPED,
+                        _skip_reason(change, reclassified=fs.reclassified),
+                    )
                     continue
             elif change.new_text is None and change.old_text is None:
                 fs.mark(CoverageStatus.SKIPPED, "no content")
