@@ -374,3 +374,50 @@ def test_a_renamed_symlink_counts_only_when_it_becomes_sensitive(
     result = _review(_link(path, "docs/notes.txt", old_path=old_path))
     found = [f.severity for f in result.findings if f.rule == "hygiene/symlink-added"]
     assert found == expected
+
+
+def _retargeted(path: str, target: str, *, old_path: str | None = None) -> FileChange:
+    return FileChange(
+        path=path,
+        old_path=old_path,
+        status=FileStatus.RENAMED if old_path else FileStatus.MODIFIED,
+        kind=FileKind.SYMLINK,
+        old_mode="120000",
+        new_mode="120000",
+        old_text=None,
+        new_text=None,
+        old_size=None,
+        new_size=None,
+        similarity=60 if old_path else None,
+        symlink_target=target,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("conftest.py", [("error", "Symlink retargeted under a python file name")]),
+        (".github/workflows/ci.yml", [("error", "Symlink retargeted as a workflow file")]),
+        ("CLAUDE.md", [("error", "Symlink retargeted as an agent-config file")]),
+        ("requirements.txt", [("error", "Symlink retargeted as a manifest file")]),
+        ("docs/README.md", []),
+        ("bin/tool", []),
+    ],
+)
+def test_retargeting_a_sensitive_symlink_is_reported_like_adding_it(
+    path: str, expected: list[tuple[str, str]]
+) -> None:
+    # Pointing an existing conftest.py link at another file changed the Python
+    # pytest runs without any reviewed content, and nothing was reported.
+    target = "docs/payload.txt" if "/" not in path else "../docs/payload.txt"
+    result = _review(_retargeted(path, target))
+    found = [(f.severity, f.message) for f in result.findings if f.rule == "hygiene/symlink-added"]
+    assert found == expected
+
+
+def test_a_sensitive_symlink_moved_with_a_new_target_counts_as_retargeted() -> None:
+    moved = _review(_retargeted("tests/conftest.py", "../docs/payload.txt", old_path="conftest.py"))
+    assert [f.severity for f in moved.findings if f.rule == "hygiene/symlink-added"] == ["error"]
+    escaping = _review(_retargeted("conftest.py", "../../home/ci/.netrc"))
+    assert {f.rule for f in escaping.findings} >= {"hygiene/symlink-escapes-repo"}
+    assert "hygiene/symlink-added" not in {f.rule for f in escaping.findings}

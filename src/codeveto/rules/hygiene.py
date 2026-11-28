@@ -397,27 +397,40 @@ def symlink_added(ctx: FileContext) -> Iterator[Hit]:
 
     ``error`` when the link's own path has a code language
     (``languages.CODE_LANGUAGES``) or is agent-config, workflow, manifest or
-    lockfile class, ``warning`` otherwise. A link renamed from a harmless
-    name to such a path counts as added there (an error). Targets outside
-    the repository are ``hygiene/symlink-escapes-repo`` instead.
+    lockfile class, ``warning`` otherwise. Such a sensitive path also counts
+    when an existing link there is retargeted (what the path runs changes
+    just the same), or when a link is renamed to it from a harmless name or
+    renamed with a new target. Retargeting or moving any other link is not
+    reported. Targets outside the repository are
+    ``hygiene/symlink-escapes-repo`` instead.
     """
     target = _symlink_target(ctx)
     if target is None or symlink_escapes(ctx.path, target):
         return
     sensitive = _sensitive_link(ctx.language, ctx.file_class)
-    status, old_path = ctx.change.status, ctx.change.old_path
-    if status is FileStatus.RENAMED and old_path is not None:
-        old = languages.classify(old_path)
-        if not sensitive or _sensitive_link(old.language, old.file_class):
+    change = ctx.change
+    verb = "added"
+    if change.status is FileStatus.MODIFIED:
+        if not sensitive:
             return
-    elif status not in (FileStatus.ADDED, FileStatus.TYPE_CHANGED):
+        verb = "retargeted"
+    elif change.status is FileStatus.RENAMED and change.old_path is not None:
+        if not sensitive:
+            return
+        old = languages.classify(change.old_path)
+        if _sensitive_link(old.language, old.file_class):
+            if change.similarity == 100:
+                return  # moved between sensitive names, still pointing at the same target
+            verb = "retargeted"
+    elif change.status not in (FileStatus.ADDED, FileStatus.TYPE_CHANGED):
         return
     if not sensitive:
         yield Hit(None, message="Symlink added", severity=Severity.WARNING)
     elif ctx.language in languages.CODE_LANGUAGES:
-        yield Hit(None, message=f"Symlink added under a {ctx.language} file name")
+        yield Hit(None, message=f"Symlink {verb} under a {ctx.language} file name")
     else:
-        yield Hit(None, message=f"Symlink added as a {ctx.file_class} file")
+        article = "an" if ctx.file_class[0] in "aeiou" else "a"
+        yield Hit(None, message=f"Symlink {verb} as {article} {ctx.file_class} file")
 
 
 def _sensitive_link(language: str, file_class: str) -> bool:

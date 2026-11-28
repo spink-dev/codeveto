@@ -221,7 +221,20 @@ EXAMPLES = {
             files={
                 "docs/README.md": Change(old="../README.md", new="../README.rst", mode="120000")
             },
-            note="Retargeting an existing link is not adding one.",
+            note="Retargeting an existing link under a harmless name is not adding one.",
+        ),
+        Example(
+            kind="bad",
+            files={
+                "conftest.py": Change(
+                    old="tests/fixtures/conftest_base.py", new="docs/notes.txt", mode="120000"
+                )
+            },
+            expect=(("conftest.py", None, "new"),),
+            note=(
+                "An error: retargeting a link named as code changes what runs there as much "
+                "as adding it would."
+            ),
         ),
         Example(
             kind="good",
