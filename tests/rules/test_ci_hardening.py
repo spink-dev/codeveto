@@ -535,3 +535,46 @@ def test_hardcoded_credentials_forms() -> None:
     found = [f for f in result.findings if f.rule == rule]
     assert [(f.line, str(f.severity)) for f in found] == [(10, "error")]
     assert secret_key not in (found[0].evidence or "")
+
+
+# --- YAML aliases and merge keys ----------------------------------------------------------
+
+
+def test_aliased_run_is_read_for_script_injection() -> None:
+    text = (
+        "on: issues\npermissions:\n  contents: read\n"
+        'x-greet: &greet echo "${{ github.event.issue.title }}"\n'
+        "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: *greet\n      - run: *greet\n"
+    )
+    assert _hits(text, SI) == [(4, "error")]
+
+
+def test_merge_key_step_checks_out_the_head() -> None:
+    text = (
+        "on: pull_request_target\npermissions:\n  contents: read\n"
+        "x-checkout: &checkout\n  uses: actions/checkout@v4\n  with:\n"
+        "    ref: ${{ github.event.pull_request.head.sha }}\n"
+        "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - <<: *checkout\n        name: Check out the head\n"
+        "      - run: make test\n"
+    )
+    assert _hits(text, UC) == [(7, "error")]
+
+
+def test_aliased_permissions_and_runner() -> None:
+    text = (
+        "on: pull_request\npermissions: &all write-all\n"
+        "x-runner: &runner [self-hosted, linux]\n"
+        "jobs:\n  j:\n    runs-on: *runner\n    permissions: *all\n    steps:\n      - run: make\n"
+    )
+    assert _hits(text, "ci/write-all-permissions") == [(2, "error")]
+    assert _hits(text, SH) == [(1, "warning"), (3, "warning")]
+
+
+def test_alias_bomb_makes_the_file_partial() -> None:
+    rows = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+    rows += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 7)]
+    text = "on: push\n" + "\n".join(rows) + "\njobs:\n  j:\n    steps: *a6\n"
+    result = _review(FileChange.from_texts(WF, None, text))
+    assert any(c.status.value == "partial" for c in result.coverage)

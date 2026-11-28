@@ -15,6 +15,7 @@ to old debt does not re-report it. ``ci/*`` findings cannot be ignored inline
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -23,8 +24,17 @@ from codeveto import lexers
 from codeveto.embedded import Embedded
 from codeveto.lexers import CommentSpan, StringSpan
 from codeveto.model import FileStatus
-from codeveto.rules.base import FileContext, Hit, rule
-from codeveto.yamlish import YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq
+from codeveto.rules.base import FileContext, Hit, PartialCoverage, rule
+from codeveto.yamlish import (
+    Resolver,
+    YamlAlias,
+    YamlEntry,
+    YamlMap,
+    YamlNode,
+    YamlResult,
+    YamlScalar,
+    YamlSeq,
+)
 
 _WORKFLOW = {"workflow"}
 _YAML = {"yaml"}
@@ -121,12 +131,99 @@ def _steps(node: YamlNode | None) -> tuple[Step, ...]:
     return tuple(out)
 
 
+# Nodes visited while resolving one document's aliases and merge keys, as a multiple
+# of the nodes written; past it the rest stays unresolved and the file is partial
+# (an alias bomb, not a workflow).
+_RESOLVE_FACTOR = 8
+_RESOLVE_MIN = 2_000
+
+
+class _Expander:
+    """A copy of a document with aliases replaced by their anchors and ``<<`` merged.
+
+    GitHub Actions accepts anchors, aliases and merge keys, so ``run: *script``
+    and ``- <<: *step`` must read like the text they stand for. Nodes keep the
+    lines of their definitions (as ``FileContext.embedded_scripts()`` does).
+    """
+
+    def __init__(self, nodes: Resolver, budget: int) -> None:
+        self.nodes = nodes
+        self.budget = budget
+
+    def node(self, node: YamlNode | None, depth: int = 0) -> YamlNode | None:
+        node = self.nodes.deref(node)
+        if node is None or isinstance(node, YamlScalar) or depth > 64:
+            return node
+        if self.budget <= 0:
+            return node
+        self.budget -= 1
+        if isinstance(node, YamlSeq):
+            return dataclasses.replace(
+                node, items=tuple(self.node(item, depth + 1) for item in node.items)
+            )
+        if not isinstance(node, YamlMap):
+            return node
+        entries: list[YamlEntry] = []
+        seen: set[str] = set()
+        merges: list[YamlNode | None] = []
+        for entry in node.entries:
+            if entry.key_text == "<<" and isinstance(entry.key, YamlScalar):
+                merge = self.nodes.deref(entry.value)
+                merges.extend(merge.items if isinstance(merge, YamlSeq) else (merge,))
+                continue
+            seen.add(entry.key_text)
+            entries.append(dataclasses.replace(entry, value=self.node(entry.value, depth + 1)))
+        for source in merges:
+            merged = self.node(source, depth + 1)
+            for entry in merged.entries if isinstance(merged, YamlMap) else ():
+                if entry.key_text not in seen:
+                    seen.add(entry.key_text)
+                    entries.append(entry)
+        return dataclasses.replace(node, entries=tuple(entries))
+
+
+def _references(root: YamlNode | None) -> tuple[bool, int]:
+    """``(holds an alias or a << key, number of nodes)`` of the tree as written."""
+    pending: list[YamlNode | None] = [root]
+    found = False
+    count = 0
+    while pending:
+        node = pending.pop()
+        count += 1
+        if isinstance(node, YamlAlias):
+            found = True
+        elif isinstance(node, YamlMap):
+            for entry in node.entries:
+                found = found or entry.key_text == "<<"
+                pending.append(entry.value)
+        elif isinstance(node, YamlSeq):
+            pending.extend(node.items)
+    return found, count
+
+
+def _resolved(root: YamlNode | None) -> tuple[YamlNode | None, bool]:
+    """``(root with aliases and merge keys resolved, complete)``."""
+    found, count = _references(root)
+    if not found:
+        return root, True
+    expander = _Expander(Resolver(root), max(_RESOLVE_MIN, _RESOLVE_FACTOR * count))
+    resolved = expander.node(root)
+    return resolved, expander.budget > 0
+
+
 def workflows(result: YamlResult | None) -> Iterator[Workflow]:
-    """The workflow or action documents ``yamlish`` could read."""
+    """The workflow or action documents ``yamlish`` could read, aliases resolved.
+
+    Raises :class:`PartialCoverage` after the last document when a document's
+    aliases expand past the resolution budget.
+    """
     if result is None:
         return
+    incomplete = False
     for document in result.documents:
-        root = _map(document.root)
+        resolved, complete = _resolved(document.root)
+        incomplete = incomplete or not complete
+        root = _map(resolved)
         if root is None:
             continue
         on = root.entry("on")
@@ -170,6 +267,8 @@ def workflows(result: YamlResult | None) -> Iterator[Workflow]:
             env=_map(root.get("env")),
             is_action=is_action,
         )
+    if incomplete:
+        raise PartialCoverage("workflow aliases expand past the resolution limit")
 
 
 def _column(ctx: FileContext, line: int, needle: str) -> int | None:
@@ -2727,7 +2826,11 @@ def _all_scalars(node: YamlNode | None) -> Iterator[YamlScalar]:
 def overprovisioned_secrets(ctx: FileContext) -> Iterator[Hit]:
     """``toJSON(secrets)``, ``${{ secrets }}`` or ``secrets[<non-literal>]`` in any value."""
     for wf in workflows(ctx.yaml):
+        seen: set[int] = set()
         for scalar in _all_scalars(wf.root):
+            if id(scalar) in seen:
+                continue  # an aliased value is reported once, at its anchor
+            seen.add(id(scalar))
             for expr in expressions(scalar.value):
                 code = _STRING_LITERAL.sub("''", expr.inner)
                 m = _WHOLE_SECRETS.search(code)
