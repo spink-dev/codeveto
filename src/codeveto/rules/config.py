@@ -5,13 +5,21 @@ already failed to parse reports nothing (the breakage is not this change's).
 A new error is reported at the first changed line at or after the error
 position, else at the nearest changed line before it; the message names the
 line the parser stopped at. Test fixtures and vendored files are skipped:
-broken samples are what parser tests keep there.
+broken samples are what parser tests keep there. Fixtures are files of the
+``test`` class and files below a ``testdata``, ``_testdata``, ``test-data``,
+``test_data``, ``fixtures`` or ``__fixtures__`` directory (Go keeps every
+test input in ``testdata``).
 
 JSON with comments: files the language table calls ``jsonc`` (``*.jsonc``,
 ``tsconfig*.json``, ``jsconfig*.json``, ``.vscode/**``, dev container files)
 and a few tools that read their ``.json`` config as JSON with comments
 (:data:`JSONC_NAMES`) may hold ``//`` and ``/* */`` comments and trailing
-commas. Everything else must be strict JSON.
+commas. Everything else must be strict JSON, except that a TypeScript
+config under another name (a strict-JSON failure that parses as JSONC and
+has ``compilerOptions``, such as a shared ``tsconfigs/base.json``) is left
+alone, and a file that holds several complete JSON values one after the
+other (JSON Lines or a JSON stream named ``.json``) is a warning, not an
+error, unless it is a manifest, lockfile or agent configuration.
 
 YAML is read with :mod:`codeveto.yamlish`, whose errors are only the hard
 syntax errors a YAML parser certainly rejects. Templated YAML (Helm charts,
@@ -28,7 +36,7 @@ from dataclasses import dataclass
 
 from codeveto import languages, lexers
 from codeveto.lexers import LineIndex
-from codeveto.rules.base import FileContext, Hit, rule
+from codeveto.rules.base import FileContext, Hit, Severity, rule
 from codeveto.yamlish import YamlError, YamlResult
 
 __all__ = ["JSONC_NAMES", "JsonKey", "is_jsonc", "json_keys", "parse_json", "strip_jsonc"]
@@ -41,18 +49,28 @@ JSONC_NAMES = frozenset(
         "biome.json",
         ".swcrc",
         "api-extractor.json",
+        "tsdoc-metadata.json",
         "tslint.json",
     }
 )
 """``.json`` files whose tools accept comments and trailing commas."""
 
 _PARSE_CLASSES = frozenset(languages.FILE_CLASSES) - {"test", "vendored"}
+_FIXTURE_DIRS = frozenset(
+    {"testdata", "_testdata", "test-data", "test_data", "fixtures", "__fixtures__"}
+)
+_SINGLE_DOCUMENT_CLASSES = frozenset({"manifest", "lockfile", "agent-config"})
 _DUPLICATE_JSON_CLASSES = _PARSE_CLASSES - {"lockfile"}
 
 _TRAILING_COMMA = re.compile(r'"(?:[^"\\\n]|\\.)*"|,(?=[ \t\r\n]*[\]}])')
 _JSON_TOKEN = re.compile(r'"(?:[^"\\\n]|\\.)*"|[{}\[\]:,]')
 _TOML_POSITION = re.compile(r"\(at line (\d{1,9}), column \d{1,9}\)")
 _TEMPLATE = re.compile(r"(?<![$\\])\{\{|\{%")
+_BLOCK_START = re.compile(
+    r"[-?:](?:[ \t]|$)"
+    r"|(?:\"(?:[^\"\\]|\\.){0,512}\"|'(?:[^']|''){0,512}'|[^\s#'\"\[\]{},:|>%@`][^#]{0,512}?)"
+    r"[ \t]*:(?:[ \t]|$)"
+)
 _MAX_PATH = 64
 
 
@@ -188,6 +206,34 @@ def _old_language(ctx: FileContext) -> str:
     return languages.language_of(ctx.old_path or ctx.path, text=ctx.old_text)
 
 
+def _fixture(path: str) -> bool:
+    """Is ``path`` below a test-data directory (``testdata/``, ``fixtures/`` and the like)?"""
+    return any(part in _FIXTURE_DIRS for part in path.split("/")[:-1])
+
+
+def _json_stream(text: str) -> bool:
+    """Does ``text`` hold two or more complete JSON values and nothing else (JSON Lines)?"""
+    decoder = json.JSONDecoder()
+    body = text.removeprefix("\ufeff")
+    end, count = len(body), 0
+    i = len(body) - len(body.lstrip())
+    try:
+        while i < end:
+            _, i = decoder.raw_decode(body, i)
+            count += 1
+            while i < end and body[i] in " \t\r\n":
+                i += 1
+    except (ValueError, RecursionError):
+        return False
+    return count > 1
+
+
+def _typescript_config(text: str) -> bool:
+    """Strict JSON that fails but parses as JSONC with ``compilerOptions``: a tsconfig."""
+    value, error = parse_json(text, jsonc=True)
+    return error is None and isinstance(value, dict) and "compilerOptions" in value
+
+
 def _templated(text: str) -> bool:
     return any(_TEMPLATE.search(line) for line in text.splitlines())
 
@@ -220,13 +266,17 @@ def invalid_json(ctx: FileContext) -> Iterator[Hit]:
     """The new side fails to parse while the old side parsed (or did not exist).
 
     JSONC files may hold comments and trailing commas; other JSON is strict.
-    An empty or whitespace-only file is left alone.
+    An empty or whitespace-only file and test fixtures are left alone, and so
+    is a TypeScript config under another name; a JSON stream (several
+    complete values) is a warning outside manifests, lockfiles and agent
+    configuration.
     """
     new = ctx.new_text
-    if new is None or not new.strip():
+    if new is None or not new.strip() or _fixture(ctx.path):
         return
-    _, error = parse_json(new, jsonc=is_jsonc(ctx.path, ctx.language))
-    if error is None:
+    jsonc = is_jsonc(ctx.path, ctx.language)
+    _, error = parse_json(new, jsonc=jsonc)
+    if error is None or (not jsonc and _typescript_config(new)):
         return
     old = ctx.old_text
     if old is not None and old.strip():
@@ -234,8 +284,13 @@ def invalid_json(ctx: FileContext) -> Iterator[Hit]:
         if parse_json(old, jsonc=is_jsonc(old_path, _old_language(ctx)))[1] is not None:
             return
     line = _anchor(ctx, error.line)
-    if line is not None:
-        yield Hit(line, message=f"Invalid JSON: {error.message} (line {error.line})")
+    if line is None:
+        return
+    if ctx.file_class not in _SINGLE_DOCUMENT_CLASSES and not jsonc and _json_stream(new):
+        message = f"Several JSON values, not one JSON document (line {error.line})"
+        yield Hit(line, message=message, severity=Severity.WARNING)
+        return
+    yield Hit(line, message=f"Invalid JSON: {error.message} (line {error.line})")
 
 
 @rule(
@@ -260,7 +315,7 @@ def duplicate_json_key(ctx: FileContext) -> Iterator[Hit]:
     are written by tools and skipped.
     """
     new = ctx.new_text
-    if not new or not ctx.added_lines:
+    if not new or not ctx.added_lines or _fixture(ctx.path):
         return
     jsonc = is_jsonc(ctx.path, ctx.language)
     if parse_json(new, jsonc=jsonc)[1] is not None:
@@ -314,7 +369,7 @@ def invalid_toml(ctx: FileContext) -> Iterator[Hit]:
     TOML forbids repeated keys and tables, so duplicates are parse errors
     here.
     """
-    if ctx.new_text is None:
+    if ctx.new_text is None or _fixture(ctx.path):
         return
     error = ctx.toml_error
     if error is None:
@@ -336,12 +391,30 @@ def _yaml_errors(ctx: FileContext, *, tabs: bool) -> Iterator[YamlError]:
     result: YamlResult | None = ctx.yaml
     if new is None or result is None or not result.errors or _templated(new):
         return
+    if _fixture(ctx.path):
+        return
     old = ctx.old_yaml
     if ctx.old_text is not None and old is not None and old.errors:
         return
     for error in result.errors:
-        if (error.code == "tab-indent") is tabs:
-            yield error
+        if (error.code == "tab-indent") is not tabs:
+            continue
+        if tabs and not _tab_starts_block(ctx.lines, error.line):
+            continue
+        yield error
+
+
+def _tab_starts_block(lines: tuple[str, ...], number: int) -> bool:
+    """Does the tab-indented line start a block node (a ``key:``, a ``- `` entry, ``?``)?
+
+    YAML forbids tabs only as indentation of block structure. After the
+    indentation a tab may lead the continuation of a plain multi-line scalar
+    or a flow collection (``\t[``, ``\t{}``), which parsers accept.
+    """
+    if not 1 <= number <= len(lines):
+        return True
+    content = lines[number - 1].lstrip(" \t")
+    return _BLOCK_START.match(content) is not None
 
 
 @rule(
@@ -409,6 +482,8 @@ def duplicate_yaml_key(ctx: FileContext) -> Iterator[Hit]:
     new = ctx.new_text
     result = ctx.yaml
     if not new or result is None or not result.duplicates or _templated(new):
+        return
+    if _fixture(ctx.path):
         return
     for dup in result.duplicates:
         yield Hit(

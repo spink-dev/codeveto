@@ -97,3 +97,47 @@ def test_duplicate_yaml_key_reported_at_the_changed_occurrence() -> None:
 def test_tests_and_vendored_files_are_skipped() -> None:
     assert _hits("tests/data/bad.yaml", "a: [1\n") == []
     assert _hits("vendor/x/bad.json", "{\n") == []
+
+
+# --- Precision audit cases (scripts/precision.py on the Go module cache and node_modules) ---
+
+
+def _severities(path: str, new: str) -> list[tuple[str, int | None, str]]:
+    result = _review(FileChange.from_texts(path, None, new))
+    return sorted(
+        (f.rule, f.line, f.severity.value) for f in result.findings if f.rule.startswith("config/")
+    )
+
+
+def test_json_stream_is_a_warning_except_in_single_document_files() -> None:
+    lines = '{"Action":"run"}\n{"Action":"pass"}\n'
+    assert _severities("cmd/report/events.json", lines) == [("config/invalid-json", 2, "warning")]
+    pretty = '{\n  "a": 1\n}\n{\n  "b": 2\n}\n'
+    assert _severities("data/stream.json", pretty) == [("config/invalid-json", 4, "warning")]
+    assert _severities("package.json", lines) == [("config/invalid-json", 2, "error")]
+    assert _severities("data/broken.json", '{"a": 1}\n{"b": \n') == [
+        ("config/invalid-json", 2, "error")
+    ]
+
+
+def test_typescript_config_under_another_name_may_hold_comments() -> None:
+    text = '{\n  // strict\n  "compilerOptions": {"strict": true,},\n}\n'
+    assert _hits("node_modules-like/astro/tsconfigs/strict.json", text) == []
+    assert _hits("config/app.json", '{\n  // c\n  "name": "x"\n}\n') == [("config/invalid-json", 2)]
+    assert _hits("dist/tsdoc-metadata.json", '// tool file\n{"tsdocVersion": "0.12"}\n') == []
+
+
+def test_testdata_directories_are_fixtures() -> None:
+    for path in ("pkg/testdata/bad.json", "a/_testdata/x.toml", "fixtures/in.yaml"):
+        assert _hits(path, "[1,\n" if path.endswith(".json") else "a = [\n") == []
+    assert _hits("pkg/testdata.json", "[1,\n") == [("config/invalid-json", 1)]
+
+
+def test_tab_before_a_block_key_or_entry_only() -> None:
+    assert _hits("c/a.yaml", "a:\n\tb: 1\n") == [("config/yaml-tab-indent", 2)]
+    assert _hits("c/a.yaml", "a:\n  \t- x\n") == [("config/yaml-tab-indent", 2)]
+    # The YAML test suite's legal cases: a scalar continuation and flow collections.
+    assert _hits("c/a.yaml", "x:\n - x\n  \tx\n") == []
+    assert _hits("c/a.yaml", "foo:\n \tbar\n") == []
+    assert _hits("c/a.yaml", "\t{}\n") == []
+    assert _hits("c/a.yaml", "\t[\n\t]\n") == []

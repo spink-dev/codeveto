@@ -44,6 +44,21 @@ EXAMPLES = {
             '{"items": [1, 2,\n',
             note="Parser tests keep broken samples on purpose.",
         ),
+        good(
+            "internal/scan/testdata/truncated.json",
+            '{"items": [1, 2,\n',
+            note="Go keeps test inputs in testdata directories.",
+        ),
+        good(
+            "packages/config/tsconfigs/base.json",
+            '{\n  // Shared by every package.\n  "compilerOptions": {\n    "strict": true,\n  },\n}\n',
+            note="A TypeScript config under another name: TypeScript reads it as JSONC.",
+        ),
+        bad(
+            "events/run.json",
+            '{"action": "start"}\n{"action": "pass"}  // expect\n',
+            note="JSON Lines in a .json file: reported as a warning, not an error.",
+        ),
     ],
     "config/duplicate-json-key": [
         bad(
@@ -140,6 +155,16 @@ EXAMPLES = {
             "config/app.yaml",
             "server:\n  port: 8080\n  host: localhost\t# tab before a comment\n",
             note="A tab after the content is not indentation.",
+        ),
+        good(
+            "config/notes.yaml",
+            "summary: first line\n \tsecond line of the same value\n",
+            note="A tab after the indentation may lead a plain scalar's continuation line.",
+        ),
+        bad(
+            "config/app.yaml",
+            "server:\n  port: 8080\n  \thost: localhost  # expect\n",
+            note="Spaces then a tab before a key are still tab indentation.",
         ),
     ],
     "config/duplicate-yaml-key": [
