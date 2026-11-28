@@ -39,7 +39,8 @@ def check_depth(text: str, limit: int = MAX_DEPTH) -> None:
             return
         c, at = m.group(), m.start()
         if c == '"':
-            close = _STRING_BODY.match(text, at + 1).end()  # type: ignore[union-attr]
+            body = _STRING_BODY.match(text, at + 1)  # always matches (possibly empty)
+            close = body.end() if body else at + 1
             if close >= end or text[close] != '"':
                 return  # unterminated: the parser reports it
             pos = close + 1
