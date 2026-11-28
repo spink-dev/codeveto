@@ -24,9 +24,10 @@ Merge gate: after each B merge the orchestrator runs the full examples and corpu
 | A2a | Model and frozen rule types | Careful | A1 | todo |
 | A2b | Git intake: range, commit, staged + fixture builder | Careful | A2a | todo |
 | A2c | Worktree mode and trust anchor | Heavy | A2b | todo |
-| A3 | Rule framework, lexers, yamlish, languages, engine, redact | Heavy | A2a | todo |
-| A4a | Config and trust model | Heavy | A2b | todo |
-| A4b | Report, schema validator, sanitizer, renderers, CLI surface | Careful | A3, A4a | todo |
+| A3a | Languages, globs, lexers, yamlish, FileContext text helpers | Heavy | A2a | todo |
+| A3b | Engine, discovery, redaction, example and corpus harness, reference rules | Heavy | A3a | todo |
+| A4a | Config and trust model | Heavy | A2b, A3a | todo |
+| A4b | Report, schema validator, sanitizer, renderers, CLI surface | Careful | A3b, A4a | todo |
 
 **A1 Scaffold.** Package skeleton, pyproject (hatchling, extras, dev group), smoke tests, ruff/pytest config, CI, README stub, CHANGELOG, editorconfig. Verify: `uv sync && uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run codeveto --version`, wheel contents listed.
 
@@ -38,13 +39,15 @@ Merge gate: after each B merge the orchestrator runs the full examples and corpu
 
 **A2c Worktree mode and anchor.** `worktree.py` (private index, untracked enumeration with anchor `.gitignore`, `O_NOFOLLOW` reads, FIFO/symlinked-parent safety, CR-at-EOL), `anchor.py` (SPEC 7.1). Verify: pytest including FIFO, symlinked parent dir, ignored-only-by-changed-rule, commit-then-review (anchor catches committed changes).
 
-**A3 Rule framework.** `languages.py` frozen table (SPEC 5.4) incl. test regions, `lexers.py` spans (SPEC 5.5), `yamlish.py`, `rules/base.py` implementation (FileContext helpers incl. `statements()`, introduced-only filter, deletion points), `rules/__init__.py` auto-discovery, `redact.py` with `Hit.redact`, `engine.py` (SPEC 5.6), generic examples tests, corpus harness with manifests, seed clean corpus per language, `docs/RULES-GUIDE.md` (rule authoring, precision checklist, fragment-built secrets, `\u` escapes), three reference rules: `hygiene/conflict-marker` (line), `python/syntax-error` (file), `tests/untested-change` (change). Set ruff `extend-exclude` and pytest `norecursedirs` for `tests/corpus` and `examples`. Verify: `uv run pytest tests/rules tests/test_lexers.py tests/test_yamlish.py tests/test_engine.py`; lexer output identical on 3.11 and 3.14 (CI).
+**A3a Languages, lexers, yamlish.** `languages.py` frozen table (SPEC 5.4) with `classify()` and in-file test regions, `globs.py` (SPEC 5.4 glob semantics, shared with config), `lexers.py` spans (SPEC 5.5), `yamlish.py` (bounded YAML subset with line map and hard-syntax-error detection), and the lexer-dependent `FileContext` helpers in `rules/base.py` (`spans`, `masked_code`, `comments()`, `strings()`, `statements()`, `yaml`). Verify: `uv run pytest tests/test_languages.py tests/test_globs.py tests/test_lexers.py tests/test_yamlish.py tests/rules`; lexer output identical on 3.11 and 3.14 (CI).
+
+**A3b Engine and harness.** `rules/__init__.py` auto-discovery, introduced-only filter, `redact.py` with `Hit.redact`, `engine.py` (SPEC 5.6: per-file and change-scope runs, per-rule exception capture, dedupe, cap, fingerprints, coverage, verdict), generic examples tests, corpus harness with manifests, seed clean corpus per language, `docs/RULES-GUIDE.md` (rule authoring, precision checklist, fragment-built secrets, `\u` escapes), three reference rules: `hygiene/conflict-marker` (line), `python/syntax-error` (file), `tests/untested-change` (change). Verify: `uv run pytest tests/rules tests/test_engine.py tests/test_redact.py`.
 
 **A4a Config and trust model.** `config.py`: sources and precedence, strict schema, repository-config restrictions, non-waivable rules, weakened-config comparison helper used by `agent/reviewer-config-weakened`, inline-ignore policy (SPEC 7.3), globs. Verify: pytest covering every "may not" in SPEC 7.2 and the inline-ignore bypass (an added ignore next to an added `error` still vetoes).
 
 **A4b Report and CLI surface.** `report.py` + `data/report-v1.schema.json`, `schema.py` (subset validator + test that schemas use only supported keywords; cross-check with `jsonschema`), `render/safe.py`, `render/{text,json,agent}.py`, renderer registry, full CLI surface as stubs + working `review`, `rules`, `explain`, `version`, top-level exception → exit 2, deterministic mode. Verify: golden tests with a synthetic report and fake registry (never the live registry), schema validation of real output, sanitizer tests (ANSI, bidi, newline-in-path).
 
-## Phase B: rules (parallel after A3 + A4b; one pack per task, disjoint files)
+## Phase B: rules (parallel after A3b + A4b; one pack per task, disjoint files)
 
 Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.py`, `tests/rules/test_<pack>.py`, corpus under `tests/corpus/{clean,defects}/<pack>/`. ≥ 2 bad and ≥ 2 good examples per rule; zero `error` hits on the whole clean corpus. Do not edit shared modules; report needed framework changes. Keep IDs; refine detection and severity with justification. Verify: `uv run pytest tests/rules/test_<pack>.py tests/rules/test_examples.py tests/corpus -k <pack> && uv run pytest tests/corpus && uv run ruff check . && uv run ruff format --check .`.
 
