@@ -82,12 +82,40 @@ def test_strings_and_comments_never_match_code_patterns() -> None:
     assert _found("app/notes.py", text) == []
 
 
-def test_tests_docs_and_vendored_files_are_skipped() -> None:
-    text = "import pickle\n\n\ndef test_roundtrip(blob):\n    assert pickle.loads(blob)\n"
-    assert _found("tests/test_cache.py", text) == []
-    assert _found("docs/examples/cache.py", text) == []
-    assert _found("vendor/lib/cache.py", text) == []
-    assert _found("app/cache.py", text) == [("unsafe-deserialization", 5)]
+@pytest.mark.parametrize(
+    ("path", "severity"),
+    [
+        ("tests/test_cache.py", "warning"),
+        ("tests/conftest.py", "warning"),
+        ("docs/examples/cache.py", "warning"),
+        ("vendor/lib/cache.py", "error"),
+        ("dist/cache_pb2.py", "error"),
+        ("app/cache.py", "error"),
+    ],
+)
+def test_every_class_is_checked_and_tests_and_docs_are_capped(path: str, severity: str) -> None:
+    text = "import pickle\n\n\ndef load(blob):\n    return pickle.loads(blob)\n"
+    assert _severities(path, text) == [("unsafe-deserialization", 5, severity)]
+
+
+def test_go_test_region_is_capped_at_warning() -> None:
+    text = (
+        "package client\n\n"
+        "var prod = &tls.Config{InsecureSkipVerify: true}\n\n"
+        "func TestDial(t *testing.T) {\n"
+        "\tcfg := &tls.Config{InsecureSkipVerify: true}\n"
+        "\t_ = cfg\n"
+        "}\n"
+    )
+    assert _severities("internal/client/client.go", text) == [
+        ("tls-verification-disabled", 3, "error"),
+        ("tls-verification-disabled", 6, "warning"),
+    ]
+
+
+def test_notes_and_warnings_stay_as_they_are_in_tests() -> None:
+    text = "import tempfile\n\n\ndef scratch():\n    return tempfile.mktemp()\n"
+    assert _severities("tests/test_export.py", text) == [("insecure-tempfile", 5, "warning")]
 
 
 def test_unchanged_finding_on_an_edited_line_is_not_reported_again() -> None:

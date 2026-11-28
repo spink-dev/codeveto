@@ -214,6 +214,18 @@ EXAMPLES = {
             "import torch\n\n\ndef restore(path):\n    return torch.load(path)  # expect\n",
             note="torch.load unpickles unless weights_only=True: a warning.",
         ),
+        bad(
+            "tests/conftest.py",
+            "import pickle\n\n\ndef load_fixture(path):\n"
+            "    with open(path, 'rb') as fh:\n"
+            "        return pickle.load(fh)  # expect\n",
+            note="Test code still runs, so it is checked, but its hits are capped at warning.",
+        ),
+        bad(
+            "vendor/cachelib/store.py",
+            "import pickle\n\n\ndef get(blob):\n    return pickle.loads(blob)  # expect\n",
+            note="Vendored code runs as part of the program: full severity (error).",
+        ),
         good(
             "app/config.py",
             "import yaml\n\n\ndef load(text):\n"

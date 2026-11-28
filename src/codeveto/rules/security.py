@@ -15,10 +15,13 @@ Scope shared by all rules:
   ``tls-verification-disabled``. Markdown, YAML and other data files are not
   read (fenced examples are documentation). Workflow ``run:`` steps and
   Dockerfile ``RUN`` commands belong to the ``ci`` and ``docker`` packs.
-- File classes: ``source`` and ``agent-config`` (hook scripts) only. Test,
-  docs, generated and vendored files are skipped: tests deserialize their own
-  fixtures, build throwaway SQL and disable TLS against local servers on
-  purpose, and docs show vulnerable code to explain it.
+- File classes: every class (SPEC 5.4), since a test helper, ``conftest.py``
+  or vendored library runs as much as source does. In ``test`` and ``docs``
+  files and inside in-file test regions (Go test functions) every hit is
+  capped at ``warning``: tests deserialize their own fixtures, build
+  throwaway SQL and disable TLS against local servers on purpose, and docs
+  show vulnerable code to explain it. Generated, vendored and minified files
+  keep full severity.
 - A finding is reported at the first changed line of its statement at or
   after the construct; its evidence names the sink and the shape (never a
   variable name), so a renamed variable does not report old debt again.
@@ -37,7 +40,8 @@ from codeveto.lexers import StringSpan
 from codeveto.rules.base import FileContext, Hit, PartialCoverage, Severity, rule
 from codeveto.statements import Statement
 
-_CLASSES = frozenset({"source", "agent-config"})
+_CAPPED_CLASSES = frozenset({"test", "docs"})
+"""File classes whose hits are capped at ``warning`` (as are in-file test regions)."""
 _PY = frozenset({"python"})
 _JS = frozenset({"javascript", "typescript"})
 _GO = frozenset({"go"})
@@ -169,6 +173,8 @@ class _File:
         if at is None:
             return None
         col = column if at == line else None
+        if self.ctx.file_class in _CAPPED_CLASSES or self.ctx.in_test_region(at):
+            weak = True
         return Hit(
             at,
             column=col,
@@ -1322,7 +1328,6 @@ def _sql_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     severity="error",
     title="SQL built by string interpolation",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "Values interpolated or concatenated into SQL text become part of the statement, so a "
         "crafted value can change what the query does (SQL injection)."
@@ -1635,7 +1640,6 @@ def _shell_text(f: _File) -> Iterator[Hit]:
     severity="error",
     title="Shell command built from non-literal values",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "A command line handed to a shell is parsed again, so a value inserted into it can add "
         "arguments or whole commands (command injection)."
@@ -1766,7 +1770,6 @@ def _eval_text(f: _File) -> Iterator[Hit]:
     severity="error",
     title="eval of a non-literal value",
     languages=_PY | _JS,
-    classes=_CLASSES,
     rationale="Code built from data and then evaluated runs whatever that data says.",
     hint="Parse the data instead (json.loads, ast.literal_eval, a lookup table).",
     tags={"security", "cwe-95"},
@@ -1938,7 +1941,6 @@ _WEAK_DESER_PATS = (
     severity="error",
     title="Unsafe deserialization",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "Formats that rebuild arbitrary objects (pickle, marshal, full YAML tags, Java "
         "serialization) run code chosen by whoever wrote the data."
@@ -2202,7 +2204,6 @@ def _tls_shell(f: _File) -> Iterator[Hit]:
     severity="error",
     title="TLS certificate verification disabled",
     languages=_CODE | _SHELL,
-    classes=_CLASSES,
     rationale=(
         "Without certificate and host name checks anyone on the network path can impersonate "
         "the server and read or change the traffic."
@@ -2327,7 +2328,6 @@ _JWT_PATS = (
     severity="error",
     title="JWT signature verification disabled",
     languages=_CODE,
-    classes=_CLASSES,
     rationale="A token whose signature is not checked can be forged by anyone.",
     hint="Verify the signature with the expected key and a fixed list of real algorithms.",
     tags={"security", "cwe-347"},
@@ -2585,7 +2585,6 @@ def _ww_text(f: _File) -> Iterator[Hit]:
     severity="error",
     title="File or directory made world-writable",
     languages=_CODE | _SHELL,
-    classes=_CLASSES,
     rationale=(
         "Any local user or process can replace or change a world-writable file, which turns a "
         "config, script or binary into a way to run code as its owner."
@@ -2716,7 +2715,6 @@ _ARCHIVE_PATS = (
     severity="warning",
     title="Archive extracted without path checks",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "Archive entries may be named ../../something or be absolute paths or links, so "
         "extracting them unchecked can overwrite files outside the target (zip slip)."
@@ -2838,7 +2836,6 @@ _TEMPLATE_RAW = re.compile(r"\bv-html\s*=|\{@html\s")
     severity="warning",
     title="Value written as raw HTML",
     languages=_PY | _JS | _GO,
-    classes=_CLASSES,
     rationale=(
         "HTML built from data and inserted without escaping lets that data run script "
         "in the page (XSS)."
@@ -2920,7 +2917,6 @@ _AUTOESCAPE_PATS = (
     severity="warning",
     title="Template autoescaping disabled",
     languages=_PY | _JS | _JVM,
-    classes=_CLASSES,
     rationale=(
         "With autoescaping off every value a template prints is raw HTML, so any "
         "unescaped value is an XSS."
@@ -2996,7 +2992,6 @@ _CSRF_PATS = (
     severity="warning",
     title="CSRF protection disabled",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "Without CSRF checks another site can make a logged-in user's browser send "
         "state-changing requests."
@@ -3075,7 +3070,6 @@ _COOKIE_PATS = (
     severity="warning",
     title="Cookie without Secure or HttpOnly",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "A cookie without Secure travels over plain HTTP, and one without HttpOnly can be read "
         "by any script on the page, so session cookies leak."
@@ -3208,7 +3202,6 @@ _CORS_PATS = (
     severity="warning",
     title="CORS open to every origin",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "A CORS policy that reflects any Origin or allows every origin with credentials lets "
         "any website read authenticated responses."
@@ -3289,7 +3282,6 @@ _DEBUG_PATS = (
     severity="warning",
     title="Debug mode enabled",
     languages=_PY | _GO | _JVM,
-    classes=_CLASSES,
     rationale=(
         "Debug modes show stack traces, settings and sometimes an interactive console to anyone "
         "who can reach the app."
@@ -3336,7 +3328,6 @@ _WEAK_HASH["kotlin"] = _WEAK_HASH["java"]
     severity="warning",
     title="MD5 or SHA-1 used for a secret",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "MD5 and SHA-1 are broken for collision resistance and far too fast for passwords, so "
         "they must not protect passwords, tokens or signatures."
@@ -3427,7 +3418,6 @@ def _go_random(f: _File) -> re.Pattern[str] | None:
     severity="warning",
     title="Non-cryptographic random value for a secret",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "General-purpose generators (random, Math.random, math/rand, java.util.Random) are "
         "predictable, so tokens, passwords, keys or nonces made from them can be guessed."
@@ -3503,7 +3493,6 @@ _MKTEMP = re.compile(r"\btempfile\s*\.\s*mktemp\s*\(|(?<![\w.])(?<!def )mktemp\s
     severity="warning",
     title="Predictable temporary file",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "A fixed or merely unique-looking name in a shared temporary directory can be created "
         "first by another user, who then reads or redirects what is written there."
@@ -3615,7 +3604,6 @@ _PATH_SAFE = re.compile(
     severity="warning",
     title="Request value used as a file path",
     languages=_CODE,
-    classes=_CLASSES,
     rationale=(
         "A path taken from the request can contain ../ or be absolute and reach files "
         "outside the intended directory."
