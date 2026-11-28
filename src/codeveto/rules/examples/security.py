@@ -558,6 +558,11 @@ EXAMPLES = {
             "const delay = base * 2 ** attempt + Math.random() * 100;\n",
             note="Jitter is not a secret.",
         ),
+        bad(
+            "app/tokens.py",
+            "import uuid\n\n\ndef session_token():\n    return uuid.uuid1().hex  # expect\n",
+            note="uuid1 is built from the clock and the MAC address.",
+        ),
     ],
     "security/world-writable": [
         bad(

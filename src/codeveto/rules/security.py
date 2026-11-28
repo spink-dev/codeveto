@@ -4200,11 +4200,14 @@ def weak_hash(ctx: FileContext) -> Iterator[Hit]:
 
 # --- security/insecure-random --------------------------------------------------------------------
 
+_RANDOM_FUNCS = (
+    "random|randint|randrange|choice|choices|sample|getrandbits|randbytes|uniform|shuffle"
+)
 _RANDOM = {
-    "python": re.compile(
-        r"\brandom\s*\.\s*(?:random|randint|randrange|choice|choices|sample|getrandbits|randbytes|uniform|shuffle)\s*\("
+    "python": re.compile(rf"\brandom\s*\.\s*(?:{_RANDOM_FUNCS})\s*\(|\buuid\s*\.\s*uuid1\s*\("),
+    "javascript": re.compile(
+        r"\bMath\s*\.\s*random\s*\(|\buuid\s*\.\s*v1\s*\(|(?<![\w$.])uuidv1\s*\(|\bcrypto\s*\.\s*pseudoRandomBytes\s*\("
     ),
-    "javascript": re.compile(r"\bMath\s*\.\s*random\s*\("),
     "java": re.compile(
         r"\bnew\s+Random\s*\(|\bMath\s*\.\s*random\s*\(|\bThreadLocalRandom\s*\.\s*current\s*\(|\bRandomStringUtils\s*\.\s*random\w{0,24}\s*\("
     ),
@@ -4214,6 +4217,9 @@ _RANDOM = {
 }
 _RANDOM["typescript"] = _RANDOM["javascript"]
 _GO_RAND_IMPORT = re.compile(r"(?:^|[\s(])(?:(\w{1,32})\s+)?\"math/rand(?:/v2)?\"")
+_UUID_V1_IMPORT = re.compile(
+    r"\{[^}]{0,300}\bv1(?:\s+as\s+([\w$]{1,40}))?\b[^}]{0,300}\}\s*(?:from\s*|=\s*require\s*\(\s*)[\"']uuid[\"']"
+)
 
 
 def _go_random(f: _File) -> re.Pattern[str] | None:
@@ -4229,6 +4235,41 @@ def _go_random(f: _File) -> re.Pattern[str] | None:
     return re.compile(
         rf"(?<![\w.])(?:{names})\s*\.\s*(?:Int\w{{0,8}}|Uint\w{{0,8}}|Read|Float\w{{0,4}}|Perm|Shuffle|N)\s*\("
     )
+
+
+def _py_random(f: _File) -> re.Pattern[str]:
+    """Python generators, through ``import random as r`` and ``from random import choice``."""
+    tree = _py_tree(f)
+    base = _RANDOM["python"]
+    if tree is None:
+        return base
+    funcs = set(_RANDOM_FUNCS.split("|"))
+    modules: set[str] = set()
+    names: set[str] = set()
+    for local, quals in _py_import_alts(tree).items():
+        for qual in quals:
+            if qual in ("random", "uuid") and local != qual:
+                modules.add(local)
+            head, _, fn = qual.rpartition(".")
+            if (head == "random" and fn in funcs) or qual == "uuid.uuid1":
+                names.add(local)
+    parts = [base.pattern]
+    if modules:
+        alt = "|".join(re.escape(m) for m in sorted(modules)[:8])
+        parts.append(rf"(?<![\w.])(?:{alt})\s*\.\s*(?:{_RANDOM_FUNCS}|uuid1)\s*\(")
+    if names:
+        alt = "|".join(re.escape(n) for n in sorted(names)[:16])
+        parts.append(rf"(?<![\w.])(?:{alt})\s*\(")
+    return re.compile("|".join(parts))
+
+
+def _js_random(f: _File) -> re.Pattern[str]:
+    base = _RANDOM[f.lang]
+    m = _UUID_V1_IMPORT.search(f.source)
+    if m is None:
+        return base
+    name = re.escape(m.group(1) or "v1")
+    return re.compile(rf"{base.pattern}|(?<![\w$.]){name}\s*\(")
 
 
 @rule(
@@ -4249,11 +4290,13 @@ def _go_random(f: _File) -> re.Pattern[str] | None:
 def insecure_random(ctx: FileContext) -> Iterator[Hit]:
     """A predictable generator whose statement or enclosing function names a secret.
 
-    Generators: Python ``random.*`` module functions, ``Math.random``, Go
-    ``math/rand`` (by its import name), ``java.util.Random``,
-    ``ThreadLocalRandom``, ``RandomStringUtils``, Kotlin ``Random`` and
-    ``.random()``. Secret names as in ``weak-hash`` (token, password, key,
-    nonce, session, otp, salt, ...).
+    Generators: Python ``random.*`` module functions (also through
+    ``import random as r`` and ``from random import choice``) and
+    ``uuid.uuid1()``, ``Math.random``, ``uuid.v1()``/``uuidv1()`` and
+    ``crypto.pseudoRandomBytes``, Go ``math/rand`` (by its import name),
+    ``java.util.Random``, ``ThreadLocalRandom``, ``RandomStringUtils``,
+    Kotlin ``Random`` and ``.random()``. Secret names as in ``weak-hash``
+    (token, password, key, nonce, session, otp, salt, ...).
 
     Ignores: ``secrets``, ``random.SystemRandom``, ``crypto.randomUUID``,
     ``crypto/rand``, ``SecureRandom``, seeded generators held in variables,
@@ -4261,7 +4304,14 @@ def insecure_random(ctx: FileContext) -> Iterator[Hit]:
     sampling, shuffling, test data).
     """
     f = _File(ctx)
-    sink = _go_random(f) if f.lang == "go" else _RANDOM[f.lang]
+    if f.lang == "go":
+        sink = _go_random(f)
+    elif f.lang == "python":
+        sink = _py_random(f)
+    elif f.lang in _JS:
+        sink = _js_random(f)
+    else:
+        sink = _RANDOM[f.lang]
     if sink is None:
         return
     for stmt, env in _walk(f):
@@ -4282,6 +4332,8 @@ def insecure_random(ctx: FileContext) -> Iterator[Hit]:
         )
         if hit is not None:
             yield hit
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------
