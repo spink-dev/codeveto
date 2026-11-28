@@ -260,3 +260,32 @@ def test_an_edit_that_widens_an_unchanged_trailing_ignore_is_not_honoured() -> N
     assert [(f.rule, f.line) for f in result.findings] == [("demo/w", 3)]
     assert result.suppressed == () and result.verdict is Verdict.VETOED
     assert [(p.line, p.why) for p in result.proposed_ignores] == [(2, "added-by-change")]
+
+
+# --- Redaction --------------------------------------------------------------------------------
+
+
+def test_a_hit_with_one_bad_redact_span_still_hides_its_good_spans() -> None:
+    secret = ex.material("span", 32)
+    reg = Registry()
+
+    @reg.rule(id="demo/secret", severity="error", **_TEXT)  # type: ignore[arg-type]
+    def found(ctx: FileContext) -> Iterator[Hit]:
+        for number, text in ctx.changed_lines():
+            at = text.find(secret)
+            if at >= 0:
+                good = (number, at + 1, at + 1 + len(secret))
+                yield Hit(number, redact=(good, (number, len(text) + 5, None)))
+
+    @reg.rule(id="demo/echo", severity="warning", **_TEXT)  # type: ignore[arg-type]
+    def echo(ctx: FileContext) -> Iterator[Hit]:
+        for number, text in ctx.changed_lines():
+            yield Hit(number, message=f"line says {text.strip()}")
+
+    change = FileChange.from_texts("app.cfg", None, f"token = {secret}\n")
+    changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+    result = review(changeset, registry=reg, policy=DefaultPolicy())
+    assert [i.rule for i in result.issues] == ["demo/secret"]  # the bad span is a rule error
+    assert result.verdict is Verdict.INCOMPLETE
+    assert [f.rule for f in result.findings] == ["demo/echo"]
+    assert secret not in _visible(result)

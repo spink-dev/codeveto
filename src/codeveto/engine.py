@@ -953,11 +953,16 @@ class _Review:
     # Anchoring.
 
     def collect_secrets(self, hit: Hit, lines: Sequence[str]) -> None:
-        if hit.redact:
+        # Span by span: one bad span makes the hit a rule error, but the secrets
+        # its good spans mark must still be hidden in every other finding.
+        bad = False
+        for span in hit.redact:
             try:
-                self.secrets.update(redact.secret_values(lines, hit.redact))
+                self.secrets.update(redact.secret_values(lines, (span,)))
             except redact.SpanError:
-                raise _InvalidHit from None
+                bad = True
+        if bad:
+            raise _InvalidHit
 
     def anchor(
         self,
