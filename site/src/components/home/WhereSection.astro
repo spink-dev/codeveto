@@ -1,8 +1,11 @@
 ---
 import Snippet from '../Snippet.astro';
-import { whereSection } from '../../data/home';
+import { whereIntegrations, whereSection } from '../../data/home';
+import { getReleaseData } from '../../lib/releases';
 
-const { integrations, defaultValue } = whereSection;
+const { latest, latestCommit } = await getReleaseData();
+const integrations = whereIntegrations(latest && latestCommit ? { commit: latestCommit, version: latest.version } : null);
+const { defaultValue } = whereSection;
 ---
 
 <section class="block">

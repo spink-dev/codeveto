@@ -2,14 +2,19 @@
 import InstallTabs from '../InstallTabs.astro';
 import ArrowLink from './ArrowLink.astro';
 import Terminal from './Terminal.astro';
-import { hero, installers, terminal } from '../../data/home';
+import { hero, installers, releasePill, terminal } from '../../data/home';
+import { getReleaseData } from '../../lib/releases';
+
+const release = releasePill((await getReleaseData()).latest);
 ---
 
 <section class="hero wrap">
   <div class="hero-head">
-    <a class="release" href={hero.release.href}
-      ><span class="dot" aria-hidden="true"></span>{hero.release.label}<span class="arr" aria-hidden="true">→</span></a
-    >
+    {
+      release && (
+        <a class="release" href={release.href}><span class="dot" aria-hidden="true" />{release.label}<span class="arr" aria-hidden="true">→</span></a>
+      )
+    }
     <h1>{hero.headline.map((row) => <span class="row">{row}{' '}</span>)}</h1>
   </div>
   <div class="hero-body">

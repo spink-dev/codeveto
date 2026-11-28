@@ -9,8 +9,13 @@ export type Link = { label: string; href: string };
 
 /* Hero */
 
+/** The hero pill for the latest release, or null (pill hidden) when none is published yet. */
+export function releasePill(latest: { version: string } | null): Link | null {
+  if (!latest) return null;
+  return { label: `v${latest.version} released`, href: `/changelog/#v${latest.version}` };
+}
+
 export const hero = {
-  release: { label: 'v0.1.0 released', href: '/changelog/' } satisfies Link,
   headline: ['Veto risky changes', 'before they merge.'],
   lead:
     'CodeVeto checks every change against 128 deterministic rules and blocks the merge when one fails. ' +
@@ -222,34 +227,58 @@ export const whereSection = {
         ].join('\n'),
       ),
     },
+  ] satisfies Integration[],
+};
+
+/** Pinned actions/checkout used in the workflow snippet. */
+const CHECKOUT_PIN = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
+
+/** The release the Action snippet pins to, or null before the first release. */
+export type ActionPin = { commit: string; version: string } | null;
+
+/** GitHub workflow from SPEC 10.4, pinned to the latest release commit when there is one. */
+export function actionWorkflow(pin: ActionPin): string {
+  const action = pin
+    ? `spink-dev/codeveto@${pin.commit} # v${pin.version}`
+    : 'spink-dev/codeveto@v0.1 # pin a commit SHA once released';
+  return [
+    'name: codeveto',
+    'on:',
+    '  pull_request_target:',
+    '  merge_group:',
+    'permissions: {}',
+    'jobs:',
+    '  review:',
+    '    name: codeveto / review',
+    '    runs-on: ubuntu-latest',
+    '    permissions:',
+    '      contents: read',
+    '      pull-requests: write',
+    '    steps:',
+    `      - uses: ${CHECKOUT_PIN}`,
+    '        with:',
+    '          fetch-depth: 0',
+    '          persist-credentials: false',
+    `      - uses: ${action}`,
+    '        with:',
+    '          fail-on: error        # or: warning',
+    '          ai: claude            # optional, needs ANTHROPIC_API_KEY',
+  ].join('\n');
+}
+
+/** Every integration tab, with the pull request workflow pinned to `pin`. */
+export function whereIntegrations(pin: ActionPin): Integration[] {
+  return [
+    ...whereSection.integrations,
     {
       value: 'pull-requests',
       title: 'Pull requests',
       description: 'GitHub Action or Forgejo workflow',
       bar: { left: '.github/workflows/codeveto.yml', right: 'GitHub' },
-      lines: highlightYaml(
-        [
-          'name: codeveto',
-          'on: pull_request',
-          'permissions:',
-          '  contents: read',
-          '  pull-requests: write',
-          'jobs:',
-          '  review:',
-          '    runs-on: ubuntu-latest',
-          '    steps:',
-          '      - uses: actions/checkout@v7',
-          '        with:',
-          '          fetch-depth: 0',
-          '      - uses: spink-dev/codeveto@v0',
-          '        with:',
-          '          fail-on: error        # or: warning',
-          '          ai: claude            # optional, needs ANTHROPIC_API_KEY',
-        ].join('\n'),
-      ),
+      lines: highlightYaml(actionWorkflow(pin)),
     },
-  ] satisfies Integration[],
-};
+  ];
+}
 
 /* AI section */
 
