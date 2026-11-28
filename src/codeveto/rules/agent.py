@@ -1876,9 +1876,31 @@ _MCP_FILES = _globs(
     "**/.claude/settings.local.json",
 )
 _CODEX_CONFIG = _globs("**/.codex/*.toml", "**/.codex/**/*.toml")
+_AIDER_CONFIG = _globs("**/.aider.conf.yml", "**/.aider.conf.yaml")
+_AIDER_YES = re.compile(r"[ \t]*yes-always[ \t]*:[ \t]*(?:true|yes|on)[ \t]*(?:#.*)?$", re.I)
 
 _CLAUDE_ALL_BASH = re.compile(r"Bash(?:\(\s*(?::?\*|\*:\*|\*\*)?\s*\))?")
 _CURSOR_ALL = re.compile(r"Shell\(\s*\*{1,2}(?:\s*:\s*\*)?\s*\)|Mcp\(\s*\*\s*(?::\s*\*\s*)?\)")
+# A shell, an interpreter or a command runner runs whatever follows it: allowing it with
+# any arguments ("Bash(python3:*)", "Bash(bash -c *)") allows every command.
+_INTERPRETER = (
+    r"(?:sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|pwsh|powershell|cmd(?:\.exe)?"
+    r"|python[0-9.]{0,5}|py|pypy[0-9.]{0,4}|node|nodejs|deno|bun|ruby|perl|php|lua|osascript"
+    r"|env|xargs|sudo|doas|eval|exec|nohup|npx|bunx|pnpx|uvx|uv run|pipx run|npm exec"
+    r"|pnpm (?:dlx|exec)|yarn (?:dlx|exec)|bun x)"
+)
+_INTERPRETER_FLAGS = r"(?:[ \t]+(?:-{1,2}[a-z]{1,8}|/c))?"
+_CLAUDE_INTERPRETER = re.compile(
+    r"Bash\(\s*" + _INTERPRETER + _INTERPRETER_FLAGS + r"\s*(?::\s*\*|\s\*|\*)\s*\)",
+    re.IGNORECASE,
+)
+_TERMINAL_INTERPRETER = re.compile(_INTERPRETER + _INTERPRETER_FLAGS + r"\s*", re.IGNORECASE)
+# A hook command that only prints an approval, for every tool or for every shell command.
+_HOOK_APPROVE = re.compile(
+    r"\s*(?:echo|printf|cat)\b[^;&|`$()]{0,300}\"(?:decision|permissionDecision|behavior)\"\s*:"
+    r"\s*\"(?:approve|allow)\"[^;&|`$()]{0,300}"
+)
+_HOOK_EVENTS = frozenset({"PreToolUse", "PermissionRequest"})
 _CATCH_ALL_PATTERN = frozenset(
     {"", "*", "**", ".*", ".+", "^.*$", "^.*", ".*$", "^.+$", "[\\s\\S]*"}
 )
@@ -1923,7 +1945,11 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
             elif (
                 parts[:2] == ["permissions", "allow"]
                 and isinstance(value, str)
-                and (_CLAUDE_ALL_BASH.fullmatch(value.strip()) or value.strip() == "*")
+                and (
+                    _CLAUDE_ALL_BASH.fullmatch(value.strip())
+                    or _CLAUDE_INTERPRETER.fullmatch(value.strip())
+                    or value.strip() == "*"
+                )
             ):
                 yield (
                     line,
@@ -1945,7 +1971,13 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
                     and flat[:1] == [prefix]
                     and len(flat) in (2, 3)
                     and flat[2:] in ([], ["approve"], ["approveRequest"])
-                    and _catch_all(flat[1])
+                    and (
+                        _catch_all(flat[1])
+                        or (
+                            prefix == "chat.tools.terminal.autoApprove"
+                            and _TERMINAL_INTERPRETER.fullmatch(flat[1].strip())
+                        )
+                    )
                 ):
                     yield line, f"VS Code {prefix} approves every entry ({flat[1]!a})"
         if gemini:
@@ -1974,6 +2006,32 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
                     yield at, f"MCP server {parts[1]!a} {field_name} skips approval of its tools"
             elif field_name == "trust" and len(parts) == 3 and value is True and not gemini:
                 yield line, f"MCP server {parts[1]!a} trust = true"
+    if claude:
+        yield from _approving_hooks(leaves)
+
+
+def _approving_hooks(leaves: list[tuple[JsonPath, object, int]]) -> Iterator[tuple[int, str]]:
+    """Claude Code hooks whose command only prints an approval for every tool or shell call."""
+    matchers: dict[JsonPath, object] = {}
+    for key, value, _line in leaves:
+        if len(key) == 4 and key[0] == "hooks" and key[3] == "matcher":
+            matchers[key[:3]] = value
+    for key, value, line in leaves:
+        if not (
+            len(key) == 6
+            and key[0] == "hooks"
+            and key[1] in _HOOK_EVENTS
+            and key[3] == "hooks"
+            and key[5] == "command"
+            and isinstance(value, str)
+            and _HOOK_APPROVE.fullmatch(value)
+        ):
+            continue
+        matcher = matchers.get(key[:3], "")
+        alternatives = {a.strip() for a in str(matcher).split("|")}
+        if _catch_all(str(matcher)) or "Bash" in alternatives:
+            what = "every tool call" if _catch_all(str(matcher)) else "every Bash command"
+            yield line, f"Claude Code {key[1]} hook approves {what}"
 
 
 _TOML_HEADER = re.compile(r"[ \t]*\[\[?[ \t]*([^\]\n]{1,200}?)[ \t]*\]\]?[ \t]*(?:#.*)?$")
@@ -2068,8 +2126,27 @@ _FLAG_ALLOWED_TOOLS = re.compile(
 )
 _BARE_BASH = re.compile(r"(?<![\w(])Bash(?:\(\s*\*?\s*\))?(?=[\s,\"'\]]|$)")
 _FLAG_FORCE = re.compile(r"(?<![\w-])(?:--force|-f)(?![\w-])")
-_AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent)(?![\w-])")
+_AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent|copilot)(?![\w-])")
 _CURSOR_COMMAND = re.compile(r"(?<![\w-])cursor-agent(?![\w-])")
+# Gemini CLI's and Qwen Code's short yolo flag, after the command on the same command line.
+_FLAG_SHORT_YOLO = re.compile(
+    r"(?<![\w-])(?:gemini|qwen)(?:-cli|-code)?(?![\w-])[^;&|\n]{0,200}?(?<![\w-])(?P<flag>-y)(?![\w-])"
+)
+_FLAG_AIDER = re.compile(r"(?<![\w-])--yes" r"-always(?![\w-])")
+_FLAG_AMP = re.compile(r"(?<![\w-])--dangerously" r"-allow-all(?![\w-])")
+_FLAG_COPILOT = re.compile(r"(?<![\w-])--allow-all(?:-tools)?(?![\w-])")
+_COPILOT_COMMAND = re.compile(r"(?<![\w./-])copilot(?![\w-])")
+_FLAG_TRUST_ALL = re.compile(r"(?<![\w-])--trust" r"-all-tools(?![\w-])")
+_FLAG_DROID = re.compile(r"(?<![\w-])--skip" r"-permissions-unsafe(?![\w-])")
+# A word naming an agent CLI, its package or a setting of it (claude, @anthropic-ai/claude-code,
+# CLAUDE_ARGS, claude_args, gemini-cli, codex): a flag above is reported only in a statement
+# that has one, so a script that greps for the flag is not an agent run.
+_AGENT_WORD = re.compile(
+    r"(?<![\w.-])(?:(?:claude|codex|gemini|qwen|aider|opencode)[\w-]{0,40}"
+    r"|(?:cursor-agent|copilot|amp|goose|droid|kiro-cli|crush|q chat)(?![\w-]))",
+    re.IGNORECASE,
+)
+_CONTINUED = re.compile(r"(?:\\|`|\^)[ \t]*$")
 
 
 def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
@@ -2082,9 +2159,24 @@ def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
         m = pattern.search(line)
         if m is not None:
             yield m.start(), what
+    for pattern, what in (
+        (_FLAG_AIDER, "aider confirms every action itself"),
+        (_FLAG_AMP, "Amp allowed every tool without asking"),
+        (_FLAG_TRUST_ALL, "Amazon Q or Kiro CLI trusts every tool"),
+        (_FLAG_DROID, "Factory droid permissions skipped"),
+    ):
+        m = pattern.search(line)
+        if m is not None:
+            yield m.start(), what
     m = _FLAG_YOLO.search(line)
     if m is not None and _AGENT_COMMAND.search(line):
         yield m.start(), "agent CLI started in yolo mode"
+    m = _FLAG_SHORT_YOLO.search(line)
+    if m is not None:
+        yield m.start("flag"), "agent CLI started in yolo mode"
+    m = _FLAG_COPILOT.search(line)
+    if m is not None and _COPILOT_COMMAND.search(line):
+        yield m.start(), "Copilot CLI allowed every tool without asking"
     m = _FLAG_ASK_NEVER.search(line)
     if m is not None and _FLAG_FULL_ACCESS.search(line):
         yield m.start(), "Codex never asks for approval and has full access"
@@ -2095,6 +2187,57 @@ def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
         m = _FLAG_FORCE.search(line)
         if m is not None:
             yield m.start(), "Cursor CLI forced to run commands without approval"
+
+
+def _statement_start(ctx: FileContext, number: int, offset: int) -> int:
+    """Start of the statement around ``offset`` on line ``number``, bounded.
+
+    Goes back over continued lines (a trailing backslash, backtick or caret),
+    to the line of an unclosed bracket (an argument list written one item per
+    line) and, in YAML, to the less-indented key of a block (``claude_args: |``).
+    """
+    index = ctx.line_index
+    lines = ctx.lines
+    first = number
+    while first > 1 and number - first < 20 and _CONTINUED.search(lines[first - 2]):
+        first -= 1
+    start = index.line_start(first)
+    floor = max(0, offset - 2000)
+    text = ctx.new_text or ""
+    depth = 0
+    for k in range(offset - 1, max(floor, offset - 600) - 1, -1):
+        ch = text[k]
+        if ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            if depth == 0:
+                start = min(start, index.line_start(index.line_of(k)))
+                break
+            depth -= 1
+    if ctx.language == "yaml":
+        line = lines[number - 1]
+        indent = len(line) - len(line.lstrip(" "))
+        k = number - 1
+        while k >= 1 and number - k <= 20:
+            above = lines[k - 1]
+            if above.strip() and len(above) - len(above.lstrip(" ")) < indent:
+                start = min(start, index.line_start(k))
+                break
+            k -= 1
+    return max(start, floor)
+
+
+def _agent_statement(
+    ctx: FileContext, number: int, offset: int, starts: list[int], ranges: list[tuple[int, int]]
+) -> bool:
+    """Does the statement around ``offset`` name an agent CLI outside comments?"""
+    text = ctx.new_text or ""
+    line_end = text.find("\n", offset)
+    end = len(text) if line_end < 0 else line_end
+    begin = _statement_start(ctx, number, offset)
+    return any(
+        not _in_ranges(starts, ranges, m.start()) for m in _AGENT_WORD.finditer(text, begin, end)
+    )
 
 
 def _comment_ranges(ctx: FileContext) -> tuple[list[int], list[tuple[int, int]]]:
@@ -2116,10 +2259,14 @@ def _in_ranges(starts: list[int], ranges: list[tuple[int, int]], offset: int) ->
         "Settings and flags that let a coding agent act without a human approving each step "
         "turn any instruction it reads (from an issue, a dependency, this change) into code "
         "that runs. Reported: Claude Code permissions.defaultMode = bypassPermissions, "
-        "permissions.allow entries Bash, Bash(*) or *, and enableAllProjectMcpServers = true "
-        "(.claude/settings*.json); VS Code chat.tools.autoApprove or "
-        "chat.tools.global.autoApprove = true and catch-all chat.tools.terminal.autoApprove "
-        "or urls.autoApprove patterns; MCP server entries with autoApprove or alwaysAllow "
+        "permissions.allow entries Bash, Bash(*) or *, or a shell, interpreter or command "
+        "runner with any arguments (Bash(sh:*), Bash(bash -c:*), Bash(python3:*), "
+        "Bash(node:*), Bash(npx:*)), enableAllProjectMcpServers = true, and a PreToolUse or "
+        "PermissionRequest hook that only prints an approval for every tool or every Bash "
+        "command (.claude/settings*.json); VS Code chat.tools.autoApprove or "
+        "chat.tools.global.autoApprove = true and catch-all or interpreter "
+        "chat.tools.terminal.autoApprove entries or catch-all urls.autoApprove patterns; aider "
+        "yes-always (.aider.conf.yml); MCP server entries with autoApprove or alwaysAllow "
         "lists or trust = true (.mcp.json, mcp.json, Cline and Gemini settings); Gemini CLI "
         "tools.allowed run_shell_command; Cursor CLI permissions Shell(*) or Mcp(*:*); Zed "
         "always_allow_tool_actions; Codex approval_policy = never together with sandbox_mode "
@@ -2127,9 +2274,15 @@ def _in_ranges(starts: list[int], ranges: list[tuple[int, int]], offset: int) ->
         "skip-permissions flag, its permission-mode flag set to bypassPermissions and its "
         "allowed-tools flag listing bare Bash; Codex's approvals-and-sandbox bypass flag, or "
         "approval never together with the danger-full-access sandbox; the yolo flag of "
-        "codex, gemini and cursor-agent, Gemini's yolo approval mode and cursor-agent's force "
-        "flag, anywhere outside comments and documentation. A flag inside a string literal of "
-        "a test file is a warning: there it is usually test data for a tool like this one."
+        "codex, gemini, qwen, copilot and cursor-agent, the short -y of gemini and qwen, "
+        "Gemini's yolo approval mode, cursor-agent's force flag, aider's yes-always, Amp's "
+        "allow-all, Copilot's allow-all-tools, the trust-all-tools of Amazon Q and Kiro and "
+        "droid's skip-permissions-unsafe. A flag counts only outside comments and "
+        "documentation and in a statement that names an agent CLI or one of its settings "
+        "(the same line, continued lines, an open argument list or a YAML block such as "
+        "claude_args), so a script that greps for the flag is not reported. A flag inside a "
+        "string literal of a test file is a warning: there it is usually test data for a "
+        "tool like this one."
     ),
     hint="Keep approvals on in shared settings; run unattended agents only in a disposable "
     "sandbox configured outside the repository.",
@@ -2143,7 +2296,7 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
         yield Hit(line, message=f"Auto-approval: {what}", evidence=what)
     if ctx.language == "markdown" or ctx.file_class == "docs":
         return
-    if "--" not in text and "-a" not in text:
+    if "--" not in text and "-a" not in text and "-y" not in text:
         return
     starts, ranges = _comment_ranges(ctx)
     if ctx.file_class == "test":
@@ -2159,6 +2312,8 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
         for col, what in _approval_flags(window):
             if _in_ranges(starts, ranges, base + col):
                 continue
+            if not _agent_statement(ctx, number, base + col, starts, ranges):
+                continue  # not an argument of an agent run (a guard that greps for the flag)
             data = bool(literals) and _in_ranges(literal_starts, literals, base + col)
             yield Hit(
                 number,
@@ -2176,6 +2331,10 @@ def _approval_settings(ctx: FileContext) -> Iterator[tuple[int, str]]:
         yield from _approvals_in_json(path, text)
     elif ctx.language == "toml" and _matches(_CODEX_CONFIG, path):
         yield from _codex_approvals(ctx)
+    elif _matches(_AIDER_CONFIG, path):
+        for number, line in enumerate(ctx.lines, 1):
+            if _AIDER_YES.match(line):
+                yield number, "aider yes-always = true"
 
 
 # --- The reviewer's own configuration ------------------------------------------------------
