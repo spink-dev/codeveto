@@ -3962,11 +3962,43 @@ def script_blocks(text: str) -> tuple[ScriptBlock, ...]:
 _SHOWN_LANG = re.compile(r"[a-z0-9][a-z0-9+._-]{0,23}")
 
 
-def _lex_sfc(text: str, index: LineIndex) -> LexResult:
+_ASTRO_FENCE = re.compile(r"[ \t]*---[ \t]*\r?(?:\n|\Z)")
+
+
+def _lex_sfc(text: str, index: LineIndex, markup: str = "sfc") -> LexResult:
+    """``<script>`` blocks of Vue/Svelte (``sfc``), HTML (``html``) or Astro files.
+
+    Vue and Svelte compile their scripts as ES modules; an HTML script is a
+    classic script unless ``type="module"``; Astro's ``---`` frontmatter is
+    TypeScript that runs on the server, and its scripts may be either.
+    """
     spans: list[Span] = []
     issues: list[str] = []
     partial = False
     regions: list[tuple[int, int]] = []
+    if markup == "astro":
+        begin = 1 if text.startswith("\ufeff") else 0
+        begin = _SPACE.match(text, begin).end()  # type: ignore[union-attr]
+        fence = _ASTRO_FENCE.match(text, begin)
+        if fence is not None:
+            close = fence.end()
+            stop = -1
+            while close < len(text):
+                m = _ASTRO_FENCE.match(text, close)
+                if m is not None:
+                    stop = close
+                    break
+                nl = text.find("\n", close)
+                close = len(text) if nl < 0 else nl + 1
+            end = len(text) if stop < 0 else stop
+            if stop < 0:
+                partial = True
+                issues.append(f"line {index.line_of(begin)}: unterminated --- frontmatter")
+            sub = _CLexer(text, fence.end(), end, index, "typescript", module=True).run()
+            spans.extend(sub.spans)
+            issues.extend(sub.issues)
+            partial = partial or sub.partial
+            regions.append((fence.end(), end))
     for block in script_blocks(text):
         start, stop, lang, tag = block[:4]
         if not block.is_code:
@@ -3984,8 +4016,12 @@ def _lex_sfc(text: str, index: LineIndex) -> LexResult:
             continue
         language = "typescript" if lang in _TS_LANGS else "javascript"
         jsx = flavour in ("jsx", "tsx") or language == "javascript"
-        # Vue and Svelte compile their scripts as ES modules.
-        sub = _CLexer(text, start, end, index, language, jsx=jsx, module=True).run()
+        module: bool | None = True  # Vue and Svelte compile scripts as ES modules
+        if markup == "html":
+            module = block.type.split(";", 1)[0].strip() == "module"
+        elif markup == "astro":
+            module = None
+        sub = _CLexer(text, start, end, index, language, jsx=jsx, module=module).run()
         spans.extend(sub.spans)
         issues.extend(sub.issues)
         partial = partial or sub.partial
@@ -5599,12 +5635,14 @@ _SCRIPT_LEXERS: dict[str, type[_ScriptLexer]] = {
 # --- Dispatch ------------------------------------------------------------------------
 
 _REQUIREMENTS = re.compile(r"(?:requirements|constraints)[^/]*\.txt")
+# Markup files whose <script> blocks (and Astro frontmatter) are code.
+_SFC_SUFFIXES = (".vue", ".svelte", ".html", ".htm", ".astro")
 
 
 def family(language: str, path: str | None = None) -> str:
     """The lexer family used for ``language`` (and ``path``, when it matters)."""
     name = path.rsplit("/", 1)[-1] if path else ""
-    if name.endswith((".vue", ".svelte")):
+    if name.endswith(_SFC_SUFFIXES):
         return "sfc"
     if language == "text":
         return "requirements" if _REQUIREMENTS.fullmatch(name) else "none"
@@ -5658,7 +5696,11 @@ def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
     begin = 1 if text.startswith("\ufeff") else 0
     try:
         if fam == "sfc":
-            return _lex_sfc(text, index)
+            name = (path or "").rsplit("/", 1)[-1]
+            markup = "html" if name.endswith((".html", ".htm")) else "sfc"
+            if name.endswith(".astro"):
+                markup = "astro"
+            return _lex_sfc(text, index, markup)
         if fam == "python":
             return _PythonLexer(text, begin, end, index).run()
         if fam == "c" and language in _CX_LANGUAGES:

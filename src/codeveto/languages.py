@@ -395,7 +395,9 @@ def _path_language(path: str, text: str | None) -> str | None:
     if name.endswith((".Dockerfile", ".Containerfile")):
         return "dockerfile"
     ext = _extension(name)
-    if ext in (".vue", ".svelte"):
+    if ext == ".astro":
+        return "typescript"  # the frontmatter is TypeScript
+    if ext in (".vue", ".svelte", ".html", ".htm"):
         return _sfc_language(text)
     if ext == ".jsonc" or (ext == ".json" and any(g.match(path) for g in _JSONC)):
         return "jsonc"

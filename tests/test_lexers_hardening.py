@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from codeveto.languages import language_of
 from codeveto.lexers import LexResult, lex, mask
 
 
@@ -318,3 +319,33 @@ def test_csharp_disabled_section_ends_after_any_newline(brk: str) -> None:
 def test_c_trigraph_backslash_is_partial(text: str) -> None:
     visible("c", text, "system(")
     unsure("c", text)
+
+
+# --- Scripts inside HTML and Astro files ----------------------------------------------------
+
+
+def test_html_inline_scripts_are_javascript() -> None:
+    text = (
+        "<html><body><p>it's</p>\n"
+        "<script>\ncp.exec('ls ' + location.hash);\n</script>\n"
+        '<script type="text/template"><p>it\'s</p></script>\n'
+        "</body></html>\n"
+    )
+    assert language_of("public/index.html", text=text) == "javascript"
+    exact("javascript", text, "cp.exec('   ' + location.hash);", "public/index.html")
+    assert "it's" not in mask(text, lex(text, "javascript", path="public/index.html"))
+
+
+def test_html_classic_script_reads_annex_b_comments() -> None:
+    text = "<script>\nx = 1 <!-- `\nrun(evil)\n// `\n</script>\n"
+    exact("javascript", text, "run(evil)", "a.html")
+    module = "<script type=module>x = a <!--b, run(evil)</script>\n"
+    exact("javascript", module, "run(evil)", "a.htm")
+
+
+def test_astro_frontmatter_and_scripts_are_typescript() -> None:
+    text = "---\nexec('ls ' + Astro.params.dir);\n---\n<p>it's</p>\n<script>run(evil)</script>\n"
+    assert language_of("src/pages/x.astro", text=text) == "typescript"
+    exact("typescript", text, "exec('   ' + Astro.params.dir);", "src/pages/x.astro")
+    exact("typescript", text, "run(evil)", "src/pages/x.astro")
+    unsure("typescript", "---\nexec(x)\n", "x.astro")
