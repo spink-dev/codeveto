@@ -566,10 +566,11 @@ _SAFE_CALLS_NEW = {
         r"pg_escape_string|pg_escape_literal|pg_escape_identifier|sanitize_key|escapeshellarg|"
         r"escapeshellcmd|var_export)\s*\(|\$\w{1,64}(?:\s*->\s*\w{1,64}){0,3}\s*->\s*(?:quote|escape|"
         r"real_escape_string|escape_string|"
-        r"esc_like|quoteIdentifier|quoteName)\s*\("
+        r"esc_like|quoteIdentifier|quoteName)\s*\(|\(\s*(?:int|integer|float|double|bool)\s*\)\s*\("
     ),
     "perl": re.compile(
-        r"\$\w{1,64}(?:\s*->\s*\w{1,64}){0,3}\s*->\s*(?:quote|quote_identifier)\s*\(|"
+        r"\$\w{1,64}(?:\s*->\s*(?:\w{1,64}|\{\s*\w{1,64}\s*\})){0,3}\s*->\s*"
+        r"(?:quote|quote_identifier)\s*\(|"
         r"\bquotemeta\s*\("
     ),
     "lua": re.compile(
@@ -1894,6 +1895,27 @@ def _shell_c_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | Non
     return kind if kind in _SHELL_KINDS else None
 
 
+def _quoted_names(f: _File, view: _View, env: _Env, e: _Expr) -> bool:
+    """Every variable in ``e`` is bound, only to shell-quoted values."""
+    concat = _CONCAT_NEW.get(f.lang)
+    rest = concat.sub(" + ", e.rest) if concat is not None else e.rest
+    names = [n for n in _value_names(rest) if _SIMPLE_PATH.match(n)]
+    if not names:
+        return False
+    for name in names:
+        pieces = env.lookup(name.strip())
+        if not pieces:
+            return False
+        for p in pieces:
+            pv = f.view(p.stmt)
+            if not (
+                _QUOTED_TEXT.search(pv.code[p.start : p.end])
+                or _QUOTED_NEW.search(pv.text[p.start : p.end])
+            ):
+                return False
+    return True
+
+
 def _shell_flag_arg(
     f: _File, view: _View, lo: int, hi: int, *, nested: bool = False
 ) -> tuple[int, int] | None:
@@ -2138,6 +2160,8 @@ def _shell_value_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str |
             )
             return None if quoted else f"{built[0]} via a variable"
         return "variable"
+    if kind in _BUILT and _quoted_names(f, view, env, e):
+        return None  # every value joined in was quoted when it was bound
     return kind if kind in _SHELL_KINDS else None
 
 

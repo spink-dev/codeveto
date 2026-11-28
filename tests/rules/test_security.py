@@ -452,3 +452,365 @@ def test_sql_clause_fragment_is_a_warning_and_a_value_is_an_error() -> None:
         ("sql-interpolation", 2, "warning"),
         ("sql-interpolation", 3, "error"),
     ]
+
+
+# --- Languages added in 0.2.0 ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        (
+            "scripts/Run.ps1",
+            "function Run($Code) {\n    Invoke-Expression $Code\n    iex $Code\n}\n",
+        ),
+        (
+            "scripts/Install.ps1",
+            "iwr https://example.com/install.ps1 -UseBasicParsing | iex\n",
+        ),
+        (
+            "Jenkinsfile",
+            "pipeline {\n  agent any\n  stages {\n    stage('x') {\n      steps {\n"
+            '        sh "deploy ${params.TARGET} ${env.BRANCH_NAME}"\n'
+            '        bat "deploy.cmd ${params.TARGET}"\n'
+            "      }\n    }\n  }\n}\n",
+        ),
+        (
+            "Jenkinsfile",
+            "withCredentials([usernamePassword(credentialsId: 'c', usernameVariable: 'U', "
+            "passwordVariable: 'P')]) {\n"
+            '  sh "curl -u ${U}:${P} https://example.com"\n'
+            "}\n",
+        ),
+        ("src/Legacy.php", "<?php\n$out = preg_replace('/(.*)/e', $code, $input);\n"),
+        (
+            "app/controllers/legacy_controller.rb",
+            "class LegacyController < ApplicationController\n"
+            "  def show\n"
+            "    params[:model].constantize.find(params[:id])\n"
+            "    record.send(params[:method])\n"
+            "    open(params[:url])\n"
+            "    URI.open(params[:url])\n"
+            "  end\n"
+            "end\n",
+        ),
+    ],
+)
+def test_language_packs_own_these_cases(path: str, text: str) -> None:
+    """Owned by powershell/, groovy/, php/ and ruby/: the security pack stays silent."""
+    assert _found(path, text) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        (
+            "src/Notes.php",
+            '<?php\n// $db->query("SELECT * FROM t WHERE id = $id"); exec($cmd);\n'
+            "$help = 'call eval($x) or unserialize($_GET[\"x\"]) or chmod($p, 0777)';\n",
+        ),
+        (
+            "lib/notes.rb",
+            '# system("rm #{dir}") and Marshal.load(blob)\n'
+            "HELP = 'eval(code) and `ls #{dir}` and VERIFY_NONE'\n",
+        ),
+        (
+            "lib/Notes.pm",
+            '# system("rm $dir"); eval $code;\n'
+            "my $help = 'eval \"$code\" and `ls $dir`';\n"
+            '=pod\n\nsystem("rm $dir")\n\n=cut\n',
+        ),
+        ("src/notes.lua", '-- os.execute("rm " .. dir)\nlocal help = "loadstring(code)"\n'),
+        ("R/notes.R", '# system(paste("rm", dir))\nhelp <- "eval(parse(text = code))"\n'),
+        ("lib/notes.ex", '# Code.eval_string(code)\n@help "System.shell(\\"rm #{dir}\\")"\n'),
+        (
+            "scripts/Notes.ps1",
+            '<# cmd /c "del $Path" #>\n$help = \'Invoke-Sqlcmd -Query "SELECT $x"\'\n',
+        ),
+        (
+            "src/Notes.cs",
+            '// new BinaryFormatter(); RequireSignedTokens = false\nvar help = "Html.Raw(x)";\n',
+        ),
+        ("src/notes.c", '/* system(cmd); chmod(p, 0777); */\nconst char *help = "rand()";\n'),
+        ("Sources/Notes.swift", '// DisabledTrustEvaluator()\nlet help = "Insecure.MD5"\n'),
+        ("lib/notes.dart", "// badCertificateCallback = (c, h, p) => true;\nconst help = 'x';\n"),
+    ],
+)
+def test_new_languages_strings_and_comments_never_match(path: str, text: str) -> None:
+    assert _found(path, text) == []
+
+
+def test_perl_interpolation_only_in_interpolating_strings() -> None:
+    text = (
+        "sub f {\n"
+        "    my ($dbh, $id) = @_;\n"
+        "    $dbh->do('DELETE FROM t WHERE id = $id');\n"
+        '    $dbh->do("DELETE FROM t WHERE id = \\$id");\n'
+        "    $dbh->do(qq{DELETE FROM t WHERE id = $id});\n"
+        "}\n"
+    )
+    assert _found("lib/A.pm", text) == [("sql-interpolation", 5)]
+
+
+def test_scala_sql_interpolators_bind_and_s_strings_do_not() -> None:
+    text = (
+        "object Q {\n"
+        '  def a(n: String) = sql"SELECT * FROM t WHERE n = $n".as[Int]\n'
+        "  def b(n: String) = SQL(s\"SELECT * FROM t WHERE n = '$n'\")\n"
+        "  def c(n: String) = SQL(f\"SELECT * FROM t WHERE n = '$n%s'\")\n"
+        "}\n"
+    )
+    assert _found("app/Q.scala", text) == [("sql-interpolation", 3), ("sql-interpolation", 4)]
+
+
+def test_groovy_sql_binds_gstrings_but_not_jdbc() -> None:
+    text = (
+        "def f(sql, Statement st, n) {\n"
+        '    sql.rows("SELECT * FROM t WHERE n = ${n}")\n'
+        '    sql.execute("DELETE FROM t WHERE n = ${n}")\n'
+        "    st.executeQuery(\"SELECT * FROM t WHERE n = '${n}'\")\n"
+        "}\n"
+    )
+    assert _found("src/main/groovy/Q.groovy", text) == [("sql-interpolation", 4)]
+
+
+def test_sql_in_new_languages_through_a_variable() -> None:
+    text = (
+        "function Get-X($Name) {\n"
+        "    $q = \"SELECT * FROM t WHERE name = '$Name'\"\n"
+        "    $server.Query($q)\n"
+        "}\n"
+    )
+    assert _found("scripts/Get-X.ps1", text) == [("sql-interpolation", 3)]
+
+
+def test_ruby_bindings_do_not_leak_between_methods() -> None:
+    text = (
+        "class A\n"
+        "  def a(x)\n"
+        '    sql = "SELECT * FROM t WHERE id = #{x}"\n'
+        "  end\n\n"
+        "  def b(sql)\n"
+        "    connection.execute(sql)\n"
+        "  end\n"
+        "end\n"
+    )
+    assert _found("app/models/a.rb", text) == []
+
+
+def test_ruby_where_fragments_value_is_error_name_is_warning() -> None:
+    text = (
+        "class A < ApplicationRecord\n"
+        "  def self.f(col, v)\n"
+        '    where("#{col} = ?", v)\n'
+        "    where(\"name = '#{v}'\")\n"
+        "    where(\"kind = '#{Kinds::DEFAULT}'\")\n"
+        "  end\n"
+        "end\n"
+    )
+    assert _severities("app/models/a.rb", text) == [
+        ("sql-interpolation", 3, "warning"),
+        ("sql-interpolation", 4, "error"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "expected"),
+    [
+        (
+            "lib/A.pm",
+            'sub f { my ($c) = @_; return eval "sub { $c }"; }\n',
+            [("eval", 1, "warning")],
+        ),
+        (
+            "lib/a.rb",
+            'def f(m)\n  eval(m)\n  klass.class_eval("def #{m}; end")\nend\n',
+            [("eval", 2, "error"), ("eval", 3, "warning")],
+        ),
+        (
+            "scripts/A.ps1",
+            "function F($Code) { [ScriptBlock]::Create($Code) }\n",
+            [("eval", 1, "warning")],
+        ),
+        (
+            "src/a.lua",
+            "local function f(code, env)\n"
+            "  local a = loadstring(code)\n"
+            '  local b = load(code, "chunk", "t", env)\n'
+            "end\n",
+            [("eval", 2, "error"), ("eval", 3, "warning")],
+        ),
+        (
+            "src/A.php",
+            "<?php\neval(var_export($config, true) . ';');\neval('return ' . $expr . ';');\n",
+            [("eval", 3, "error")],
+        ),
+    ],
+)
+def test_eval_severities_in_new_languages(
+    path: str, text: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert _severities(path, text) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "expected"),
+    [
+        (
+            "public/a.php",
+            "<?php\n$a = unserialize($_POST['a']);\n$b = unserialize($row['data']);\n"
+            "$c = unserialize('a:0:{}');\n$d = unserialize($row['data'], ['allowed_classes' => false]);\n",
+            [("unsafe-deserialization", 2, "error"), ("unsafe-deserialization", 3, "warning")],
+        ),
+        (
+            "lib/a.ex",
+            "defmodule A do\n"
+            "  def a(b), do: :erlang.binary_to_term(b)\n"
+            "  def c(b, opts), do: :erlang.binary_to_term(b, opts)\n"
+            "  def d(b), do: :erlang.binary_to_term(b, [:safe])\n"
+            "  def e(b), do: :erlang.binary_to_term(b, [:used])\n"
+            "end\n",
+            [("unsafe-deserialization", 2, "error"), ("unsafe-deserialization", 5, "error")],
+        ),
+        (
+            "src/A.cs",
+            "class A {\n  object S = new JsonSerializerSettings { TypeNameHandling = "
+            "TypeNameHandling.Objects };\n}\n",
+            [("unsafe-deserialization", 2, "warning")],
+        ),
+        (
+            "lib/a.rb",
+            "def a(s)\n  YAML.load(s)\n  YAML.safe_load(s)\n  YAML.unsafe_load(s)\nend\n",
+            [("unsafe-deserialization", 2, "warning"), ("unsafe-deserialization", 4, "error")],
+        ),
+    ],
+)
+def test_deserialization_in_new_languages(
+    path: str, text: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert _severities(path, text) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "expected"),
+    [
+        (
+            "src/fetch.c",
+            "void f(CURL *c, SSL_CTX *ctx) {\n"
+            "    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 0L);\n"
+            "    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);\n"
+            "    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);\n"
+            "}\n",
+            [
+                ("tls-verification-disabled", 2, "warning"),
+                ("tls-verification-disabled", 3, "warning"),
+            ],
+        ),
+        (
+            "Sources/Net/Delegate.swift",
+            "func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge,\n"
+            "                completionHandler: @escaping (URLSession.AuthChallengeDisposition, "
+            "URLCredential?) -> Void) {\n"
+            "    completionHandler(.useCredential, URLCredential(trust: "
+            "challenge.protectionSpace.serverTrust!))\n"
+            "}\n",
+            [("tls-verification-disabled", 3, "error")],
+        ),
+        (
+            "Sources/Net/Pinning.swift",
+            "func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge,\n"
+            "                completionHandler: @escaping (URLSession.AuthChallengeDisposition, "
+            "URLCredential?) -> Void) {\n"
+            "    let trust = challenge.protectionSpace.serverTrust!\n"
+            "    guard SecTrustEvaluateWithError(trust, nil) else { return }\n"
+            "    completionHandler(.useCredential, URLCredential(trust: trust))\n"
+            "}\n",
+            [],
+        ),
+        (
+            "scripts/A.ps1",
+            "Invoke-WebRequest $u -SkipCertificateCheck:$false\n"
+            "Invoke-WebRequest $u -SkipCertificateCheck\n",
+            [("tls-verification-disabled", 2, "error")],
+        ),
+    ],
+)
+def test_tls_in_new_languages(path: str, text: str, expected: list[tuple[str, int, str]]) -> None:
+    assert _severities(path, text) == expected
+
+
+def test_shell_unknown_variables_that_may_be_argument_arrays_are_silent() -> None:
+    text = "def run(argv)\n  IO.popen(argv) { |io| io.read }\n  Open3.capture2(argv)\nend\n"
+    assert _found("lib/run.rb", text) == []
+
+
+def test_shell_c_macros_and_declarations_are_silent() -> None:
+    text = (
+        "#define lua_popen(L, c, m) ((void)L, fflush(NULL), popen(c, m))\n"
+        "extern int system(const char *command);\n"
+    )
+    assert _found("src/luaconf.h", text) == []
+
+
+def test_shell_ruby_argument_vectors_and_quoting() -> None:
+    text = (
+        "def run(dir, opts)\n"
+        '  system("ls", dir)\n'
+        '  system({"LANG" => "C"}, "ls #{dir}")\n'
+        '  system("ls #{dir.shellescape}", exception: true)\n'
+        '  system("ls #{dir}", exception: true)\n'
+        "end\n"
+    )
+    assert _found("lib/run.rb", text) == [("shell-injection", 3), ("shell-injection", 5)]
+
+
+def test_new_language_test_files_are_capped_at_warning() -> None:
+    text = 'class OrderTests {\n  void T() { Process.Start("cmd.exe", "/c del " + path); }\n}\n'
+    assert _severities("tests/Shop.Tests/OrderTests.cs", text) == [
+        ("shell-injection", 2, "warning")
+    ]
+
+
+def test_new_language_unchanged_debt_is_not_reported_again() -> None:
+    old = '<?php\nfunction f($db, $id) {\n    $db->query("SELECT * FROM t WHERE id = $id");\n}\n'
+    new = old.replace("function f($db, $id)", "function find($db, $id)").replace(
+        "$db->query(", "$db->query( "
+    )
+    assert _found("src/A.php", new, old) == []
+
+
+def test_xxe_parser_factories_in_a_file_that_disables_dtds_elsewhere() -> None:
+    text = (
+        "class Xml {\n"
+        "  static DocumentBuilderFactory secure() throws Exception {\n"
+        "    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n"
+        '    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);\n'
+        "    return f;\n"
+        "  }\n"
+        "  static SAXParserFactory sax() { return SAXParserFactory.newInstance(); }\n"
+        "}\n"
+    )
+    assert _found("src/main/java/Xml.java", text) == []
+
+
+def test_xxe_warning_everywhere_and_capped_in_tests() -> None:
+    text = "PARSER = etree.XMLParser(resolve_entities=True)\n"
+    assert _severities("app/xml.py", text) == [("xml-external-entities", 1, "warning")]
+    assert _severities("tests/test_xml.py", text) == [("xml-external-entities", 1, "warning")]
+
+
+def test_world_writable_in_new_languages() -> None:
+    assert _found("lib/a.rb", 'FileUtils.chmod("go+w", path)\nFileUtils.chmod("+w", path)\n') == [
+        ("world-writable", 1)
+    ]
+    assert _found("src/a.c", "chmod(p, 01777);\nfchmodat(fd, p, 0666, 0);\n") == [
+        ("world-writable", 2)
+    ]
+    assert _found("lib/A.pm", "chmod(0777, $f);\nchmod 0755, $f;\n") == [("world-writable", 1)]
+
+
+def test_insecure_random_in_new_languages_needs_a_secret_name() -> None:
+    text = "<?php\nfunction shuffle_deck($d) { return array_rand($d); }\n"
+    assert _found("src/Deck.php", text) == []
+    text = "<?php\nfunction reset_token() { return random_int(0, PHP_INT_MAX) + rand(); }\n"
+    assert _found("src/Token.php", text) == []
