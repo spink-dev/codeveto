@@ -9,7 +9,7 @@ const first = groups[0]?.pages[0];
 
 <Docs
   title="Documentation"
-  description="Install CodeVeto, review changes locally, and make it the required check on pull requests."
+  description="Install CodeVeto, review changes locally and make it the required check on pull requests."
   groups={groups}
   next={first}
 >
@@ -17,6 +17,11 @@ const first = groups[0]?.pages[0];
     CodeVeto reviews a Git change with deterministic rules first and an optional AI pass second. It exits 0 when the
     change is clear, 1 when a finding blocks it and 2 when it could not check everything. The change under review can
     never configure or switch off its own review.
+  </p>
+  <p>
+    New to CodeVeto? Start with <a href="/docs/getting-started/">Getting started</a>, then make it the required check
+    with <a href="/docs/ci/">Reviewing in CI</a>. The reference pages list every command, configuration key and
+    output format.
   </p>
   {
     groups.map((group) => (

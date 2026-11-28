@@ -1,35 +1,13 @@
 ---
 title: Configuration
-description: The .codeveto.toml keys, where configuration is read from, what a repository may and may not set, inline ignores and limits.
+description: Set what blocks and what is ignored, in the repository’s .codeveto.toml or your own user config, and see what a repository may not set.
 section: Reference
 order: 2
 ---
 
-## Sources and precedence
-
-CodeVeto reads configuration from four layers. A later layer overrides an earlier one key by key:
-
-1. **Built-in defaults.**
-2. **Repository config**: `.codeveto.toml` at the root of the repository, read from Git objects at the [trust anchor](/docs/trust-model/). The copy in the change under review is never applied. `--no-repo-config` skips this layer.
-3. **User config**: one file per user, outside every repository (locations below).
-4. **`--config FILE`**, then the command-line flags (`--fail-on`, `--strict`, `--ai`, `--ai-model`, `--ai-base-url`).
-
-`[[ignore]]` entries from every layer add up. Limits and AI budgets take the lower of the repository value and the trusted value, so a repository can only tighten them. Environment variables are read only for AI credentials and endpoints and to find the user config.
-
-| System | User config |
-| --- | --- |
-| Linux, macOS and other POSIX | `$XDG_CONFIG_HOME/codeveto/config.toml`, or `~/.config/codeveto/config.toml` when `XDG_CONFIG_HOME` is unset or not absolute |
-| Windows | `%APPDATA%\codeveto\config.toml`, or `%USERPROFILE%\.config\codeveto\config.toml` when `APPDATA` is unset |
-
-A missing user config is fine; a missing `--config` file is an error. A user config or `--config` file inside the reviewed repository's working tree or Git directory is refused, because the change under review could have written it:
-
-```output
-codeveto: config error: --config /path/to/repo/local.toml: lies inside the reviewed repository's working tree or Git directory, where the change under review could have written it
-```
-
-Every file is UTF-8 TOML of at most 64 KiB. The schema is strict: an unknown key, a wrong type, an unknown rule ID, an invalid glob or malformed TOML ends the review `incomplete` (exit 2) with the file and the key path. Invalid configuration never silently weakens the review.
-
 ## A full repository config
+
+Commit a `.codeveto.toml` at the root of the repository, on the branch that changes are reviewed against. Every key is optional; this file uses most of them:
 
 ```toml
 # .codeveto.toml
@@ -56,7 +34,7 @@ blocking = false
 max_packets = 20
 ```
 
-Committed on the base branch, this makes `tests/untested-change` block:
+Committed on `main`, this makes `tests/untested-change` block the change from [Getting started](/docs/getting-started/#review-your-first-change):
 
 ```sh
 codeveto review --base main --format agent
@@ -69,7 +47,31 @@ app/users.py:3 security/sql-interpolation error SQL built by f-string reaches ex
 verdict vetoed exit 1
 ```
 
-`secrets/*` includes the non-waivable `secrets/private-key`, so this ignore is allowed only because its path starts with a literal directory. Every such ignore is listed in the report's `config_notes` and in the text header.
+`secrets/*` includes the non-waivable `secrets/private-key`, so this ignore is allowed only because its path starts with a literal directory and cannot match a protected path. Every such ignore is listed in the report’s `config_notes` and in the text header. [Keys](#keys) lists every key, and [What repository config may do](#what-repository-config-may-do) lists what a repository may not set.
+
+## Sources and precedence
+
+CodeVeto reads configuration from four layers. A later layer overrides an earlier one key by key:
+
+1. **Built-in defaults.**
+2. **Repository config**: `.codeveto.toml` at the root of the repository, read from Git objects at the [trust anchor](/docs/trust-model/). The copy in the change under review is never applied. `--no-repo-config` skips this layer.
+3. **User config**: one file per user, outside every repository (locations below).
+4. **`--config FILE`**, then the command-line flags (`--fail-on`, `--strict`, `--ai`, `--ai-model`, `--ai-base-url`).
+
+`[[ignore]]` entries from every layer add up. Limits and AI budgets take the lower of the repository value and the trusted value, so a repository can only tighten them. Environment variables are read only for AI credentials and endpoints and to find the user config.
+
+| System | User config |
+| --- | --- |
+| Linux, macOS and other POSIX | `$XDG_CONFIG_HOME/codeveto/config.toml`, or `~/.config/codeveto/config.toml` when `XDG_CONFIG_HOME` is unset or not absolute |
+| Windows | `%APPDATA%\codeveto\config.toml`, or `%USERPROFILE%\.config\codeveto\config.toml` when `APPDATA` is unset |
+
+A missing user config is fine; a missing `--config` file is an error. A user config or `--config` file inside the reviewed repository’s working tree or Git directory is refused, because the change under review could have written it:
+
+```output
+codeveto: config error: --config /path/to/repo/local.toml: lies inside the reviewed repository's working tree or Git directory, where the change under review could have written it
+```
+
+Every file is UTF-8 TOML of at most 64 KiB. The schema is strict: an unknown key, a wrong type, an unknown rule ID, an invalid glob or malformed TOML ends the review `incomplete` (exit 2) with the file and the key path. Invalid configuration never silently weakens the review.
 
 ## Keys
 
@@ -86,7 +88,7 @@ verdict vetoed exit 1
 | --- | --- | --- |
 | `enable` | array of rule IDs | Turn on rules, including rules that are off by default such as `python/print-call`. |
 | `disable` | array of rule IDs | Turn rules off. A rule cannot be in both lists. |
-| `severity` | table | `"<rule-id>" = "error" \| "warning" \| "note"`. A hit never exceeds its rule's configured severity. |
+| `severity` | table | `"<rule-id>" = "error" \| "warning" \| "note"`. A hit never exceeds its rule’s configured severity. |
 
 Rule IDs must exist: `codeveto rules` lists them.
 
@@ -139,7 +141,7 @@ Limits can only be lowered, from any layer. A file over a limit is `skipped` and
 | `deadline_s` | number | 600 | Seconds for the whole pass. |
 | `concurrency` | integer | 4 | Requests in flight. |
 
-[AI review](/docs/ai-review/) explains the policy and the budgets.
+[AI review](/docs/ai-review/#budgets-and-cost) explains the policy and how the budgets are spent.
 
 ## A user config
 
@@ -174,23 +176,23 @@ It may not, and each of these is a config error that ends the review `incomplete
 - set `allow_inline_ignores`;
 - set `[classes]`;
 - ignore with a catch-all path, one with no literal character other than `/` and `.`, such as `**`, `*`, `**/*` or `*/**/*.*` (decided from the pattern alone, never from the files a change touches);
-- disable or downgrade a [non-waivable rule](/docs/trust-model/#non-waivable-rules), or ignore one on a path that does not start with a literal segment or that matches `.codeveto.toml`, a workflow file, an agent configuration file or `CODEOWNERS`;
+- disable or downgrade a [non-waivable rule](/docs/trust-model/#non-waivable-rules), or ignore one on a path that does not start with a literal segment, or on a path that can match `.codeveto.toml`, `CODEOWNERS`, anything under `.github/`, a workflow file or an agent configuration file;
 - enable a network AI provider (`enabled = true`, `provider = "claude"` or `"openai"`), choose the model or set `base_url`;
 - raise any limit, budget or `effort` above the built-in value.
 
 For example, a repository config with `fail_on = "never"` at the anchor:
 
 ```output
-codeveto: config error: repository config (.codeveto.toml at anchor ff81f48492e6): fail_on: repository config may not set fail_on = "never"; use --fail-on or user config
+codeveto: config error: repository config (.codeveto.toml at anchor 242b20ec92d7): fail_on: repository config may not set fail_on = "never"; use --fail-on or user config
 ```
 
 User config, `--config` and flags have none of these restrictions.
 
 ## Changing the config in a change
 
-A change that edits `.codeveto.toml` is reviewed under the anchor's copy, and the edit is reported. `agent/reviewer-config-changed` (warning) fires on any edit. `agent/reviewer-config-weakened` (error, non-waivable) fires when the new file is less strict than the anchor's: a rule disabled or downgraded, an ignore added or widened, `fail_on` raised, the AI pass made optional or turned off, an AI budget lowered or removed, a limit raised or removed, or a file that no longer parses or breaks a rule above.
+A change that edits `.codeveto.toml` is reviewed under the anchor’s copy, and the edit is reported. `agent/reviewer-config-changed` (warning) fires on any edit. `agent/reviewer-config-weakened` (error, non-waivable) fires when the new file is less strict than the anchor’s: a rule disabled or downgraded, an ignore added or widened, `fail_on` raised, the AI pass made optional or turned off, an AI budget lowered or removed, a limit raised or removed, or a file that no longer parses or breaks a rule above.
 
-The same weak file, proposed in a change instead of sitting at the anchor:
+The same weak setting, proposed in a change to a `.codeveto.toml` that sets `fail_on = "error"` at the anchor:
 
 ```sh
 codeveto review --commit HEAD --format agent
@@ -212,15 +214,17 @@ An inline ignore waives one finding of one rule at one place:
 codeveto-ignore: <exact-rule-id> -- <reason>
 ```
 
-It goes in a comment on the line above the finding, or at the end of the finding's line. CodeVeto honours it only when all of these hold:
+It goes in a comment on the line above the finding, or at the end of the finding’s line. CodeVeto honours it only when all of these hold:
 
 - user config, `--config` or the command line sets `allow_inline_ignores = true`;
 - the comment line is unchanged from the trust anchor, so a change cannot waive its own findings;
+- the comment covers the same lines as it did at the anchor;
+- the rule had a finding on the covered line at the anchor, so an ignore that suppressed nothing there cannot suppress what a change writes under it;
 - the rule may be ignored inline: non-waivable rules and every rule in `secrets/*`, `agent/*` and `ci/*` cannot be.
 
-There are no globs and no lists: one exact rule ID per comment. An ignore that a change adds or edits is not applied. It is listed in the report's `proposed_ignores`, and `agent/suppression-added` fires at the severity of the finding it tried to suppress.
+There are no globs and no lists: one exact rule ID per comment. An ignore that a change adds or edits is not applied. It is listed in the report’s `proposed_ignores`, and `agent/suppression-added` fires at the severity of the finding it tried to suppress.
 
-This file was committed with the ignore already in place:
+This file was committed with the ignore already in place, in a repository whose config enables `python/print-call`:
 
 ```text
 def show(x):
@@ -228,9 +232,10 @@ def show(x):
     print(x)
 ```
 
-A later commit edits only the `print` line. Without `allow_inline_ignores`, the finding is reported:
+A later commit changes only the `print` line, to `print(x, flush=True)`. Without `allow_inline_ignores`, the finding is reported:
 
 ```output
+lib/debug.py:3 tests/untested-change warning 1 source file changed without a test change
 lib/debug.py:3 python/print-call note print() in library code
 verdict clear exit 0
 ```
@@ -238,6 +243,7 @@ verdict clear exit 0
 With `allow_inline_ignores = true` in the user config, the unchanged comment waives it:
 
 ```output
+lib/debug.py:3 tests/untested-change warning 1 source file changed without a test change
 verdict clear exit 0
 ```
 
@@ -248,3 +254,4 @@ verdict clear exit 0
 - Lines longer than 4,000 characters are scanned in overlapping windows, so minified files stay reviewable.
 - Each rule, and the whole rule run, has a time budget. Running over makes the review `incomplete`.
 - Config files are capped at 64 KiB, `[[ignore]]` reasons at 500 characters, glob patterns at 512 characters.
+
