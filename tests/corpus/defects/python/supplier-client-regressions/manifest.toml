@@ -1,0 +1,30 @@
+description = "A refactor of a supplier client swaps and adds required parameters, drops a raise and the request timeout, swallows errors and adds a shared default and a late-binding callback"
+
+[[files]]
+path = "src/inventory/supplier/client.py"
+old = "client.old.py.txt"
+new = "client.new.py.txt"
+
+[[hits]]
+rule = "python/signature-break"
+line = 17
+
+[[hits]]
+rule = "python/missing-raise"
+line = 19
+
+[[hits]]
+rule = "python/requests-without-timeout"
+line = 22  # the call's first changed line (the json= argument); the timeout line was deleted
+
+[[hits]]
+rule = "python/swallowed-exception"
+line = 26
+
+[[hits]]
+rule = "python/mutable-default"
+line = 30
+
+[[hits]]
+rule = "python/loop-closure"
+line = 37

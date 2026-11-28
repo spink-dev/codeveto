@@ -1,0 +1,29 @@
+"""Warehouse locks."""
+
+from datetime import UTC, datetime
+
+STATES = {
+    "free": 0,
+    "held": 1,
+    "stale": 2,
+    "held": 3,
+}
+
+
+def release(lock):
+    try:
+        lock.release()
+    finally:
+        lock.close()
+        return True
+
+
+def is_free(lock):
+    assert (lock is not None, "no lock")
+    return lock.state is "free"
+
+
+def expired(lock, ttl):
+    if lock.taken_at == None:
+        return False
+    return (datetime.utcnow() - lock.taken_at).total_seconds() > ttl

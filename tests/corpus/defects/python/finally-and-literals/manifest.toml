@@ -1,0 +1,30 @@
+description = "Edits to a lock module repeat a state key, return from finally, assert a tuple, compare a string by identity, compare to None with == and use a naive utcnow"
+
+[[files]]
+path = "src/inventory/locks.py"
+old = "locks.old.py.txt"
+new = "locks.new.py.txt"
+
+[[hits]]
+rule = "python/duplicate-dict-key"
+line = 9
+
+[[hits]]
+rule = "python/return-in-finally"
+line = 18
+
+[[hits]]
+rule = "python/assert-tuple"
+line = 22
+
+[[hits]]
+rule = "python/is-literal"
+line = 23
+
+[[hits]]
+rule = "python/eq-none"
+line = 27
+
+[[hits]]
+rule = "python/utcnow"
+line = 29

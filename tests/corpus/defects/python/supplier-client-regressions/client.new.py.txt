@@ -1,0 +1,37 @@
+"""Supplier API client."""
+
+from __future__ import annotations
+
+import logging
+
+import requests
+
+log = logging.getLogger(__name__)
+TIMEOUT = 10
+
+
+class SupplierError(Exception):
+    pass
+
+
+def order(quantity, sku, warehouse):
+    if quantity <= 0:
+        SupplierError("quantity must be positive")
+    response = requests.post(
+        "https://supplier.example.com/orders",
+        json={"sku": sku, "quantity": quantity, "warehouse": warehouse},
+    )
+    try:
+        return response.json()
+    except Exception:
+        pass
+
+
+def tag(sku, tags=[]):
+    tags.append(sku)
+    return tags
+
+
+def register(skus, hooks):
+    for sku in skus:
+        hooks.append(lambda: order(1, sku, "main"))
