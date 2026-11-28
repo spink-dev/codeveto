@@ -55,7 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import precision  # the sibling script, for the corpus readers
 
 from codeveto import __version__, engine
-from codeveto.model import Changeset, FileChange
+from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Hunk, git_lines
 from codeveto.rules import load_rules
 from codeveto.rules.base import ChangeContext, FileContext, Registry, Rule
 
@@ -227,6 +227,12 @@ def bench(
                     "slowest_rule": slow_rule,
                     "slowest_rule_s": round(slow_s, 4),
                 }
+            )
+            print(
+                f"  {label}: {seconds:.2f}s ({lines} lines), slowest rule {slow_rule} "
+                f"{slow_s:.2f}s",
+                file=sys.stderr,
+                flush=True,
             )
     finally:
         engine.MAX_FINDINGS = cap
@@ -425,6 +431,26 @@ def _changed_everywhere(text: str) -> str:
     return text.replace("total", "amount").replace("item", "entry").replace("step", "stage")
 
 
+def _rewritten(path: str, old: str, new: str) -> FileChange:
+    """Every line replaced, as one hunk (difflib would take minutes on 30,000 lines)."""
+    old_count, new_count = len(git_lines(old)), len(git_lines(new))
+    return FileChange(
+        path=path,
+        old_path=None,
+        status=FileStatus.MODIFIED,
+        kind=FileKind.TEXT,
+        old_mode="100644",
+        new_mode="100644",
+        old_text=old,
+        new_text=new,
+        old_size=len(old.encode()),
+        new_size=len(new.encode()),
+        added_lines=frozenset(range(1, new_count + 1)),
+        removed_lines=frozenset(range(1, old_count + 1)),
+        hunks=(Hunk(1, old_count, 1, new_count),),
+    )
+
+
 def synthetic_cases() -> Iterator[tuple[str, Changeset]]:
     """The worst cases, one changeset each."""
 
@@ -434,9 +460,7 @@ def synthetic_cases() -> Iterator[tuple[str, Changeset]]:
     for path, block in _BLOCKS.items():
         text = _repeat(block, path)
         yield one(f"30k-added {path}", FileChange.from_texts(path, None, text))
-        yield one(
-            f"30k-modified {path}", FileChange.from_texts(path, _changed_everywhere(text), text)
-        )
+        yield one(f"30k-modified {path}", _rewritten(path, _changed_everywhere(text), text))
     minified = "var a=" + ",".join(f"f{i}=function(x){{return x+{i}}}" for i in range(40_000))
     minified = minified[:1_000_000] + ";\n"
     yield one("minified-line app.js", FileChange.from_texts("src/app.js", None, minified))
