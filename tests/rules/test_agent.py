@@ -584,11 +584,18 @@ def test_suppression_comments(path: str, text: str) -> None:
         ("vendor/lib/a.go", "x := f() //nolint:errcheck\n"),
         ("src/A.java", '@SuppressWarnings("unchecked")\nclass A {}\n'),
         ("src/a.kt", '@Suppress("UNCHECKED_CAST")\nfun f() {}\n'),
-        ("src/lib.rs", "#[allow(non_camel_case_types)]\npub struct stat {}\n"),
+        ("src/lib.rs", "#[allow(dead_code)]\nfn unused() {}\n"),
     ],
 )
 def test_specific_or_test_suppressions_are_notes(path: str, text: str) -> None:
     assert [h[2] for h in _hits("suppression-added", path, text)] == ["note"]
+
+
+def test_rust_allow_of_naming_lints_only_is_not_reported() -> None:
+    text = "#[allow(non_camel_case_types)]\npub type c_int = i32;\n"
+    assert _hits("suppression-added", "src/ffi.rs", text) == []
+    mixed = "#[allow(non_snake_case, dead_code)]\nfn F() {}\n"
+    assert _hits("suppression-added", "src/ffi.rs", mixed) == [(1, "new", "note")]
 
 
 def test_codeveto_ignore_in_a_test_file_stays_a_warning() -> None:

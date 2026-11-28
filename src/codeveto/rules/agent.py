@@ -2780,6 +2780,15 @@ _SUPPRESSION = re.compile(
     re.IGNORECASE,
 )
 _QUIET_SUPPRESSION_CLASSES = frozenset({"test", "docs", "generated", "vendored", "minified"})
+_NAMING_LINTS = frozenset({"non_snake_case", "non_camel_case_types", "non_upper_case_globals"})
+
+
+def _naming_only(lints: str) -> bool:
+    """Does a Rust ``allow(...)`` list (the text inside the parentheses) name only naming lints?"""
+    names = [n.strip() for n in lints.split(",") if n.strip()]
+    return bool(names) and all(n in _NAMING_LINTS for n in names)
+
+
 _BROAD_ANNOTATION = re.compile(
     r"^#[ \t]*!|^@file:|\b(?:warnings|clippy::all|clippy::pedantic|clippy::restriction)\b"
     r"|\"all\""
@@ -2808,7 +2817,9 @@ _CODE_SUPPRESSION = {
         "changes to the same line. It is a note for a comment in a test, documentation, "
         "generated, vendored or minified file, and for an annotation that names specific "
         "lints on one item, which code bases use on purpose and densely (10 per 1,000 lines "
-        "of Cargo registry crates; rust/allow-attribute also shows each Rust one). "
+        "of Cargo registry crates; rust/allow-attribute also shows each Rust one), and a Rust "
+        "allow of naming lints only (non_snake_case, non_camel_case_types, "
+        "non_upper_case_globals: FFI bindings keep C's names) is not reported. "
         "codeveto-ignore, and module- or file-wide or catch-all annotations (#![allow], "
         '@file:Suppress, warnings, clippy::all, "all"), stay warnings.'
     ),
@@ -2855,6 +2866,8 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
             close = window.find(")", m.end())
             evidence = window[m.start() : close + 1 if close >= 0 else m.end() + 60]
             evidence = " ".join(evidence.split())
+            if ctx.language == "rust" and close >= 0 and _naming_only(window[m.end() : close]):
+                continue
             yield Hit(
                 number,
                 column=window.column(m.start()),

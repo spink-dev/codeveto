@@ -257,5 +257,12 @@ EXAMPLES = {
             '//! Use `#[allow(...)]` sparingly.\n'
             "pub mod api;\n",
         ),
+        good(
+            "src/ffi.rs",
+            "#[allow(non_camel_case_types)]\npub type c_int = i32;\n\n"
+            "#[allow(non_snake_case, non_upper_case_globals)]\n"
+            "pub struct stat { pub st_mode: u32 }\n",
+            note="FFI bindings allow naming lints to keep C's names.",
+        ),
     ],
 }

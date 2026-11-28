@@ -22,6 +22,7 @@ _UNWRAP = re.compile(r"\.[ \t]*unwrap[ \t]*\([ \t]*\)")
 _PANIC = re.compile(r"(?<![\w$])panic[ \t]*![ \t]*[(\[{]")
 _TRANSMUTE = re.compile(r"(?<![\w$])transmute(?:_copy)?[ \t]*(?:::[ \t]*<|\()")
 _ALLOW = re.compile(r"#[ \t]*!?[ \t]*\[[ \t]*allow[ \t]*\(")
+_NAMING_LINTS = frozenset({"non_snake_case", "non_camel_case_types", "non_upper_case_globals"})
 
 _SCRIPT_DIRS = ("examples/", "benches/")
 
@@ -187,11 +188,22 @@ def transmute(ctx: FileContext) -> Iterator[Hit]:
     rationale=(
         "`#[allow(...)]` and `#![allow(...)]` turn off compiler or clippy lints for an "
         "item or a whole module; worth a look to see that the lint is wrong here, not "
-        "inconvenient."
+        "inconvenient. An allow of naming lints only (non_snake_case, non_camel_case_types, "
+        "non_upper_case_globals) is not reported: FFI bindings use it to keep C's names, and "
+        "it was 90% of the hits in the Cargo registry."
     ),
     hint="Fix the lint, or use #[expect(...)] with a reason so it is revisited.",
     tags={"rust", "hygiene"},
 )
 def allow_attribute(ctx: FileContext) -> Iterator[Hit]:
-    """``#[allow(`` and ``#![allow(``."""
-    yield from _find(ctx, _ALLOW, skip_tests=False, label="allow")
+    """``#[allow(`` and ``#![allow(``, unless the list names only naming lints."""
+    lines = ctx.lines
+    for hit in _find(ctx, _ALLOW, skip_tests=False, label="allow"):
+        line = lines[hit.line - 1] if hit.line is not None else ""
+        rest = line[(hit.column or 1) - 1 :]
+        start, close = rest.find("("), rest.find(")")
+        if 0 <= start < close:
+            names = [n.strip() for n in rest[start + 1 : close].split(",") if n.strip()]
+            if names and all(n in _NAMING_LINTS for n in names):
+                continue
+        yield hit
