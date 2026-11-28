@@ -1,0 +1,304 @@
+"""``codeveto review``: intake, trusted config, engine, report, render (SPEC 5-8).
+
+Order of work, so that nothing the change wrote can steer the review:
+
+1. **Mode** from the flags: ``--base`` (range, with ``--head`` and
+   ``--comparison``), ``--staged``, ``--commit``, else worktree.
+2. **Trust anchor** (SPEC 7.1) before anything is read: ``--anchor`` if
+   given; for a range the merge base (``direct``: the base), for a commit its
+   first parent (the empty tree for a root commit), both computed from
+   hash-verified objects; for staged and worktree modes
+   :func:`codeveto.anchor.resolve_anchor`. Range and commit revisions are
+   resolved to full OIDs once, so the intake compares exactly what the
+   anchor was computed for.
+3. **Config** (SPEC 7.2): the repository layer read from Git objects at the
+   anchor (unless ``--no-repo-config``, or a range without a unique merge
+   base, which is incomplete anyway), user config, ``--config``, then the
+   flags (``--fail-on``/``--strict``, ``--ai*``).
+4. **Intake** with the effective limits, then the **engine** under a
+   watchdog: if :func:`codeveto.engine.review` runs past
+   :func:`codeveto.engine.hard_deadline_s`, one line goes to stderr and the
+   process exits 2 at once (a rule stuck in C code cannot be interrupted).
+5. **Report** and **render** to stdout or ``--output`` (temp file + rename).
+   The exit code is the verdict's.
+
+The AI layer arrives later (C1): an AI pass requested by ``--ai`` or config
+exits 2 ("AI layer not available in this build") unless ``--ai-optional``,
+which records an issue and continues; that issue makes the review
+incomplete when the config says ``blocking`` or ``required``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from codeveto import anchor as anchormod
+from codeveto import engine, report, rules, worktree
+from codeveto import git as gitmod
+from codeveto.cli import error_line, write_stdout
+from codeveto.config import NETWORK_PROVIDERS, load_config
+from codeveto.engine import Issue
+from codeveto.git import DEFAULT_LIMITS, GitError, Limits
+from codeveto.model import AnchorSource, Changeset
+from codeveto.render import RenderOptions, get_renderer
+
+__all__ = ["AI_UNAVAILABLE", "run"]
+
+AI_UNAVAILABLE = "AI layer not available in this build"
+_UNICODE_PROBE = "✕▲·…"
+#: How the watchdog ends the process; tests replace it.
+_hard_exit: Callable[[int], object] = os._exit
+#: The watchdog deadline in seconds; tests replace it.
+_deadline: Callable[[], float] = engine.hard_deadline_s
+
+
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    """What to compare and the anchor config is read from."""
+
+    mode: str
+    anchor: str | None
+    anchor_source: AnchorSource
+    anchor_notes: tuple[str, ...] = ()
+    base: str = ""
+    head: str = ""
+
+
+def _usage(args: argparse.Namespace) -> str | None:
+    chosen = [
+        flag
+        for flag, on in (
+            ("--base", args.base),
+            ("--staged", args.staged),
+            ("--commit", args.commit),
+        )
+        if on
+    ]
+    if len(chosen) > 1:
+        return f"{' and '.join(chosen)} cannot be combined"
+    if args.base is None:
+        for flag, value in (("--head", args.head), ("--comparison", args.comparison)):
+            if value is not None:
+                return f"{flag} needs --base"
+    return None
+
+
+def _mode(args: argparse.Namespace) -> str:
+    if args.base is not None:
+        return "range"
+    if args.commit is not None:
+        return "commit"
+    return "staged" if args.staged else "worktree"
+
+
+def _plan(repo: str, args: argparse.Namespace, mode: str) -> _Plan:
+    if mode in ("staged", "worktree"):
+        resolved = anchormod.resolve_anchor(repo, explicit=args.anchor)
+        return _Plan(mode, resolved.oid, resolved.source, resolved.notes)
+    with gitmod._session(repo, DEFAULT_LIMITS) as git:
+        explicit = anchormod.anchor_commit(git, args.anchor) if args.anchor is not None else None
+        if mode == "commit":
+            target = git.resolve(args.commit)
+            parents = git.commit(target)[1]
+            default = parents[0] if parents else git.empty_tree
+            return _Plan(
+                mode, explicit or default, "explicit" if explicit else "parent", head=target
+            )
+        start, end = git.resolve(args.base), git.resolve(args.head or "HEAD")
+        compared: str | None = start
+        if (args.comparison or "merge-base") == "merge-base":
+            bases = git.merge_bases(start, end)
+            compared = bases[0] if len(bases) == 1 else None
+        return _Plan(
+            mode, explicit or compared, "explicit" if explicit else "base", base=start, head=end
+        )
+
+
+def _intake(repo: str, args: argparse.Namespace, plan: _Plan, limits: Limits) -> Changeset:
+    if plan.mode == "range":
+        return gitmod.read_range(
+            repo,
+            plan.base,
+            plan.head,
+            comparison=args.comparison or "merge-base",
+            anchor=args.anchor,
+            limits=limits,
+        )
+    if plan.mode == "commit":
+        return gitmod.read_commit(repo, plan.head, anchor=args.anchor, limits=limits)
+    anchor = gitmod.Anchor(plan.anchor or "", plan.anchor_source)  # always set here
+    if plan.mode == "staged":
+        return gitmod.read_staged(repo, anchor=anchor, limits=limits)
+    try:
+        return worktree.read_worktree(repo, anchor=anchor, limits=limits)
+    except GitError as exc:
+        if exc.reason != "unsupported-platform":
+            raise
+        return Changeset(
+            mode="worktree",
+            base=None,
+            head=None,
+            merge_base=None,
+            anchor=plan.anchor,
+            anchor_source=plan.anchor_source,
+            issues=(f"{exc}: run codeveto review --staged or codeveto review --base REF",),
+        )
+
+
+def _overrides(args: argparse.Namespace) -> dict[str, Any]:
+    cli: dict[str, Any] = {}
+    if args.fail_on is not None:
+        cli["fail_on"] = args.fail_on
+    if args.strict:
+        cli["fail_on"] = "warning"
+    ai: dict[str, Any] = {}
+    if args.ai is not None:
+        ai["provider"] = args.ai
+        if args.ai != "none":
+            ai["enabled"] = True
+    elif args.format == "agent":
+        ai["provider"] = "none"  # SPEC 9.6: --format agent defaults to --ai none
+    if args.ai_model is not None:
+        ai["model"] = args.ai_model
+    if args.ai_base_url is not None:
+        ai["base_url"] = args.ai_base_url
+    if ai:
+        cli["ai"] = ai
+    return cli
+
+
+@contextlib.contextmanager
+def _watchdog(seconds: float) -> Iterator[None]:
+    def fire() -> None:
+        error_line(f"rule run exceeded its hard deadline ({seconds:g}s); the review is incomplete")
+        with contextlib.suppress(Exception):
+            sys.stdout.flush()
+        _hard_exit(2)
+
+    timer = threading.Timer(seconds, fire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
+def _isatty(stream: object) -> bool:
+    try:
+        return bool(stream.isatty())  # type: ignore[attr-defined]
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _options(args: argparse.Namespace) -> RenderOptions:
+    to_file = args.output is not None
+    tty = not to_file and _isatty(sys.stdout)
+    if args.color == "always":
+        color = True
+    elif args.color == "never":
+        color = False
+    else:
+        color = tty and not os.environ.get("NO_COLOR")
+    unicode = True
+    if not to_file:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        try:
+            _UNICODE_PROBE.encode(encoding)
+        except (UnicodeEncodeError, LookupError):
+            unicode = False
+    width = shutil.get_terminal_size().columns if tty else None
+    return RenderOptions(color=color, unicode=unicode, width=width)
+
+
+def _write_atomic(path: str, text: str) -> None:
+    target = Path(path)
+    directory = target.parent if str(target.parent) else Path(".")
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _ai_issue(args: argparse.Namespace, ai: Any) -> tuple[bool, Issue | None]:
+    """(stop with exit 2, issue to add) for an AI pass this build cannot run."""
+    if not ai.enabled or ai.provider not in NETWORK_PROVIDERS:
+        return False, None
+    if not args.ai_optional:
+        return True, None
+    strict = ai.blocking or ai.required
+    message = f"{AI_UNAVAILABLE}; reviewed without AI (--ai-optional)"
+    if strict:
+        message += f" although [ai] {'blocking' if ai.blocking else 'required'} is set"
+    return False, Issue("ai", message, incomplete=strict)
+
+
+def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.perf_counter) -> int:
+    started = clock()
+    problem = _usage(args)
+    if problem is not None:
+        error_line(f"usage: {problem}")
+        return 2
+    repo = args.repo or "."
+    mode = _mode(args)
+    registry = rules.load_rules()
+    plan = _plan(repo, args, mode)
+    config = load_config(
+        registry,
+        repo=repo,
+        anchor=plan.anchor,
+        no_repo_config=args.no_repo_config or plan.anchor is None,
+        config_file=args.config,
+        cli=_overrides(args),
+    )
+    stop, ai_issue = _ai_issue(args, config.ai)
+    if stop:
+        error_line(
+            f"{AI_UNAVAILABLE} (AI provider {config.ai.provider!r}); "
+            "use --ai none, or --ai-optional to review without AI"
+        )
+        return 2
+    changeset = _intake(repo, args, plan, config.limits)
+    with _watchdog(_deadline()):
+        result = engine.review(changeset, registry=registry, policy=config.policy())
+    built = report.build_report(
+        result,
+        changeset,
+        started=started,
+        clock=clock,
+        anchor_notes=plan.anchor_notes,
+        config_notes=config.config_notes,
+        extra_issues=() if ai_issue is None else (ai_issue,),
+        ai=report.ai_off(config.ai.provider),
+    )
+    try:
+        output = get_renderer(args.format)(built, _options(args))
+    except NotImplementedError:
+        error_line(f"--format {args.format} is not implemented yet; use text, json or agent")
+        return 2
+    if args.output is not None:
+        _write_atomic(args.output, output)
+    else:
+        write_stdout(output)
+    return int(built["exit_code"])
