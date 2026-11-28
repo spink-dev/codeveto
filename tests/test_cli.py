@@ -589,19 +589,47 @@ def test_command_surface_is_frozen() -> None:
 # --- AI flags -------------------------------------------------------------------------
 
 
+@pytest.fixture
+def no_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never reach a real AI SDK (or the network) from these tests."""
+    from codeveto.ai.providers import ProviderUnavailable, claude, openai_compat
+
+    def missing() -> None:
+        raise ProviderUnavailable("SDK blocked in tests")
+
+    monkeypatch.setattr(claude, "_import_sdk", missing)
+    monkeypatch.setattr(openai_compat, "_import_sdk", missing)
+
+
 @pytest.mark.parametrize("provider", ["claude", "openai"])
-def test_ai_is_not_available_in_this_build(
-    repo: GitRepo, capsys: pytest.CaptureFixture[str], provider: str
+def test_ai_pass_that_cannot_start_is_incomplete(
+    repo: GitRepo, capsys: pytest.CaptureFixture[str], provider: str, no_sdk: None
 ) -> None:
-    code, out, err = _run(
-        capsys, "review", "--repo", str(repo.path), "--base", "HEAD~1", "--ai", provider
+    repo.commit_files({"docs/guide.md": "Plain words.\n"}, "docs")
+    code, out, _ = _run(
+        capsys,
+        "review",
+        "--repo",
+        str(repo.path),
+        "--base",
+        "HEAD~1",
+        "--ai",
+        provider,
+        "--ai-model",
+        "model-x",
+        "--format",
+        "json",
     )
-    assert (code, out) == (2, "")
-    assert "AI layer not available in this build" in err
+    assert code == 2
+    data = _json(out)
+    assert data["verdict"] == "incomplete" and data["ai"]["status"] == "failed"
+    issue = data["issues"][-1]
+    assert issue["kind"] == "ai" and issue["incomplete"] is True
+    assert issue["message"].startswith(f"AI pass ({provider}) did not run: ")
 
 
 def test_ai_optional_adds_a_note_and_continues(
-    repo: GitRepo, capsys: pytest.CaptureFixture[str]
+    repo: GitRepo, capsys: pytest.CaptureFixture[str], no_sdk: None
 ) -> None:
     repo.commit_files({"docs/guide.md": "Plain words.\n"}, "docs")
     code, out, _ = _run(
@@ -623,20 +651,15 @@ def test_ai_optional_adds_a_note_and_continues(
     )
     assert code == 0
     data = _json(out)
-    assert data["verdict"] == "clear" and data["ai"]["status"] == "off"
-    assert data["issues"] == [
-        {
-            "kind": "ai",
-            "message": "AI layer not available in this build; reviewed without AI (--ai-optional)",
-            "path": None,
-            "rule": None,
-            "incomplete": False,
-        }
-    ]
+    assert data["verdict"] == "clear" and data["ai"]["status"] == "failed"
+    [issue] = data["issues"]
+    assert issue["kind"] == "ai" and issue["incomplete"] is False
+    assert issue["message"].startswith("AI pass (claude) did not run: ")
+    assert issue["message"].endswith("; reviewed without AI (--ai-optional)")
 
 
 def test_ai_optional_never_overrides_blocking(
-    repo: GitRepo, capsys: pytest.CaptureFixture[str], isolated: Path
+    repo: GitRepo, capsys: pytest.CaptureFixture[str], isolated: Path, no_sdk: None
 ) -> None:
     _user_config(isolated, "[ai]\nblocking = true\n")
     repo.commit_files({"docs/guide.md": "Plain words.\n"}, "docs")
@@ -659,14 +682,15 @@ def test_ai_optional_never_overrides_blocking(
 
 
 def test_ai_none_and_agent_format_skip_configured_ai(
-    repo: GitRepo, capsys: pytest.CaptureFixture[str], isolated: Path
+    repo: GitRepo, capsys: pytest.CaptureFixture[str], isolated: Path, no_sdk: None
 ) -> None:
     _user_config(isolated, '[ai]\nenabled = true\nprovider = "claude"\n')
+    repo.commit_files({"docs/guide.md": "Plain words.\n"}, "docs")
     base = ("review", "--repo", str(repo.path), "--base", "HEAD~1")
-    code, _, err = _run(capsys, *base)
-    assert code == 2 and "AI layer not available" in err
-    assert _run(capsys, *base, "--format", "agent")[0] == 1
-    assert _run(capsys, *base, "--ai", "none")[0] == 1
+    code, out, _ = _run(capsys, *base)
+    assert code == 2 and "AI pass (claude) did not run" in out
+    assert _run(capsys, *base, "--format", "agent")[0] == 0
+    assert _run(capsys, *base, "--ai", "none")[0] == 0
 
 
 @pytest.mark.parametrize(

@@ -22,10 +22,16 @@ Order of work, so that nothing the change wrote can steer the review:
 5. **Report** and **render** to stdout or ``--output`` (temp file + rename).
    The exit code is the verdict's.
 
-The AI layer arrives later (C1): an AI pass requested by ``--ai`` or config
-exits 2 ("AI layer not available in this build") unless ``--ai-optional``,
-which records an issue and continues; that issue makes the review
-incomplete when the config says ``blocking`` or ``required``.
+6. **AI pass** (SPEC 9), after the engine, only when ``[ai] enabled`` with a
+   network provider (``--ai claude|openai`` sets both; ``--ai none`` and
+   ``--format agent`` turn it off): packets from the reviewed changeset,
+   :func:`codeveto.ai.runner.run` with the configured budgets, and the
+   verdict policy of :mod:`codeveto.ai.policy` (``blocking``, ``required``,
+   ``--ai-optional``). Verified findings join the report with ``source:
+   "ai"``.
+
+:func:`prepare` (steps 1-4 without the engine) is shared with ``codeveto
+packets``, ``codeveto verify`` and :mod:`codeveto.ai.harness`.
 """
 
 from __future__ import annotations
@@ -46,16 +52,20 @@ from typing import Any
 from codeveto import anchor as anchormod
 from codeveto import engine, report, rules, worktree
 from codeveto import git as gitmod
+from codeveto.ai import packets as ai_packets
+from codeveto.ai import policy as ai_policy
+from codeveto.ai import providers as ai_providers
+from codeveto.ai import runner as ai_runner
 from codeveto.cli import error_line, write_stdout
-from codeveto.config import NETWORK_PROVIDERS, load_config
-from codeveto.engine import Issue
+from codeveto.config import NETWORK_PROVIDERS, Config, load_config
+from codeveto.engine import EngineResult, Issue
 from codeveto.git import DEFAULT_LIMITS, GitError, Limits
 from codeveto.model import AnchorSource, Changeset
 from codeveto.render import RenderOptions, get_renderer
+from codeveto.rules.base import Registry
 
-__all__ = ["AI_UNAVAILABLE", "run"]
+__all__ = ["Prepared", "prepare", "run", "usage_problem", "write_atomic"]
 
-AI_UNAVAILABLE = "AI layer not available in this build"
 _UNICODE_PROBE = "✕▲·…"
 #: How the watchdog ends the process; tests replace it.
 _hard_exit: Callable[[int], object] = os._exit
@@ -73,6 +83,22 @@ class _Plan:
     anchor_notes: tuple[str, ...] = ()
     base: str = ""
     head: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """Everything before the engine: the rules, the plan, trusted config and the changeset."""
+
+    repo: str
+    registry: Registry
+    plan: _Plan
+    config: Config
+    changeset: Changeset
+
+
+def usage_problem(args: argparse.Namespace) -> str | None:
+    """A usage error in the revision flags (``None`` when they are consistent)."""
+    return _usage(args)
 
 
 def _usage(args: argparse.Namespace) -> str | None:
@@ -222,6 +248,11 @@ def _options(args: argparse.Namespace) -> RenderOptions:
     return RenderOptions(color=color, unicode=unicode, width=width)
 
 
+def write_atomic(path: str, text: str) -> None:
+    """Write ``text`` to ``path`` through a temp file and a rename."""
+    _write_atomic(path, text)
+
+
 def _write_atomic(path: str, text: str) -> None:
     target = Path(path)
     directory = target.parent if str(target.parent) else Path(".")
@@ -241,25 +272,12 @@ def _write_atomic(path: str, text: str) -> None:
         raise
 
 
-def _ai_issue(args: argparse.Namespace, ai: Any) -> tuple[bool, Issue | None]:
-    """(stop with exit 2, issue to add) for an AI pass this build cannot run."""
-    if not ai.enabled or ai.provider not in NETWORK_PROVIDERS:
-        return False, None
-    if not args.ai_optional:
-        return True, None
-    strict = ai.blocking or ai.required
-    message = f"{AI_UNAVAILABLE}; reviewed without AI (--ai-optional)"
-    if strict:
-        message += f" although [ai] {'blocking' if ai.blocking else 'required'} is set"
-    return False, Issue("ai", message, incomplete=strict)
+def prepare(args: argparse.Namespace, *, overrides: dict[str, Any] | None = None) -> Prepared:
+    """Mode, anchor, trusted config and intake for ``args`` (revision flags, ``--repo``).
 
-
-def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.perf_counter) -> int:
-    started = clock()
-    problem = _usage(args)
-    if problem is not None:
-        error_line(f"usage: {problem}")
-        return 2
+    ``--config`` and ``--no-repo-config`` are read when ``args`` has them;
+    ``overrides`` are the command-line config overrides.
+    """
     repo = args.repo or "."
     mode = _mode(args)
     registry = rules.load_rules()
@@ -268,29 +286,69 @@ def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.perf_coun
         registry,
         repo=repo,
         anchor=plan.anchor,
-        no_repo_config=args.no_repo_config or plan.anchor is None,
-        config_file=args.config,
-        cli=_overrides(args),
+        no_repo_config=getattr(args, "no_repo_config", False) or plan.anchor is None,
+        config_file=getattr(args, "config", None),
+        cli=overrides or {},
     )
-    stop, ai_issue = _ai_issue(args, config.ai)
-    if stop:
-        error_line(
-            f"{AI_UNAVAILABLE} (AI provider {config.ai.provider!r}); "
-            "use --ai none, or --ai-optional to review without AI"
-        )
-        return 2
     changeset = _intake(repo, args, plan, config.limits)
+    return Prepared(repo, registry, plan, config, changeset)
+
+
+def _ai_pass(
+    args: argparse.Namespace, prepared: Prepared, result: EngineResult
+) -> tuple[dict[str, Any], list[Issue], list[dict[str, Any]]]:
+    """(report ``ai`` section, issues, AI findings) of the configured AI pass."""
+    settings = prepared.config.ai
+    if not settings.enabled or settings.provider not in NETWORK_PROVIDERS:
+        return report.ai_off(settings.provider), [], []
+    packet_set = ai_packets.build(
+        prepared.changeset,
+        registry=prepared.registry,
+        file_class=prepared.config.policy().file_class,
+        max_packets=settings.max_packets,
+    )
+    try:
+        provider = ai_providers.create(
+            settings.provider, settings, response_format=args.ai_response_format
+        )
+    except ai_providers.ProviderUnavailable as exc:
+        run = ai_runner.failed_to_start(packet_set, str(exc), provider=settings.provider)
+    else:
+        run = ai_runner.run(provider, packet_set, settings)
+    found, _ = ai_policy.ai_findings(
+        run.verified,
+        blocking=settings.blocking,
+        fail_on=result.fail_on,
+        rule_findings=result.findings,
+        registry=prepared.registry,
+    )
+    issues = ai_policy.issues(
+        run, blocking=settings.blocking, required=settings.required, optional=args.ai_optional
+    )
+    return ai_policy.section(run), issues, found
+
+
+def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.perf_counter) -> int:
+    started = clock()
+    problem = _usage(args)
+    if problem is not None:
+        error_line(f"usage: {problem}")
+        return 2
+    prepared = prepare(args, overrides=_overrides(args))
+    changeset, config = prepared.changeset, prepared.config
     with _watchdog(_deadline()):
-        result = engine.review(changeset, registry=registry, policy=config.policy())
+        result = engine.review(changeset, registry=prepared.registry, policy=config.policy())
+    ai_section, ai_issues, ai_found = _ai_pass(args, prepared, result)
     built = report.build_report(
         result,
         changeset,
         started=started,
         clock=clock,
-        anchor_notes=plan.anchor_notes,
+        anchor_notes=prepared.plan.anchor_notes,
         config_notes=config.config_notes,
-        extra_issues=() if ai_issue is None else (ai_issue,),
-        ai=report.ai_off(config.ai.provider),
+        extra_issues=ai_issues,
+        ai=ai_section,
+        ai_findings=ai_found,
     )
     try:
         output = get_renderer(args.format)(built, _options(args))
