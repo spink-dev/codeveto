@@ -70,9 +70,7 @@ _LOCAL_UPSTREAM = (
 _NO_ORIGIN_HEAD = "refs/remotes/origin/HEAD is not set"
 _FOREIGN_ORIGIN_HEAD = "refs/remotes/origin/HEAD does not point into refs/remotes/origin/; skipped"
 # A full ref name as Git prints it: no controls, spaces or path tricks.
-_REF = re.compile(
-    rb"refs/(?:[^\x00-\x20\x7f/.][^\x00-\x20\x7f/]*/)*[^\x00-\x20\x7f/.][^\x00-\x20\x7f/]*"
-)
+_REF = re.compile(rb"refs/[^\x00-\x20\x7f/.](?:[^\x00-\x20\x7f/]|/(?=[^\x00-\x20\x7f/.]))*")
 
 
 @dataclass(frozen=True, slots=True)

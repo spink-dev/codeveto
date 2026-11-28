@@ -21,7 +21,7 @@ MAX_DEPTH = 512
 
 _STRUCTURAL = re.compile(r'["\[\]{}]')
 # The rest of a string after its opening quote, up to (not including) the closing one.
-_STRING_BODY = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*', re.DOTALL)
+_STRING_BODY = re.compile(r'(?:[^"\\]|\\.)*+', re.DOTALL)
 
 
 def check_depth(text: str, limit: int = MAX_DEPTH) -> None:

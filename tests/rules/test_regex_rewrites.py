@@ -21,9 +21,16 @@ LENGTH = 5
 
 
 def _resolve(name: str) -> re.Pattern[str]:
-    """``security._WW_NEW[0].regex`` -> that compiled pattern."""
-    module_name, _, path = name.partition(".")
-    value: object = importlib.import_module(f"codeveto.rules.{module_name}")
+    """``security._WW_NEW[0].regex`` -> that compiled pattern.
+
+    A core module is named in full before a colon: ``codeveto.engine:_IGNORE``.
+    """
+    if ":" in name:
+        module_name, _, path = name.partition(":")
+    else:
+        module_name, _, path = name.partition(".")
+        module_name = f"codeveto.rules.{module_name}"
+    value: object = importlib.import_module(module_name)
     for part in re.findall(r"\.?(\w+)|\[(\d+)\]", "." + path):
         attr, index = part
         value = getattr(value, attr) if attr else value[int(index)]  # type: ignore[index]
@@ -46,7 +53,8 @@ def _results(pattern: re.Pattern[str], text: str) -> tuple[object, ...]:
 def differences(old: str, name: str, tokens: list[str], length: int) -> list[str]:
     """Strings of up to ``length`` tokens on which old and new disagree."""
     new = _resolve(name)
-    old_pattern = re.compile(old, new.flags)
+    is_bytes = isinstance(new.pattern, bytes)  # a bytes pattern runs on Latin-1 bytes
+    old_pattern = re.compile(old.encode("latin-1") if is_bytes else old, new.flags)
     seen: set[str] = set()
     bad = []
     for size in range(length + 1):
@@ -55,7 +63,8 @@ def differences(old: str, name: str, tokens: list[str], length: int) -> list[str
             if text in seen:
                 continue
             seen.add(text)
-            if _results(old_pattern, text) != _results(new, text):
+            subject = text.encode("latin-1") if is_bytes else text
+            if _results(old_pattern, subject) != _results(new, subject):  # type: ignore[arg-type]
                 bad.append(text)
     return bad
 
@@ -206,6 +215,46 @@ CASES = [
 ]
 
 
-@pytest.mark.parametrize(("name", "old", "tokens"), CASES, ids=[case[0] for case in CASES])
+CORE_CASES = [
+    (
+        "codeveto.engine:_IGNORE",
+        r"codeveto-ignore(?P<colon>:?)[ \t]*(?P<rule>[^\s]{0,200})"
+        r"(?:[ \t]+--(?:[ \t]+(?P<reason>[^\r\n]{0,500}))?)?",
+        ["codeveto-ignore", ":", " ", "\t", "r/x", "--", "why", "\n", "\xa0"],
+    ),
+    (
+        "codeveto.jsonsafe:_STRING_BODY",
+        r'[^"\\]*(?:\\.[^"\\]*)*',
+        ['"', "\\", "a", "\n", " ", "\\\\"],
+    ),
+    (
+        "codeveto.publish.http:_PATH",
+        r"(?:/[A-Za-z0-9._~-]+)*/?",
+        ["/", "a", ".", "~", "-", "%", "//"],
+    ),
+    (
+        "codeveto.anchor:_REF",
+        r"refs/(?:[^\x00-\x20\x7f/.][^\x00-\x20\x7f/]*/)*[^\x00-\x20\x7f/.][^\x00-\x20\x7f/]*",
+        ["refs/", "/", "a", ".", " ", "\x7f", "\xe9", "heads"],
+    ),
+    (
+        "codeveto.ai.verify:_URL",
+        r"://"
+        r"|(?<![a-z0-9])www\."
+        r"|(?<![a-z0-9])javascript:"
+        r"|(?<![a-z0-9])(?:data|mailto|vbscript):\S"
+        r"|(?<![a-z0-9:/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+"
+        r"|!\["
+        r"|\]\(\s*(?:[a-z][a-z0-9+.\-]{0,30}:|/|#|\.{1,2}/)"
+        r"|<\s*(?:a\s+href|img\s)",
+        ["//", "a", "B", "-", ".", ":", " ", "/"],
+    ),
+]
+"""Core-module rewrites; the old forms are the ones the scan of SPEC 5.3 flagged."""
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "tokens"), CASES + CORE_CASES, ids=[case[0] for case in CASES + CORE_CASES]
+)
 def test_rewrite_matches_like_the_old_pattern(name: str, old: str, tokens: list[str]) -> None:
     assert differences(old, name, tokens, LENGTH) == []

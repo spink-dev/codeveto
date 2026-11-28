@@ -48,7 +48,7 @@ _RETRY_STATUSES = frozenset({500, 502, 503, 504})
 _IDEMPOTENT = frozenset({"GET", "PUT", "PATCH"})
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 _HOST = re.compile(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]")
-_PATH = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/?")
+_PATH = re.compile(r"(?:/[A-Za-z0-9._~-](?:[A-Za-z0-9._~-]|/(?=[A-Za-z0-9._~-]))*)?/?")
 
 
 class HttpError(PublishError):
