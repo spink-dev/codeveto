@@ -240,3 +240,48 @@ def test_gitlab_before_script_of_the_gate_job_is_reported() -> None:
     assert _hits("codeveto-workflow-changed", ".gitlab-ci.yml", new, GITLAB) == [
         (2, "new", "error")
     ]
+
+
+# --- agent/suppression-added (bypass report 2.45) --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("app/x.py", "x = compute()  # trufflehog:ignore\n"),
+        ("app/x.py", "# pylint: skip-file\nx = 1\n"),
+        ("app/x.py", "x = f()  # pytype: disable=attribute-error\n"),
+        ("src/x.ts", "// tslint:disable-next-line\nconst x = 1;\n"),
+        ("src/x.js", "// $FlowFixMe[prop-missing]\nconst x = a.b;\n"),
+        ("src/x.js", "// codeql[js/xss] reviewed\nel.innerHTML = s;\n"),
+        ("src/x.js", "/* secretlint-disable */\nconst x = 1;\n"),
+        ("src/X.java", "int x = f(); // NOPMD\n"),
+        ("src/X.java", "// CHECKSTYLE:OFF\nint x = f();\n"),
+        ("src/X.kt", "val x = f() // ktlint-disable\n"),
+        (".github/workflows/ci.yml", "on: push  # zizmor: ignore[dangerous-triggers]\n"),
+        ("x.yml", "a: 1  # yamllint disable-line rule:truthy\n"),
+        ("deploy/x.yml", "# kics-scan ignore-line\na: 1\n"),
+        ("CONTRIBUTING.md", "<!-- markdownlint-disable MD013 -->\n# x\n"),
+    ],
+)
+def test_more_suppression_markers(path: str, text: str) -> None:
+    assert _hits("suppression-added", path, text) != []
+
+
+def test_java_spotbugs_annotation_is_a_suppression() -> None:
+    text = '@SuppressFBWarnings("EI_EXPOSE_REP")\nclass X {}\n'
+    assert _hits("suppression-added", "src/X.java", text) == [(1, "new", "note")]
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("app/x.py", "# fmt: off\nx = 1\n"),
+        ("src/x.js", "// LGTM, shipped in 2.3\nconst x = 1;\n"),
+        ("src/x.js", "const flow = $FlowFixMe;\n"),
+        ("CONTRIBUTING.md", "Run markdownlint-disable checks before release.\n"),
+        ("app/x.py", "MSG = 'add # trufflehog:ignore to the line'\n"),
+    ],
+)
+def test_suppression_marker_near_misses(path: str, text: str) -> None:
+    assert _hits("suppression-added", path, text) == []

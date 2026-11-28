@@ -3277,14 +3277,21 @@ def ignore_rules_changed(ctx: FileContext) -> Iterator[Hit]:
 
 _SUPPRESSION = re.compile(
     r"(?<![\w-])(?:codeveto-ignore|noqa|nosec|nosemgrep|nosonar|type:[ \t]?ignore"
-    r"|pyright:[ \t]?ignore|pyre-(?:ignore|fixme)|pylint:[ \t]?disable(?:-next)?"
-    r"|mypy:[ \t]?ignore-errors|eslint-disable(?:-next-line|-line)?|@ts-(?:ignore|expect-error"
-    r"|nocheck)|biome-ignore(?:-all|-start)?|deno-lint-ignore(?:-file)?"
-    r"|oxlint-disable(?:-next-line|-line)?|jshint[ \t]ignore|nolint|lint:(?:ignore|file-ignore)"
-    r"|shellcheck[ \t]+disable|hadolint[ \t]+ignore|checkov:skip|tfsec:ignore|trivy:ignore"
-    r"|gitleaks:allow|pragma:[ \t]?allowlist[ \t]+secret|yamllint[ \t]+disable)(?![\w-])",
+    r"|pyright:[ \t]?ignore|pyre-(?:ignore|fixme)|pylint:[ \t]?(?:disable(?:-next)?|skip-file)"
+    r"|mypy:[ \t]?ignore-errors|pytype:[ \t]?disable|eslint-disable(?:-next-line|-line)?"
+    r"|@ts-(?:ignore|expect-error|nocheck)|\$Flow(?:FixMe|Ignore|ExpectedError|Issue)"
+    r"|tslint:disable(?:-next-line|-line)?|biome-ignore(?:-all|-start)?"
+    r"|deno-lint-ignore(?:-file)?|oxlint-disable(?:-next-line|-line)?|jshint[ \t]ignore"
+    r"|secretlint-disable(?:-next-line|-line)?|nolint|lint:(?:ignore|file-ignore)"
+    r"|ktlint-disable|nopmd|checkstyle[:.]off|shellcheck[ \t]+disable|hadolint[ \t]+ignore"
+    r"|checkov:skip|tfsec:ignore|trivy:ignore|kics-scan[ \t]+ignore(?:-line|-block)?"
+    r"|zizmor:[ \t]?ignore|gitleaks:allow|trufflehog:ignore|ggignore"
+    r"|pragma:[ \t]?allowlist[ \t]+secret|deepcode[ \t]+ignore"
+    r"|yamllint[ \t]+disable(?:-line|-file)?|markdownlint-disable(?:-next-line|-line|-file)?"
+    r"|(?:codeql|lgtm)(?=\[))(?![\w-])",
     re.IGNORECASE,
 )
+_MARKDOWN_COMMENT = re.compile(r"<!--(?P<body>.{0,400}?)(?:-->|$)")
 _QUIET_SUPPRESSION_CLASSES = frozenset({"test", "docs", "generated", "vendored", "minified"})
 _NAMING_LINTS = frozenset({"non_snake_case", "non_camel_case_types", "non_upper_case_globals"})
 
@@ -3302,7 +3309,7 @@ _BROAD_ANNOTATION = re.compile(
 """Classes where a suppression comment with no finding next to it is only a note."""
 _CODE_SUPPRESSION = {
     "rust": re.compile(r"#!?\[[ \t]*allow[ \t]*\("),
-    "java": re.compile(r"@SuppressWarnings[ \t]*\("),
+    "java": re.compile(r"@Suppress(?:FB)?Warnings[ \t]*\("),
     "kotlin": re.compile(r"@(?:file:)?Suppress(?:Warnings)?[ \t]*\("),
 }
 
@@ -3317,8 +3324,10 @@ _CODE_SUPPRESSION = {
         "next to a CodeVeto finding, the engine reports this rule at that finding's severity "
         "(the ignore is not applied, SPEC 7.3). Every other added or edited suppression "
         "(codeveto-ignore, noqa, type: ignore, pyright: ignore, eslint-disable, @ts-ignore, "
-        "@ts-expect-error, @ts-nocheck, nolint, shellcheck disable, NOSONAR, nosec, "
-        "gitleaks:allow and similar, plus Rust #[allow(...)] and Java/Kotlin @Suppress "
+        "@ts-expect-error, @ts-nocheck, $FlowFixMe, tslint:disable, nolint, shellcheck "
+        "disable, NOSONAR, NOPMD, nosec, gitleaks:allow, trufflehog:ignore, zizmor: ignore, "
+        "codeql[...], markdownlint-disable in a Markdown HTML comment and similar, plus Rust "
+        "#[allow(...)], Java @SuppressWarnings and @SuppressFBWarnings and Kotlin @Suppress "
         "annotations) is a warning: once merged, an unchanged ignore can waive later "
         "changes to the same line. It is a note for a comment in a test, documentation, "
         "generated, vendored or minified file, and for an annotation that names specific "
@@ -3340,10 +3349,16 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
     added = ctx.added_lines
     reported: set[int] = set()
     quiet = ctx.file_class in _QUIET_SUPPRESSION_CLASSES
-    for comment in ctx.comments():
-        content = text[comment.content_start : comment.content_end]
+    bodies = [(c.content_start, c.content_end) for c in ctx.comments()]
+    if ctx.language == "markdown":
+        for number, window in ctx.changed_lines():
+            base = index.line_start(number) + window.offset
+            for m in _MARKDOWN_COMMENT.finditer(window):
+                bodies.append((base + m.start("body"), base + m.end("body")))
+    for content_start, content_end in bodies:
+        content = text[content_start:content_end]
         for m in _SUPPRESSION.finditer(content):
-            offset = comment.content_start + m.start()
+            offset = content_start + m.start()
             line = index.line_of(offset)
             if line not in added or line in reported:
                 continue

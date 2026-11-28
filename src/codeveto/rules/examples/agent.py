@@ -893,6 +893,27 @@ EXAMPLES = {
             "HINT = 'add # noqa to silence it'\n",
             note="The word inside a string literal is not a comment.",
         ),
+        bad(
+            "src/client.ts",
+            "// tslint:disable-next-line:no-any  // expect\nexport const read = (x: any) => x;\n",
+            note="TSLint's suppression comment.",
+        ),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - uses: actions/checkout@v4  # zizmor: ignore[unpinned-uses]  # expect\n",
+            note="A workflow linter's ignore comment.",
+        ),
+        good(
+            "src/table.py",
+            "# fmt: off\nGRID = [\n    1, 0,\n    0, 1,\n]\n# fmt: on\n",
+            note="A formatter directive switches no check off.",
+        ),
+        good(
+            "src/client.ts",
+            "// TSLint was replaced by ESLint in 2020.\nexport const read = (x: string) => x;\n",
+            note="Naming a linter is not suppressing it.",
+        ),
     ],
     "agent/encoded-payload": [
         bad(
