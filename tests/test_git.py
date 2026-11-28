@@ -919,12 +919,16 @@ def test_replace_refs_ignored(git_repo: GitRepo) -> None:
 
 def test_hostile_paths_become_placeholders(git_repo: GitRepo) -> None:
     git_repo.commit_files({"ok.py": "x\n"}, "base")
-    git_repo.stage_raw("evil\u202e.py".encode(), b"print('hidden')\n")
-    git_repo.stage_raw(b"line\nbreak.py", b"x = 1\n")
-    git_repo.stage_raw(b"bad\xffname", b"x = 2\n")
+    hostile = ["evil\u202e.py".encode(), b"line\nbreak.py", b"bad\xffname"]
+    for number, raw in enumerate(hostile):
+        git_repo.stage_raw(raw, b"x = %d\n" % number)
+    # Git for Windows (core.protectNTFS) drops index paths NTFS cannot hold,
+    # such as one with a control character, so count what was really staged.
+    staged = set(git_repo.run("ls-files", "-z").split(b"\0")) & set(hostile)
+    assert len(staged) == (2 if os.name == "nt" else 3)
     head = git_repo.commit("hostile paths", stage=False)
     changeset = read_commit(git_repo.path, head)
-    assert len(changeset.files) == 3
+    assert len(changeset.files) == len(staged)
     names = set()
     for change in changeset.files:
         assert change.path.startswith("/[unsupported path ")
@@ -934,7 +938,7 @@ def test_hostile_paths_become_placeholders(git_repo: GitRepo) -> None:
         assert change.issues
         assert change.new_text is None
         names.add(change.path)
-    assert len(names) == 3
+    assert len(names) == len(staged)
 
 
 # --- statuses and kinds ----------------------------------------------------------
