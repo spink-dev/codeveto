@@ -30,6 +30,16 @@ EXAMPLES = {
             "USER nobody\n",
             note="Dockerfile RUN commands are shell too; an ARG without a default is empty.",
         ),
+        bad(
+            "scripts/clean-build.sh",
+            "#!/bin/sh\n"
+            'find "$BUILD_DIR/" -mindepth 1 -delete  # expect\n'
+            'find "$CACHE_DIR"/tmp -name "*.o" -exec rm -rf {} +  # expect\n'
+            'cd "$OUT_DIR"\n'
+            "rm -rf ./*  # expect\n",
+            note="find -delete from an empty root walks /, and a cd to an empty variable "
+            "stays where it is, so the next rm empties the wrong directory.",
+        ),
         good(
             "scripts/clean.sh",
             "#!/usr/bin/env bash\n"
@@ -41,6 +51,18 @@ EXAMPLES = {
             "trap 'rm -rf \"$tmp\"' EXIT\n"
             'rm -rf "$tmp/stage"\n',
             note="set -u, ${VAR:?} and mktemp all rule out an empty value.",
+        ),
+        good(
+            "scripts/prune.sh",
+            "#!/bin/sh\n"
+            'find "${CACHE_DIR:?}/" -mindepth 1 -delete\n'
+            'find "$TMPDIR_X" -type f -delete\n'
+            'cd "$OUT_DIR" || exit 1\n'
+            "rm -rf ./*\n"
+            'cd "${WORK:?}"\n'
+            "rm -rf -- *\n",
+            note="A checked root, a bare variable root (empty means the current directory), "
+            "and cd that stops the script or cannot be empty.",
         ),
         good(
             "scripts/reset.sh",
@@ -77,6 +99,32 @@ EXAMPLES = {
             note="A variable URL into sudo (reported at the download, line 2), plain HTTP "
             "through process substitution, and sh -c over a command substitution.",
         ),
+        bad(
+            "scripts/tools.sh",
+            "#!/bin/sh\n"
+            "curl -sSL https://install.python-poetry.org | python3 -  # expect\n"
+            "curl -fsSL http://get.example.org/i.sh | timeout 60 sh  # expect\n"
+            "curl -fsSLo /tmp/i.sh https://get.example.org/i.sh && sh /tmp/i.sh  # expect\n"
+            'source /dev/stdin <<< "$(curl -fsSL http://get.example.org/env.sh)"  # expect\n',
+            note="Other interpreters, wrappers, download-then-run without a check in between, "
+            "and a here-string fed to source.",
+        ),
+        bad(
+            "Makefile",
+            "setup:\n\t@curl -fsSL http://get.example.org/i.sh | bash  # expect\n",
+            note="make runs each recipe line with sh.",
+        ),
+        bad(
+            "package.json",
+            "{\n"
+            '  "name": "app",\n'
+            '  "scripts": {\n'
+            '    "setup": "curl -fsSL http://get.example.org/i.sh | bash"\n'
+            "  }\n"
+            "}\n",
+            expect=[("package.json", 4, "new")],
+            note="npm runs scripts values with sh.",
+        ),
         good(
             "install.sh",
             "#!/bin/sh\n"
@@ -85,6 +133,20 @@ EXAMPLES = {
             'echo "${INSTALL_SHA256}  install.sh" | sha256sum -c -\n'
             "sh install.sh\n",
             note="Download, verify, then run.",
+        ),
+        good(
+            "Makefile",
+            "URL = https://get.example.org/i.sh\n"
+            "# curl $(URL) | sh\n"
+            "install:\n"
+            "\tcurl -fsSLo i.sh $(URL)\n"
+            "\tsha256sum -c i.sh.sha256\n"
+            "\tsh i.sh\n"
+            "\tcurl -fsSL https://api.example.org/v1 | python3 -m json.tool\n"
+            "\tcurl -fsSL https://api.example.org/v1 | node -e 'process.stdin.pipe(x)'\n"
+            "\tcurl -fsSL https://api.example.org/v1 | python3 tools/parse.py\n",
+            note="A comment outside a recipe, a verified download, and interpreters given "
+            "their code with -m, -e or a script file read the download as data.",
         ),
         good(
             "scripts/keys.sh",
@@ -137,12 +199,28 @@ EXAMPLES = {
             "done\n",
             note="Arguments become code: a=1;rm x runs the rm.",
         ),
+        bad(
+            "scripts/run.sh",
+            "#!/bin/sh\n"
+            'sh -c "$1"  # expect\n'
+            'bash -ec "echo $USER_INPUT"  # expect\n',
+            note="sh -c parses its command string again, like eval.",
+        ),
         good(
             "scripts/env.sh",
             "#!/bin/bash\n"
             'eval "$(ssh-agent -s)"\n'
             'eval "$(direnv hook bash)"\n',
             note="Evaluating the fixed output of a known tool is the usual idiom.",
+        ),
+        good(
+            "scripts/each.sh",
+            "#!/bin/sh\n"
+            'sh -c \'echo "$1"\' sh "$NAME"\n'
+            'bash -c "cd $HOME && make"\n'
+            'sh "$SCRIPT" --verbose\n',
+            note="A single-quoted command string gets values as arguments; HOME is always "
+            "set; running a script file is not a second parse.",
         ),
         good(
             "scripts/run.sh",
