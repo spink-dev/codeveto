@@ -25,8 +25,8 @@ Merge gate: after each B merge the orchestrator runs the full examples and corpu
 | A2b | Git intake: range, commit, staged + fixture builder | Careful | A2a | done |
 | A2c | Worktree mode and trust anchor | Heavy | A2b | done |
 | A3a | Languages, globs, lexers, yamlish, FileContext text helpers | Heavy | A2a | done |
-| A3b | Engine, discovery, redaction, example and corpus harness, reference rules | Heavy | A3a | todo |
-| A4a | Config and trust model | Heavy | A2b, A3a | todo |
+| A3b | Engine, discovery, redaction, example and corpus harness, reference rules | Heavy | A3a | done |
+| A4a | Config and trust model | Heavy | A2b, A3a | done |
 | A4b | Report, schema validator, sanitizer, renderers, CLI surface | Careful | A3b, A4a | todo |
 
 **A1 Scaffold.** Package skeleton, pyproject (hatchling, extras, dev group), smoke tests, ruff/pytest config, CI, README stub, CHANGELOG, editorconfig. Verify: `uv sync && uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run codeveto --version`, wheel contents listed.
