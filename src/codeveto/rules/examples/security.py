@@ -318,6 +318,19 @@ EXAMPLES = {
             "import yaml\n\n\ndef load(text):\n"
             "    return yaml.load(text, Loader=yaml.CSafeLoader)\n",
         ),
+        good(
+            "app/config.py",
+            "import yaml\n\ntry:\n    from yaml import CSafeLoader as Loader\n"
+            "except ImportError:\n    from yaml import SafeLoader as Loader\n\n\n"
+            "def load(text):\n    return yaml.load(text, Loader=Loader)\n",
+            note="The loader name is resolved through its imports: both are safe.",
+        ),
+        bad(
+            "app/model.py",
+            "import torch\n\n\ndef restore(path):\n"
+            '    return torch.load(path, map_location="cpu", weights_only=False)  # expect\n',
+            note="An explicit opt-out of the safe loader (PyTorch 2.6+ default) is an error.",
+        ),
     ],
     "security/tls-verification-disabled": [
         bad(
@@ -366,6 +379,22 @@ EXAMPLES = {
             "    ctx.check_hostname = False  # expect\n"
             "    return ctx\n",
             note="Host name checks off but certificates still verified: a warning.",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM debian:12\n"
+            "RUN curl -k https://downloads.example.com/tool -o /usr/local/bin/tool  # expect\n",
+            note="Dockerfile RUN commands are read like shell scripts.",
+        ),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: wget --no-check-certificate https://example.com/x.tgz  # expect\n",
+        ),
+        good(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: curl -fsSL https://example.com/x.tgz -o x.tgz\n",
         ),
     ],
     "security/jwt-verification-disabled": [
@@ -439,6 +468,13 @@ EXAMPLES = {
             "    with zipfile.ZipFile(path) as zf:\n"
             "        zf.extractall(dest)\n",
             note="zipfile strips .. and absolute names itself.",
+        ),
+        bad(
+            "app/unpack.py",
+            "import tarfile\n\n\ndef unpack(path, dest):\n"
+            "    with tarfile.open(path) as tar:\n"
+            '        tar.extractall(dest, filter="fully_trusted")  # expect\n',
+            note="fully_trusted does not filter anything.",
         ),
     ],
     "security/xss-sink": [
@@ -538,6 +574,13 @@ EXAMPLES = {
             "  }\n"
             "}\n",
         ),
+        bad(
+            "app/views.py",
+            "from django.utils.decorators import method_decorator\n"
+            "from django.views.decorators.csrf import csrf_exempt\n\n\n"
+            '@method_decorator(csrf_exempt, name="dispatch")  # expect\n'
+            "class Hook(View):\n    pass\n",
+        ),
     ],
     "security/insecure-cookie": [
         bad("app/settings.py", "SESSION_COOKIE_SECURE = False  # expect\n"),
@@ -580,6 +623,15 @@ EXAMPLES = {
             'app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])\n',
             note="A public read-only API without credentials.",
         ),
+        bad(
+            "app/main.py",
+            "app.add_middleware(\n"
+            "    CORSMiddleware,\n"
+            '    allow_origin_regex=".*",  # expect\n'
+            "    allow_credentials=True,\n"
+            ")\n",
+            note="A regex that accepts every origin is the same as *.",
+        ),
     ],
     "security/debug-enabled": [
         bad("app/settings.py", 'DEBUG = True  # expect\nALLOWED_HOSTS = ["*"]\n'),
@@ -589,6 +641,20 @@ EXAMPLES = {
         ),
         good("app/settings.py", 'DEBUG = os.environ.get("DJANGO_DEBUG") == "1"\n'),
         good("app/settings/dev.py", "DEBUG = True\n", note="Development settings."),
+        bad(
+            "src/main/resources/application.properties",
+            "server.port=8080\nmanagement.endpoints.web.exposure.include=*  # expect\n",
+            note="Every actuator endpoint, env and heapdump included, is reachable over HTTP.",
+        ),
+        bad(
+            "app/wsgi.py",
+            "from werkzeug.debug import DebuggedApplication\n\n"
+            "app.wsgi_app = DebuggedApplication(app.wsgi_app, evalex=True)  # expect\n",
+        ),
+        good(
+            "src/main/resources/application.properties",
+            "management.endpoints.web.exposure.include=health,info\n",
+        ),
     ],
     "security/weak-hash": [
         bad(
@@ -613,6 +679,12 @@ EXAMPLES = {
             "import hashlib\n\n\ndef etag(data):\n    return hashlib.sha1(data).hexdigest()\n",
             note="A checksum, not a secret.",
         ),
+        bad(
+            "app/accounts.py",
+            "from hashlib import md5\n\n\ndef hash_password(pw):\n"
+            "    return md5(pw.encode()).hexdigest()  # expect\n",
+            note="Imported names are followed.",
+        ),
     ],
     "security/insecure-random": [
         bad(
@@ -633,6 +705,11 @@ EXAMPLES = {
             "src/retry.js",
             "const delay = base * 2 ** attempt + Math.random() * 100;\n",
             note="Jitter is not a secret.",
+        ),
+        bad(
+            "app/tokens.py",
+            "import uuid\n\n\ndef session_token():\n    return uuid.uuid1().hex  # expect\n",
+            note="uuid1 is built from the clock and the MAC address.",
         ),
     ],
     "security/world-writable": [
@@ -661,6 +738,244 @@ EXAMPLES = {
             "#!/bin/sh\nset -eu\nmkdir -p /srv/shared/tmp\nchmod 1777 "
             "/srv/shared/tmp\nchmod g+w /srv/app\n",
             note="A sticky shared directory, and group write only.",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM python:3.12-slim\nCOPY . /app\nRUN chmod -R 777 /app  # expect\n",
+        ),
+        bad(
+            "app/server.py",
+            "import os\n\nos.umask(0)  # expect\n",
+            note="A umask of 0 lets later files be created world-writable: a warning.",
+        ),
+    ],
+    "security/model-remote-code": [
+        bad(
+            "app/model.py",
+            "from transformers import AutoModelForCausalLM\n\n\ndef load(model_id):\n"
+            "    return AutoModelForCausalLM.from_pretrained(model_id, trust_remote_code=True)"
+            "  # expect\n",
+            note="Whoever picks model_id picks the code that runs: an error.",
+        ),
+        bad(
+            "app/embed.py",
+            "from sentence_transformers import SentenceTransformer\n\n"
+            'enc = SentenceTransformer("nomic-ai/nomic-embed-text-v1", trust_remote_code=True)'
+            "  # expect\n",
+            note="A fixed repository without a commit pin: a warning.",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM vllm/vllm-openai:v0.6.3\n"
+            'CMD ["--model", "org/model"]\n'
+            "RUN vllm serve org/model --trust-remote-code --port 8000  # expect\n",
+        ),
+        good(
+            "app/model.py",
+            "from transformers import AutoModel\n\n"
+            'model = AutoModel.from_pretrained("org/model", trust_remote_code=True, '
+            'revision="3f1c2b7e9d0a4c5b6e8f7a9b0c1d2e3f4a5b6c7d")\n',
+            note="Pinned to a reviewed commit.",
+        ),
+        good(
+            "app/model.py",
+            "from transformers import AutoModel\n\n\ndef load(model_id):\n"
+            "    return AutoModel.from_pretrained(model_id)\n",
+        ),
+    ],
+    "security/host-key-verification-disabled": [
+        bad(
+            "app/deploy.py",
+            "import paramiko\n\n\ndef connect(host):\n"
+            "    client = paramiko.SSHClient()\n"
+            "    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # expect\n"
+            "    client.connect(host)\n",
+        ),
+        bad(
+            "internal/deploy/ssh.go",
+            "package deploy\n\n"
+            "var cfg = &ssh.ClientConfig{\n"
+            '\tUser:            "deploy",\n'
+            "\tHostKeyCallback: ssh.InsecureIgnoreHostKey(),  // expect\n"
+            "}\n",
+        ),
+        bad(
+            "scripts/deploy.sh",
+            "#!/bin/sh\nset -eu\n"
+            'rsync -e "ssh -o StrictHostKeyChecking=no" dist/ deploy@prod.example.com:/srv/  '
+            "# expect\n",
+            note="Common in deploy scripts: a warning asking for a pinned known_hosts.",
+        ),
+        good(
+            "app/deploy.py",
+            "import paramiko\n\n\ndef connect(host):\n"
+            "    client = paramiko.SSHClient()\n"
+            "    client.load_system_host_keys()\n"
+            "    client.set_missing_host_key_policy(paramiko.RejectPolicy())\n"
+            "    client.connect(host)\n",
+        ),
+        good(
+            "scripts/deploy.sh",
+            "#!/bin/sh\nset -eu\n"
+            "ssh -o StrictHostKeyChecking=accept-new deploy@prod.example.com uptime\n",
+            note="accept-new trusts on first use and still rejects changed keys.",
+        ),
+    ],
+    "security/open-database-rules": [
+        bad(
+            "firestore.rules",
+            "rules_version = '2';\n"
+            "service cloud.firestore {\n"
+            "  match /databases/{database}/documents {\n"
+            "    match /{document=**} {\n"
+            "      allow read, write: if true;  // expect\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        ),
+        bad(
+            "database.rules.json",
+            '{\n  "rules": {\n    ".read": true,  // expect\n    ".write": true  // expect\n'
+            "  }\n}\n",
+            note='".write": true is an error, ".read": true a warning.',
+        ),
+        good(
+            "firestore.rules",
+            "rules_version = '2';\n"
+            "service cloud.firestore {\n"
+            "  match /databases/{database}/documents {\n"
+            "    match /users/{userId} {\n"
+            "      allow read, write: if request.auth != null && request.auth.uid == userId;\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        ),
+        good(
+            "database.rules.json",
+            '{\n  "rules": {\n    "users": {\n      "$uid": {\n'
+            '        ".write": "auth != null && auth.uid === $uid"\n'
+            "      }\n    }\n  }\n}\n",
+        ),
+    ],
+    "security/llm-code-execution": [
+        bad(
+            "app/agent.py",
+            "from langchain_experimental.agents import create_pandas_dataframe_agent\n\n\n"
+            "def build(llm, df):\n"
+            "    return create_pandas_dataframe_agent(llm, df, allow_dangerous_code=True)"
+            "  # expect\n",
+        ),
+        bad(
+            "app/tools.py",
+            "from langchain_experimental.tools import PythonREPLTool\n\n"
+            "tools = [PythonREPLTool(), search]  # expect\n",
+        ),
+        good(
+            "app/coder.py",
+            "from autogen_ext.code_executors.docker import DockerCommandLineCodeExecutor\n\n"
+            'executor = DockerCommandLineCodeExecutor(image="python:3.12-slim", timeout=60)\n',
+        ),
+        good(
+            "app/sql.py",
+            "from langchain_community.agent_toolkits import create_sql_agent\n\n\n"
+            "def build(llm, db):\n"
+            '    return create_sql_agent(llm, db=db, agent_type="tool-calling")\n',
+        ),
+    ],
+    "security/weak-cipher": [
+        bad(
+            "app/crypto.py",
+            "from Crypto.Cipher import AES\n\n\ndef seal(key, data):\n"
+            "    return AES.new(key, AES.MODE_ECB).encrypt(data)  # expect\n",
+        ),
+        bad(
+            "src/main/java/com/acme/Crypto.java",
+            "class Crypto {\n"
+            '  Cipher cipher() throws Exception { return Cipher.getInstance("AES"); }  // expect\n'
+            "}\n",
+            note="Bare AES means AES/ECB/PKCS5Padding.",
+        ),
+        good(
+            "app/crypto.py",
+            "from Crypto.Cipher import AES\n\n\ndef seal(key, nonce, data):\n"
+            "    return AES.new(key, AES.MODE_GCM, nonce=nonce).encrypt_and_digest(data)\n",
+        ),
+        good(
+            "src/main/java/com/acme/Crypto.java",
+            "class Crypto {\n"
+            "  Cipher cipher() throws Exception {\n"
+            '    return Cipher.getInstance("AES/GCM/NoPadding");\n'
+            "  }\n"
+            "}\n",
+        ),
+    ],
+    "security/insecure-tls-version": [
+        bad(
+            "app/tls.py",
+            "import ssl\n\nctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)  # expect\n",
+        ),
+        bad(
+            "internal/client/tls.go",
+            "package client\n\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS10}  // expect\n",
+        ),
+        good("app/tls.py", "import ssl\n\nctx = ssl.create_default_context()\n"),
+        good(
+            "internal/client/tls.go",
+            "package client\n\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS12}\n",
+        ),
+    ],
+    "security/fast-password-hash": [
+        bad(
+            "app/accounts.py",
+            "import hashlib\n\n\ndef set_password(user, password):\n"
+            "    user.password_hash = hashlib.sha256(password.encode()).hexdigest()  # expect\n",
+        ),
+        bad(
+            "src/accounts.js",
+            "function hashPassword(password) {\n"
+            '  return crypto.createHash("sha256").update(password).digest("hex");  // expect\n'
+            "}\n",
+        ),
+        good(
+            "app/accounts.py",
+            "import bcrypt\n\n\ndef set_password(user, password):\n"
+            "    user.password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())\n",
+        ),
+        good(
+            "app/reset.py",
+            "import hashlib\n\n\ndef store_reset(user, token):\n"
+            "    user.password_reset_token_hash = hashlib.sha256(token.encode()).hexdigest()\n",
+            note="A random reset token, not a password.",
+        ),
+    ],
+    "security/electron-insecure-webpreferences": [
+        bad(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\n\n'
+            "const win = new BrowserWindow({\n"
+            "  webPreferences: { nodeIntegration: true, contextIsolation: false },  // expect\n"
+            "});\n",
+            note="Any script in the page can run programs: an error.",
+        ),
+        bad(
+            "src/main.ts",
+            'import { BrowserWindow } from "electron";\n\n'
+            "const win = new BrowserWindow({ webPreferences: { webSecurity: false } });"
+            "  // expect\n",
+            note="One weakened preference on its own: a warning.",
+        ),
+        good(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\nconst path = require("node:path");\n\n'
+            "const win = new BrowserWindow({\n"
+            '  webPreferences: { preload: path.join(__dirname, "preload.js"), '
+            "contextIsolation: true, sandbox: true },\n"
+            "});\n",
+        ),
+        good(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\n\n'
+            "const win = new BrowserWindow({ webPreferences: { nodeIntegration: false } });\n",
         ),
     ],
     "security/insecure-tempfile": [

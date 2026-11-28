@@ -1,0 +1,19 @@
+"""Push a release to the application hosts."""
+
+import paramiko
+
+
+def connect(host):
+    client = paramiko.SSHClient()
+    client.load_system_host_keys()
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    client.connect(host, username="deploy")
+    return client
+
+
+def release(host, version):
+    client = connect(host)
+    try:
+        client.exec_command(f"/srv/app/bin/release {int(version)}")
+    finally:
+        client.close()
