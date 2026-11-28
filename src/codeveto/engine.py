@@ -80,8 +80,9 @@ Order of work:
    its own line when code precedes it, else its line and the next. It is
    honoured only when the policy allows inline ignores, the rule is
    :func:`inline_ignorable`, the old side had the same ignore comment at the
-   paired line (a comment created around an unchanged line does not count),
-   and the covered line is not a pure insertion. Any other ignore next to a
+   paired line covering the same lines (a comment created around an
+   unchanged line does not count, nor one an edit above widened from its own
+   line to the next), and the covered line is not a pure insertion. Any other ignore next to a
    finding becomes a :class:`ProposedIgnore` and the finding stays; when
    ``agent/suppression-added`` is registered and enabled, each added or
    edited one also raises that rule at the finding's severity. When the rule
@@ -1337,14 +1338,18 @@ class _Finisher:
         found = _parse_ignores(fs.ctx)
         if found:
             old_ctx = self.review.old_context(fs)
+            # An ignore counts as unchanged only if it covered the same lines
+            # at the anchor too: an edit before it can open a block comment
+            # that turns a trailing ignore into one that also covers the next line.
             old = (
-                {(i.line, i.token, i.reason) for i in _parse_ignores(old_ctx)}
+                {(i.line, i.token, i.reason, len(i.targets)) for i in _parse_ignores(old_ctx)}
                 if old_ctx is not None
                 else set()
             )
             for ignore in found:
+                anchor_line = _old_line_of(fs.change, ignore.line)
                 changed = ignore.line in fs.change.added_lines or (
-                    (_old_line_of(fs.change, ignore.line), ignore.token, ignore.reason) not in old
+                    (anchor_line, ignore.token, ignore.reason, len(ignore.targets)) not in old
                 )
                 for target in ignore.targets:
                     table[target].append((ignore, changed))

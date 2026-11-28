@@ -233,3 +233,30 @@ def test_image_magic_under_a_non_image_name_is_not_a_benign_image() -> None:
         "web/shell.jsp": ("binary file",),
     }
     assert result.verdict is Verdict.INCOMPLETE
+
+
+# --- Inline ignores: an unchanged comment that now covers more --------------------------------
+
+
+def test_an_edit_that_widens_an_unchanged_trailing_ignore_is_not_honoured() -> None:
+    # At the anchor the ignore trails code and covers its own line only. Opening a
+    # block comment on the line above makes the same, unchanged line a comment
+    # line, which covers the next line too: the rewritten line below must not be
+    # suppressed by it.
+    reg = Registry()
+
+    @reg.rule(id="demo/w", severity="error", **_TEXT)  # type: ignore[arg-type]
+    def word(ctx: FileContext) -> Iterator[Hit]:
+        for number, text in ctx.changed_lines():
+            if "danger(" in text:
+                yield Hit(number, evidence=text.strip())
+
+    old = "x();\nfoo(); /* codeveto-ignore: demo/w -- vetted */\nsafe();\n"
+    new = "/*\nfoo(); /* codeveto-ignore: demo/w -- vetted */\ndanger(exploit());\n"
+    change = FileChange.from_texts("a.js", old, new)
+    assert 2 not in change.added_lines
+    changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+    result = review(changeset, registry=reg, policy=DefaultPolicy(allow_inline_ignores=True))
+    assert [(f.rule, f.line) for f in result.findings] == [("demo/w", 3)]
+    assert result.suppressed == () and result.verdict is Verdict.VETOED
+    assert [(p.line, p.why) for p in result.proposed_ignores] == [(2, "added-by-change")]
