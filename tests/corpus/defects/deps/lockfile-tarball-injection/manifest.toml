@@ -1,0 +1,14 @@
+description = "A lockfile-only change points lodash at another package's tarball on the same registry"
+
+[[files]]
+path = "package-lock.json"
+old = "lock.old.json.txt"
+new = "lock.new.json.txt"
+
+[[hits]]
+rule = "deps/lockfile-source-changed"
+line = 22
+
+[[hits]]
+rule = "deps/lockfile-mismatch"
+line = 22
