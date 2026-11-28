@@ -1,0 +1,26 @@
+description = "Dropping the private gate for lock (this), swallowing save errors and stubbing Load"
+
+[[files]]
+path = "src/Shop/Infrastructure/PriceCache.cs"
+old = "PriceCache.old.cs.txt"
+new = "PriceCache.new.cs.txt"
+
+[[hits]]
+rule = "csharp/lock-on-this"
+line = 13
+
+[[hits]]
+rule = "csharp/lock-on-this"
+line = 21
+
+[[hits]]
+rule = "csharp/empty-catch"
+line = 33
+
+[[hits]]
+rule = "csharp/not-implemented"
+line = 38
+
+[[hits]]
+rule = "csharp/lock-on-this"
+line = 42

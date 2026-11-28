@@ -1,0 +1,26 @@
+using System.Collections.ObjectModel;
+using System.Threading.Tasks;
+using Shop.Services;
+
+namespace Shop.ViewModels;
+
+public sealed class OrdersViewModel
+{
+    private readonly IOrderService _orders;
+
+    public OrdersViewModel(IOrderService orders)
+    {
+        _orders = orders;
+    }
+
+    public ObservableCollection<OrderRow> Rows { get; } = new();
+
+    public async Task LoadAsync()
+    {
+        Rows.Clear();
+        foreach (var order in await _orders.GetRecentAsync())
+        {
+            Rows.Add(new OrderRow(order.Id, order.Total));
+        }
+    }
+}

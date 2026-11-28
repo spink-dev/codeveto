@@ -1,0 +1,18 @@
+description = "Loading orders from the constructor turns LoadAsync into async void and blocks on two async calls"
+
+[[files]]
+path = "src/Shop/ViewModels/OrdersViewModel.cs"
+old = "OrdersViewModel.old.cs.txt"
+new = "OrdersViewModel.new.cs.txt"
+
+[[hits]]
+rule = "csharp/blocking-wait"
+line = 19
+
+[[hits]]
+rule = "csharp/async-void"
+line = 21
+
+[[hits]]
+rule = "csharp/blocking-wait"
+line = 33
