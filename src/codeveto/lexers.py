@@ -2396,6 +2396,1579 @@ def _lex_sfc(text: str, index: LineIndex) -> LexResult:
     return LexResult(tuple(spans), partial, tuple(issues[: _MAX_ISSUES + 1]), tuple(regions))
 
 
+# --- Script family: Ruby, Perl, Lua, R, Elixir, PowerShell, HCL ---------------------
+#
+# Conventions of this family (SPEC 14.2):
+#
+# - Interpolating strings (Ruby and Elixir ``#{}``, PowerShell ``$(...)``,
+#   HCL ``${}`` and ``%{}``) are frames on the stack; their code ranges are
+#   interpolations. PowerShell ``$name`` and ``${name}`` are interpolations
+#   too. Perl delimits a string before it reads what is inside, so a Perl
+#   string is one span without interpolations.
+# - ``<<ID`` heredocs (Ruby, Perl, HCL) follow the shell convention: the
+#   span is the body and ends with the delimiter line. Heredocs and here-
+#   strings with opening delimiters of their own (Elixir ``"""``,
+#   PowerShell ``@"``) are ordinary strings.
+# - Regex literals (Ruby, Perl, Elixir ``~r``) are ``regex`` spans,
+#   character literals (Ruby and Elixir ``?a``) are ``char`` spans, Ruby
+#   ``=begin`` blocks and the data after ``__END__``/``__DATA__`` are
+#   ``block`` comments, Perl POD and PowerShell comment-based help are
+#   ``doc`` comments.
+# - Where the language decides a token by what it knows at run or compile
+#   time (a Ruby local variable before ``/``, a Perl bareword before ``/``),
+#   the lexer follows the language's own rule and reports ``partial`` when
+#   that rule needs knowledge it does not have.
+
+_PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">"}
+
+
+class _QCode:
+    """A code frame: the top level, or the code of an interpolation."""
+
+    __slots__ = ("close", "depth", "fence", "fence_prev", "interp_start", "limit", "spans")
+
+    def __init__(
+        self,
+        spans: list[Span],
+        limit: int,
+        start: int,
+        *,
+        interp_start: int | None = None,
+        close: str = "}",
+        prev: str = "beg",
+    ) -> None:
+        self.spans = spans
+        self.limit = limit
+        self.interp_start = interp_start
+        self.close = close  # what ends the interpolation ("}" or ")")
+        self.depth = 0
+        # The token before a position is read back to the fence (the end of
+        # the last span); before it, ``fence_prev`` holds what came there.
+        self.fence = start
+        self.fence_prev = prev
+
+
+class _QStr:
+    """A string frame whose body may hold interpolations (or a heredoc body)."""
+
+    __slots__ = (
+        "alts",
+        "close",
+        "close_at",
+        "cstart",
+        "depth",
+        "double",
+        "esc",
+        "interp",
+        "interps",
+        "kind",
+        "limit",
+        "line_close",
+        "line_start",
+        "line_ws",
+        "multiline",
+        "nest",
+        "rx",
+        "start",
+        "suffix",
+    )
+
+    def __init__(
+        self,
+        kind: StringKind,
+        start: int,
+        cstart: int,
+        limit: int,
+        *,
+        close: str = "",
+        alts: str | None = None,
+        nest: str = "",
+        esc: str = "\\",
+        interp: str = "",
+        multiline: bool = True,
+        double: bool = False,
+        line_close: str = "",
+        suffix: re.Pattern[str] | None = None,
+        close_at: int | None = None,
+    ) -> None:
+        self.kind = kind
+        self.start = start
+        self.cstart = cstart
+        self.limit = limit  # a heredoc body ends here (its delimiter line starts)
+        self.close_at = close_at  # a heredoc's delimiter line ends here
+        self.close = close
+        # Characters that act as the first character of ``close`` (PowerShell
+        # reads typographic quotes as quotes).
+        self.alts = close[:1] if alts is None else alts
+        self.nest = nest  # an opening bracket that nests inside the body
+        self.depth = 0
+        self.esc = esc
+        self.interp = interp  # "ruby" | "ps" | "hcl" | ""
+        self.multiline = multiline
+        self.double = double  # a doubled quote is an escaped quote
+        self.line_close = line_close  # "" | "col0" | "indent"
+        self.line_start = cstart
+        self.line_ws = cstart
+        self.suffix = suffix
+        self.interps: list[Interp] = []
+        chars = self.alts + nest + esc + "\n"
+        if interp == "ruby":
+            chars += "#"
+        elif interp == "ps":
+            chars += "$"
+        elif interp == "hcl":
+            chars += "$%"
+        self.rx = _rx(chars)
+
+
+_QFrame = _QCode | _QStr
+_PEND = tuple[str, bool, bool, int, str]  # (delimiter, indented, interpolating, operator, style)
+
+
+class _ScriptLexer(_Base):
+    """Shared machinery: the frame stack, generic strings and heredoc bodies."""
+
+    style = ""  # the interpolation style of the language's strings
+    first_prev = "beg"
+
+    def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
+        super().__init__(text, start, end, index)
+        self.pending: deque[_PEND] = deque()
+
+    def run(self) -> LexResult:
+        stack: list[_QFrame] = [_QCode(self.out, self.end, self.start, prev=self.first_prev)]
+        try:
+            pos = self.begin(stack)
+            pos = self._loop(stack, pos)
+            self._finish(stack, pos, report=True)
+            for _delim, _indent, _interp, op, _style in self.pending:
+                self.issue(op, "heredoc without a body")
+            self.pending.clear()
+        except _Abort as stop:
+            self.issue(stop.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
+            self._finish(stack, stop.pos, report=False)
+        return self.result()
+
+    def begin(self, stack: list[_QFrame]) -> int:
+        return self.start
+
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        raise NotImplementedError
+
+    def _push(self, stack: list[_QFrame], frame: _QFrame, pos: int) -> None:
+        stack.append(frame)
+        if len(stack) > 2 * MAX_DEPTH + 1:
+            raise _Abort(pos)
+
+    def _loop(self, stack: list[_QFrame], pos: int) -> int:
+        while True:
+            fr = stack[-1]
+            if pos >= fr.limit:
+                if len(stack) == 1:
+                    return fr.limit
+                pos = fr.limit
+                if isinstance(fr, _QStr) and fr.close_at is not None:
+                    pos = self._close_heredoc(stack, fr)
+                    continue
+                if pos >= self.end:
+                    return pos
+                # A string or interpolation left open at the end of a heredoc body.
+                self.issue(pos, "unterminated construct in a heredoc body")
+                if isinstance(fr, _QStr):
+                    self._close_str(stack, pos, pos)
+                else:
+                    self._close_interp(stack, pos)
+                continue
+            if isinstance(fr, _QCode):
+                pos = self.code(stack, fr, pos)
+            else:
+                pos = self._string(stack, fr, pos)
+
+    def emit(self, fr: _QCode, span: Span, prev: str = "end") -> int:
+        fr.spans.append(span)
+        fr.fence = span.end
+        fr.fence_prev = prev
+        return span.end
+
+    def string(
+        self,
+        stack: list[_QFrame],
+        fr: _QCode,
+        kind: StringKind,
+        start: int,
+        cstart: int,
+        **kw: object,
+    ) -> int:
+        """Push a string frame whose body starts at ``cstart``."""
+        frame = _QStr(kind, start, cstart, fr.limit, **kw)  # type: ignore[arg-type]
+        if frame.line_close:
+            frame.line_ws = _HSPACE.match(self.text, cstart, fr.limit).end()  # type: ignore[union-attr]
+        self._push(stack, frame, start)
+        return cstart
+
+    def interp_code(self, stack: list[_QFrame], s: _QStr, start: int, close: str = "}") -> int:
+        self._push(stack, _QCode([], s.limit, start, interp_start=start, close=close), start)
+        return start
+
+    def _string(self, stack: list[_QFrame], s: _QStr, pos: int) -> int:
+        text = self.text
+        m = s.rx.search(text, pos, s.limit)
+        if m is None:
+            return s.limit
+        j = m.start()
+        c = text[j]
+        if c == "\n":
+            if not s.multiline:
+                self.issue(s.start, "unterminated string")
+                e = self.trim_cr(s.cstart, j)
+                self._close_str(stack, e, e)
+                return j
+            # A heredoc introduced before this string (or inside it) would
+            # take its body from here; sibling bodies wait their turn.
+            if self.pending and (s.close_at is None or self.pending[-1][3] > s.start):
+                self.issue(j, "string runs on past a line with a pending heredoc")
+            s.line_start = j + 1
+            if s.line_close:
+                s.line_ws = _HSPACE.match(text, j + 1, s.limit).end()  # type: ignore[union-attr]
+            return j + 1
+        if c == s.esc:
+            e = self.esc_skip(j)
+            if text[e - 1 : e] == "\n":
+                # An escaped line break still starts a line for a closing
+                # delimiter that must begin one.
+                s.line_start = e
+                if s.line_close:
+                    s.line_ws = _HSPACE.match(text, e, s.limit).end()  # type: ignore[union-attr]
+            return e
+        if c in s.alts:
+            if not text.startswith(s.close[1:], j + 1):
+                return j + 1
+            if s.line_close == "col0" and j != s.line_start:
+                return j + 1
+            if s.line_close == "indent" and j != s.line_ws:
+                return j + 1
+            if s.double and j + 1 < s.limit and text[j + 1] in s.alts:
+                return j + 2
+            if s.depth:
+                s.depth -= 1
+                return j + 1
+            end = j + len(s.close)
+            if s.suffix is not None:
+                end = s.suffix.match(text, end, self.end).end()  # type: ignore[union-attr]
+            self._close_str(stack, j, end)
+            return end
+        if c == s.nest:
+            s.depth += 1
+            return j + 1
+        return self.interp_at(stack, s, j)
+
+    def interp_at(self, stack: list[_QFrame], s: _QStr, j: int) -> int:
+        text = self.text
+        style = s.interp
+        if style == "ruby":
+            if text.startswith("#{", j):
+                return self.interp_code(stack, s, j + 2)
+            return j + 1
+        if style == "hcl":
+            if text.startswith(("$${", "%%{"), j):
+                return j + 3
+            if text.startswith("{", j + 1):
+                return self.interp_code(stack, s, j + 2)
+            return j + 1
+        return self.ps_dollar(stack, s, j)
+
+    def ps_dollar(self, stack: list[_QFrame], s: _QStr, j: int) -> int:
+        return j + 1
+
+    def close_or_nest(self, stack: list[_QFrame], fr: _QCode, c: str, pos: int) -> int:
+        """An interpolation's own brackets: ``c`` opens or closes one level."""
+        if fr.interp_start is None:
+            return pos + 1
+        if c != fr.close:
+            fr.depth += 1
+        elif fr.depth:
+            fr.depth -= 1
+        else:
+            self._close_interp(stack, pos)
+        return pos + 1
+
+    def _close_interp(self, stack: list[_QFrame], at: int) -> None:
+        fr = cast("_QCode", stack.pop())
+        owner = cast("_QStr", stack[-1])
+        start = fr.interp_start or 0
+        owner.interps.append(Interp(start, max(at, start), tuple(fr.spans)))
+
+    def _close_str(self, stack: list[_QFrame], cend: int, end: int) -> None:
+        s = cast("_QStr", stack.pop())
+        parent = cast("_QCode", stack[-1])
+        self.emit(parent, StringSpan(s.kind, s.start, end, s.cstart, cend, tuple(s.interps)))
+
+    def _close_heredoc(self, stack: list[_QFrame], s: _QStr) -> int:
+        stack.pop()
+        close = s.limit if s.close_at is None else s.close_at
+        span = StringSpan("heredoc", s.start, close, s.cstart, s.limit, tuple(s.interps))
+        self.emit(cast("_QCode", stack[-1]), span, "beg")
+        return close
+
+    def _finish(self, stack: list[_QFrame], at: int, *, report: bool) -> None:
+        while len(stack) > 1:
+            fr = stack[-1]
+            if isinstance(fr, _QStr):
+                if report:
+                    what = "heredoc" if fr.close_at is not None else "string"
+                    self.issue(fr.start, f"unterminated {what}")
+                e = max(at, fr.cstart)
+                self._close_str(stack, e, e)
+            else:
+                if report:
+                    self.issue(fr.interp_start or at, "unterminated interpolation")
+                self._close_interp(stack, at)
+
+    # Heredoc bodies ---------------------------------------------------------------
+
+    def body_end(self, body: int, limit: int, delim: str, indent: str) -> tuple[int, int] | None:
+        """``(start, end)`` of the delimiter line of a body starting at ``body``.
+
+        ``indent`` is ``""`` (the line is the delimiter), ``"lead"`` (leading
+        blanks allowed) or ``"trim"`` (blanks allowed on both sides).
+        """
+        text = self.text
+        p = body
+        while p < limit:
+            e = text.find("\n", p, limit)
+            if e < 0:
+                e = limit
+            line_end = self.trim_cr(p, e)
+            q = p
+            if indent:
+                q = _HSPACE.match(text, p, line_end).end()  # type: ignore[union-attr]
+            r = line_end
+            if indent == "trim":
+                while r > q and text[r - 1] in " \t":
+                    r -= 1
+            if r - q == len(delim) and text.startswith(delim, q):
+                return p, line_end
+            if e >= limit:
+                break
+            p = e + 1
+        return None
+
+    def layout(self, stack: list[_QFrame], fr: _QCode, nl: int, prev: str = "beg") -> int:
+        """At the line break ``nl``: lay out the next pending heredoc body."""
+        delim, indent, interp, op, style = self.pending.popleft()
+        body = nl + 1
+        found = self.body_end(body, fr.limit, delim, "lead" if indent else "")
+        if found is None:
+            self.issue(op, "unterminated heredoc")
+            cend = close = fr.limit
+        else:
+            cend, close = found
+        body = min(body, close)
+        cend = max(cend, body)
+        if not interp:
+            return self.emit(fr, StringSpan("heredoc", body, close, body, cend), prev)
+        frame = _QStr("heredoc", body, body, cend, close_at=close, interp=style)
+        self._push(stack, frame, nl)
+        fr.fence_prev = prev
+        return body
+
+
+# Lua ------------------------------------------------------------------------------------
+
+_LUA_CODE = _rx("-'\"[")
+_LUA_LONG = re.compile(r"\[(=*)\[")
+
+
+class _LuaLexer(_ScriptLexer):
+    def begin(self, stack: list[_QFrame]) -> int:
+        if self.text.startswith("#", self.start):
+            # Lua skips a first line starting with "#" (a shebang).
+            return self.emit(cast("_QCode", stack[0]), self.line_comment(self.start, 1))
+        return self.start
+
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        text, end = self.text, self.end
+        m = _LUA_CODE.search(text, pos, end)
+        if m is None:
+            return end
+        j = m.start()
+        c = text[j]
+        if c == "-":
+            if not text.startswith("--", j):
+                return j + 1
+            long = _LUA_LONG.match(text, j + 2, end)
+            if long is None:
+                return self.emit(fr, self.line_comment(j, 2))
+            closer = "]" + long.group(1) + "]"
+            close = text.find(closer, long.end(), end)
+            if close < 0:
+                self.issue(j, "unterminated block comment")
+                return self.emit(fr, CommentSpan("block", j, end, long.end(), end))
+            return self.emit(fr, CommentSpan("block", j, close + len(closer), long.end(), close))
+        if c == "[":
+            long = _LUA_LONG.match(text, j, end)
+            if long is None:
+                return j + 1
+            closer = "]" + long.group(1) + "]"
+            close = text.find(closer, long.end(), end)
+            if close < 0:
+                self.issue(j, "unterminated long string")
+                return self.emit(fr, StringSpan("raw", j, end, long.end(), end))
+            return self.emit(fr, StringSpan("raw", j, close + len(closer), long.end(), close))
+        return self._quoted(fr, j, c)
+
+    def _quoted(self, fr: _QCode, pos: int, quote: str) -> int:
+        text, end = self.text, self.end
+        rx = _rx(quote + "\\\n")
+        i = pos + 1
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                self.issue(pos, "unterminated string")
+                return self.emit(fr, StringSpan("plain", pos, end, pos + 1, end))
+            j = m.start()
+            c = text[j]
+            if c == "\\":
+                if text.startswith("z", j + 1):
+                    i = _SPACE.match(text, j + 2, end).end()  # type: ignore[union-attr]
+                else:
+                    i = self.esc_skip(j)
+                continue
+            if c == "\n":
+                self.issue(pos, "unterminated string")
+                e = self.trim_cr(pos, j)
+                return self.emit(fr, StringSpan("plain", pos, e, pos + 1, e))
+            return self.emit(fr, StringSpan("plain", pos, j + 1, pos + 1, j))
+
+
+# R --------------------------------------------------------------------------------------
+
+_R_CODE = _rx("#'\"`%")
+_R_RAW_OPEN = re.compile(r"(-*)([(\[{])")
+
+
+class _RLexer(_ScriptLexer):
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        text, end = self.text, self.end
+        m = _R_CODE.search(text, pos, end)
+        if m is None:
+            return end
+        j = m.start()
+        c = text[j]
+        if c == "#":
+            return self.emit(fr, self.line_comment(j, 1))
+        if c == "%":
+            # A user operator such as %in% or %>% runs to the next "%" on its line.
+            close = _rx("%\n").search(text, j + 1, end)
+            if close is None or text[close.start()] != "%":
+                self.issue(j, "unterminated %operator%")
+                return j + 1
+            return close.start() + 1
+        if c == "`":
+            # A backtick name is an identifier, not a string.
+            cend, e, ok = _scan_quoted(self, j + 1, "`", escapes=True, multiline=True)
+            if not ok:
+                self.issue(j, "unterminated backtick name")
+            return e
+        p = j - 1
+        if (
+            p >= self.start
+            and text[p] in "rR"
+            and (p == self.start or not (_is_word(text[p - 1]) or text[p - 1] == "."))
+        ):
+            raw = self._raw(fr, p, j, c)
+            if raw is not None:
+                return raw
+        cend, e, ok = _scan_quoted(self, j + 1, c, escapes=True, multiline=True)
+        if not ok:
+            self.issue(j, "unterminated string")
+        return self.emit(fr, StringSpan("plain", j, e, j + 1, cend))
+
+    def _raw(self, fr: _QCode, start: int, quote_at: int, quote: str) -> int | None:
+        text, end = self.text, self.end
+        m = _R_RAW_OPEN.match(text, quote_at + 1, end)
+        if m is None:
+            self.issue(start, "malformed raw string")
+            return None
+        closer = _PAIRS[m.group(2)] + m.group(1) + quote
+        close = text.find(closer, m.end(), end)
+        if close < 0:
+            self.issue(start, "unterminated raw string")
+            return self.emit(fr, StringSpan("raw", start, end, m.end(), end))
+        return self.emit(fr, StringSpan("raw", start, close + len(closer), m.end(), close))
+
+
+# HCL ------------------------------------------------------------------------------------
+
+_HCL_CODE = _rx('#/"<{}')
+_HCL_HEREDOC = re.compile(r"<<(-?)([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n")
+
+
+class _HclLexer(_ScriptLexer):
+    style = "hcl"
+
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        text = self.text
+        limit = fr.limit
+        m = _HCL_CODE.search(text, pos, limit)
+        if m is None:
+            return limit
+        j = m.start()
+        c = text[j]
+        if c == "#":
+            return self.emit(fr, self.line_comment(j, 1))
+        if c == "/":
+            if text.startswith("//", j):
+                return self.emit(fr, self.line_comment(j, 2))
+            if text.startswith("/*", j):
+                close = text.find("*/", j + 2, limit)
+                if close < 0:
+                    self.issue(j, "unterminated block comment")
+                    return self.emit(fr, CommentSpan("block", j, limit, j + 2, limit))
+                return self.emit(fr, CommentSpan("block", j, close + 2, j + 2, close))
+            return j + 1
+        if c == '"':
+            return self.string(
+                stack, fr, "plain", j, j + 1, close='"', interp="hcl", multiline=False
+            )
+        if c == "<":
+            h = _HCL_HEREDOC.match(text, j, limit)
+            if h is None:
+                return j + 1
+            body = h.end()
+            found = self.body_end(body, limit, h.group(2), "trim")
+            if found is None:
+                self.issue(j, "unterminated heredoc")
+                cend = close = limit
+            else:
+                cend, close = found
+            frame = _QStr("heredoc", body, body, cend, close_at=close, esc="", interp="hcl")
+            self._push(stack, frame, j)
+            return body
+        return self.close_or_nest(stack, fr, c, j)
+
+
+# PowerShell -------------------------------------------------------------------------------
+
+# PowerShell reads typographic quotes as quotes.
+_PS_SQ = "'\u2018\u2019\u201a\u201b"
+_PS_DQ = '"\u201c\u201d\u201e'
+_PS_CODE = _rx("#<`$()@" + _PS_SQ + _PS_DQ)
+_PS_VAR = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*:(?=[A-Za-z0-9_]))?[A-Za-z0-9_]+|[$^?]")
+_PS_HELP = re.compile(
+    r"^[ \t]*\.(?:synopsis|description|parameter|example|inputs|outputs|notes|link|component"
+    r"|role|functionality|forwardhelptargetname|forwardhelpcategory|remotehelprunspace"
+    r"|externalhelp)\b",
+    re.ASCII | re.IGNORECASE | re.MULTILINE,
+)
+
+
+class _PowerShellLexer(_ScriptLexer):
+    style = "ps"
+
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        text = self.text
+        limit = fr.limit
+        m = _PS_CODE.search(text, pos, limit)
+        if m is None:
+            return limit
+        j = m.start()
+        c = text[j]
+        if c == "`":
+            return self.esc_skip(j)  # an escaped character, or a line continuation
+        if c == "#":
+            # Inside a bare word ("a#b", a URL fragment) "#" is not a comment.
+            if j > self.start and (_is_word(text[j - 1]) or text[j - 1] in "-.:/\\"):
+                return j + 1
+            return self.emit(fr, self.line_comment(j, 1))
+        if c == "<":
+            if not text.startswith("<#", j):
+                return j + 1
+            close = text.find("#>", j + 2, limit)
+            if close < 0:
+                self.issue(j, "unterminated block comment")
+                return self.emit(fr, CommentSpan("block", j, limit, j + 2, limit))
+            kind: CommentKind = "doc" if _PS_HELP.search(text, j + 2, close) else "block"
+            return self.emit(fr, CommentSpan(kind, j, close + 2, j + 2, close))
+        if c == "$":
+            if text.startswith("{", j + 1):
+                return self._braced(j, limit)[1]
+            return j + 1
+        if c in "()":
+            return self.close_or_nest(stack, fr, c, j)
+        if c == "@":
+            q = text[j + 1 : j + 2]
+            if not q or q not in _PS_SQ + _PS_DQ:
+                return j + 1
+            h = _HSPACE.match(text, j + 2, limit).end()  # type: ignore[union-attr]
+            if text.startswith("\r\n", h):
+                h += 1
+            if h >= limit or text[h] != "\n":
+                self.issue(j, "here-string header does not end its line")
+                return j + 1
+            if q in _PS_DQ:
+                return self.string(
+                    stack,
+                    fr,
+                    "plain",
+                    j,
+                    h + 1,
+                    close=q + "@",
+                    alts=_PS_DQ,
+                    esc="`",
+                    interp="ps",
+                    line_close="col0",
+                )
+            return self.string(
+                stack, fr, "raw", j, h + 1, close=q + "@", alts=_PS_SQ, esc="", line_close="col0"
+            )
+        if c in _PS_DQ:
+            return self.string(
+                stack,
+                fr,
+                "plain",
+                j,
+                j + 1,
+                close=c,
+                alts=_PS_DQ,
+                esc="`",
+                interp="ps",
+                double=True,
+            )
+        return self.string(stack, fr, "raw", j, j + 1, close=c, alts=_PS_SQ, esc="", double=True)
+
+    def _braced(self, j: int, limit: int) -> tuple[int, int]:
+        """``${name}``: the name runs to ``}`` (a backtick escapes one character)."""
+        text = self.text
+        rx = _rx("}`")
+        i = j + 2
+        while True:
+            m = rx.search(text, i, limit)
+            if m is None:
+                self.issue(j, "unterminated ${...} variable")
+                return limit, limit
+            k = m.start()
+            if text[k] == "`":
+                i = self.esc_skip(k)
+                continue
+            return k, k + 1
+
+    def ps_dollar(self, stack: list[_QFrame], s: _QStr, j: int) -> int:
+        text = self.text
+        nxt = text[j + 1 : j + 2]
+        if nxt == "(":
+            return self.interp_code(stack, s, j + 2, ")")
+        if nxt == "{":
+            close, after = self._braced(j, s.limit)
+            s.interps.append(Interp(j + 2, max(close, j + 2)))
+            return after
+        m = _PS_VAR.match(text, j + 1, s.limit)
+        if m is None:
+            return j + 1
+        s.interps.append(Interp(j + 1, m.end()))
+        return m.end()
+
+
+# Elixir -----------------------------------------------------------------------------------
+
+_EX_CODE = _rx("#\"'~?{}")
+_EX_SIGIL = re.compile(r"~([a-z]|[A-Z][A-Z0-9]*)")
+_EX_MODIFIERS = re.compile(r"[A-Za-z0-9]*")
+
+
+class _ElixirLexer(_ScriptLexer):
+    style = "ruby"
+
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        text = self.text
+        limit = fr.limit
+        m = _EX_CODE.search(text, pos, limit)
+        if m is None:
+            return limit
+        j = m.start()
+        c = text[j]
+        if c == "#":
+            return self.emit(fr, self.line_comment(j, 1))
+        if c in "{}":
+            return self.close_or_nest(stack, fr, c, j)
+        if c == "?":
+            # "valid?" is a name; anywhere else "?" starts a character literal.
+            if (
+                j > self.start and (_is_word(text[j - 1]) or text[j - 1] in "?!")
+            ) or j + 1 >= limit:
+                return j + 1
+            e = self.esc_skip(j + 1) if text[j + 1] == "\\" else j + 2
+            e = min(e, limit)
+            return self.emit(fr, StringSpan("char", j, e, j + 1, e))
+        if c == "~":
+            return self._sigil(stack, fr, j)
+        return self._quote(stack, fr, j, j, c, "ruby", "plain", None)
+
+    def _quote(
+        self,
+        stack: list[_QFrame],
+        fr: _QCode,
+        start: int,
+        at: int,
+        q: str,
+        interp: str,
+        kind: StringKind,
+        suffix: re.Pattern[str] | None,
+    ) -> int:
+        text = self.text
+        if text.startswith(q * 3, at):
+            h = _HSPACE.match(text, at + 3, fr.limit).end()  # type: ignore[union-attr]
+            if text.startswith("\r\n", h):
+                h += 1
+            if h < fr.limit and text[h] == "\n":
+                return self.string(
+                    stack,
+                    fr,
+                    kind,
+                    start,
+                    h + 1,
+                    close=q * 3,
+                    interp=interp,
+                    line_close="indent",
+                    suffix=suffix,
+                )
+            self.issue(at, "heredoc opening does not end its line")
+        return self.string(stack, fr, kind, start, at + 1, close=q, interp=interp, suffix=suffix)
+
+    def _sigil(self, stack: list[_QFrame], fr: _QCode, j: int) -> int:
+        text = self.text
+        m = _EX_SIGIL.match(text, j, fr.limit)
+        if m is None or m.end() >= fr.limit:
+            return j + 1
+        at = m.end()
+        d = text[at]
+        name = m.group(1)
+        lower = "a" <= name[0] <= "z"
+        interp = "ruby" if lower else ""
+        kind: StringKind = "regex" if name in ("r", "R") else ("plain" if lower else "raw")
+        if d in "\"'":
+            return self._quote(stack, fr, j, at, d, interp, kind, _EX_MODIFIERS)
+        if d in "/|":
+            close = d
+        elif d in "([{<":
+            close = _PAIRS[d]
+        else:
+            return j + 1
+        return self.string(
+            stack, fr, kind, j, at + 1, close=close, interp=interp, suffix=_EX_MODIFIERS
+        )
+
+
+# Ruby -------------------------------------------------------------------------------------
+
+_NW = r"(?<![A-Za-z0-9_\x80-\U0010ffff])"  # not after an identifier character
+_NWA = r"(?![A-Za-z0-9_\x80-\U0010ffff])"  # not before one
+_RB_CODE = _rx("#'\"`/%?:<${}\n")
+_RB_FLAGS = re.compile(r"[a-z]*")
+_RB_IDENT = re.compile(r"[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*")
+_RB_OPSYM = re.compile(r"\[\]=?|<=>|===?|=~|!=|!~|\*\*|<<|>>|<=|>=|[-+]@|[-+*/%<>!~^&|`]")
+_RB_GVAR_PUNCT = frozenset("'\"`/\\;,.<>~=*$?:!@&+")
+_RB_CHAR_ESC = re.compile(
+    r"\\(?:u\{[0-9A-Fa-f \t]{1,64}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{1,2}|[0-7]{1,3}"
+    r"|(?:(?:[CM]-|c)\\?)+.|.)",
+    re.DOTALL,
+)
+_RB_BEGIN_DOC = re.compile(r"=begin(?![^ \t\r\n])")
+_RB_END_DOC = re.compile(r"^=end(?![^ \t\r\n])", re.MULTILINE)
+_RB_PERCENT: dict[str, tuple[StringKind, str]] = {
+    "q": ("raw", ""),
+    "Q": ("plain", "ruby"),
+    "w": ("raw", ""),
+    "W": ("plain", "ruby"),
+    "i": ("raw", ""),
+    "I": ("plain", "ruby"),
+    "s": ("raw", ""),
+    "x": ("plain", "ruby"),
+    "r": ("regex", "ruby"),
+}
+# Keywords after which Ruby expects an expression (EXPR_BEG/EXPR_MID), and
+# keywords that are values (EXPR_END).
+_RB_BEG = frozenset(
+    {
+        "and",
+        "begin",
+        "break",
+        "case",
+        "do",
+        "else",
+        "elsif",
+        "ensure",
+        "for",
+        "if",
+        "in",
+        "module",
+        "next",
+        "or",
+        "rescue",
+        "return",
+        "then",
+        "unless",
+        "until",
+        "when",
+        "while",
+    }
+)
+_RB_END = frozenset(
+    {"end", "self", "nil", "true", "false", "__FILE__", "__LINE__", "__ENCODING__", "redo", "retry"}
+)
+_RB_FNAME = frozenset({"def", "alias", "undef"})
+# Names a file may use as local variables: assigned, block or method
+# parameters, rescue targets, loop variables, named regex captures.
+_RB_LVAR_PATTERNS = (
+    re.compile(
+        r"(?<![A-Za-z0-9_@$:.\x80-\U0010ffff])([a-z_][A-Za-z0-9_]*)[ \t]*"
+        r"(?:\|\||&&|\*\*|<<|>>|[-+*/%|&^])?=(?![=~>])"
+    ),
+    re.compile(
+        r"^[ \t]*([a-z_][A-Za-z0-9_]*(?:[ \t]*,[ \t]*\*?[a-z_][A-Za-z0-9_]*)+)[ \t]*=(?![=~>])",
+        re.MULTILINE,
+    ),
+    re.compile(r"\|([^|\r\n]{1,300})\|"),
+    re.compile(_NW + r"def[ \t]+(?:self\.)?[A-Za-z0-9_]+[?!=]?[ \t]*\(([^)\r\n]{0,300})\)"),
+    re.compile(_NW + r"def[ \t]+(?:self\.)?[A-Za-z0-9_]+[?!]?[ \t]+([a-z_*&][^\r\n;]{0,300})"),
+    re.compile(r"=>[ \t]*([a-z_][A-Za-z0-9_]*)"),
+    re.compile(_NW + r"for[ \t]+([a-z_][A-Za-z0-9_, \t]{0,200})[ \t]in" + _NWA),
+    re.compile(r"\(\?<([a-z_][A-Za-z0-9_]*)>"),
+)
+_RB_LOWER_WORD = re.compile(r"[a-z_][A-Za-z0-9_]*")
+
+
+class _RubyLexer(_ScriptLexer):
+    style = "ruby"
+
+    def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
+        super().__init__(text, start, end, index)
+        self._lvars: frozenset[str] | None = None
+
+    def lvars(self) -> frozenset[str]:
+        if self._lvars is None:
+            names: set[str] = set()
+            for rx in _RB_LVAR_PATTERNS:
+                for m in rx.finditer(self.text, self.start, self.end):
+                    names.update(_RB_LOWER_WORD.findall(m.group(1)))
+            self._lvars = frozenset(names)
+        return self._lvars
+
+    def begin(self, stack: list[_QFrame]) -> int:
+        return self._line_start(stack, cast("_QCode", stack[0]), self.start)
+
+    def state(self, fr: _QCode, pos: int) -> tuple[str, bool]:
+        """What the token before ``pos`` leaves Ruby expecting, and whether a blank precedes.
+
+        ``beg`` (an expression), ``end`` (an operator), ``arg`` (after a method
+        name: a blank before and none after makes an argument), ``lvar`` (a
+        name the file also uses as a local variable: ambiguous), ``fname``
+        (a method name follows: ``def /``), ``class`` (``class <<``).
+        """
+        text = self.text
+        fence = fr.fence
+        k = pos - 1
+        space = False
+        while k >= fence:
+            c = text[k]
+            if c in " \t\f\v":
+                space = True
+                k -= 1
+                continue
+            if c in "\r\n":
+                b = k - 1 if c == "\r" or text[k - 1 : k] != "\r" else k - 2
+                if b >= fence and text[b] == "\\":  # a continued line
+                    space = True
+                    k = b - 1
+                    continue
+                return "beg", True
+            break
+        if k < fence:
+            return fr.fence_prev, space
+        c = text[k]
+        if c == "." and not (k > fence and text[k - 1] == "."):
+            return "fname", space
+        if _is_word(c) or (c in "?!" and k > fence and _is_word(text[k - 1])):
+            e = k + 1
+            if not _is_word(c):
+                k -= 1
+            s = k
+            while s > fence and _is_word(text[s - 1]):
+                s -= 1
+            word = text[s:e]
+            b = text[s - 1] if s > fence else ""
+            if "0" <= word[0] <= "9" or b in ("@", "$"):
+                return "end", space
+            if b == ":":
+                return ("arg" if s - 2 >= fence and text[s - 2] == ":" else "end"), space
+            if b == "." and not (s - 2 >= fence and text[s - 2] == "."):
+                return "arg", space
+            if word in _RB_BEG:
+                return "beg", space
+            if word in _RB_END:
+                return "end", space
+            if word in _RB_FNAME:
+                return "fname", space
+            if word == "class":
+                return "class", space
+            if "A" <= word[0] <= "Z" or word[-1] in "?!" or word not in self.lvars():
+                return "arg", space
+            return "lvar", space
+        if c in ")]}":
+            return "end", space
+        return "beg", space
+
+    def _ambiguous(self, pos: int, what: str) -> None:
+        self.issue(pos, f"ambiguous {what}: the name before it may be a local variable")
+
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        text = self.text
+        limit = fr.limit
+        m = _RB_CODE.search(text, pos, limit)
+        if m is None:
+            return limit
+        j = m.start()
+        c = text[j]
+        if c == "\n":
+            if self.pending:
+                return self.layout(stack, fr, j)
+            return self._line_start(stack, fr, j + 1)
+        if c == "#":
+            return self.emit(fr, self.line_comment(j, 1), "beg")
+        if c == "'":
+            return self.string(stack, fr, "raw", j, j + 1, close="'")
+        if c == '"':
+            return self.string(stack, fr, "plain", j, j + 1, close='"', interp="ruby")
+        if c in "{}":
+            return self.close_or_nest(stack, fr, c, j)
+        if c == "$":
+            if j + 1 < limit and text[j + 1] in _RB_GVAR_PUNCT:
+                fr.fence = j + 2  # $' $" $/ ... are global variables
+                fr.fence_prev = "end"
+                return j + 2
+            return j + 1
+        if c == "?" and j > self.start and _is_word(text[j - 1]):
+            return j + 1  # a method name such as "empty?"
+        st, space = self.state(fr, j)
+        nxt = text[j + 1 : j + 2]
+        blank_after = not nxt or nxt in " \t\r\n\f\v"
+        # After a method name, a blank before and none after makes an argument.
+        spaced = space and not blank_after
+        if c == "`":
+            if st == "fname":
+                return j + 1
+            return self.string(stack, fr, "plain", j, j + 1, close="`", interp="ruby")
+        if c == "/":
+            if st in ("beg", "class") or (st == "arg" and spaced and nxt != "="):
+                return self.string(
+                    stack, fr, "regex", j, j + 1, close="/", interp="ruby", suffix=_RB_FLAGS
+                )
+            if st == "lvar" and spaced and nxt != "=":
+                self._ambiguous(j, "/")
+            return j + 1
+        if c == "%":
+            return self._percent(stack, fr, j, st, spaced and nxt != "=")
+        if c == "?":
+            if st in ("end", "fname") or blank_after:
+                return j + 1
+            e = self._char_end(j)
+            if e is None:
+                return j + 1
+            if st == "lvar" and space:
+                self._ambiguous(j, "?")
+                return j + 1
+            return self.emit(fr, StringSpan("char", j, e, j + 1, e))
+        if c == ":":
+            return self._colon(stack, fr, j, st, nxt)
+        # "<": a heredoc or a shift.
+        if not text.startswith("<<", j):
+            return j + 1
+        if st in ("end", "class", "fname") or (st in ("arg", "lvar") and not space):
+            return j + 2
+        head = self._heredoc_head(j)
+        if head is None:
+            return j + 2
+        if st == "lvar":
+            self._ambiguous(j, "<<")
+            return j + 2
+        delim, indent, interp, after = head
+        self.pending.append((delim, indent, interp, j, "ruby"))
+        fr.fence = after
+        fr.fence_prev = "end"
+        return after
+
+    def _line_start(self, stack: list[_QFrame], fr: _QCode, p: int) -> int:
+        text = self.text
+        if text.startswith("=begin", p) and _RB_BEGIN_DOC.match(text, p):
+            m = _RB_END_DOC.search(text, p + 6, fr.limit)
+            if m is None:
+                self.issue(p, "unterminated =begin comment")
+                return self.emit(fr, CommentSpan("block", p, fr.limit, p + 6, fr.limit), "beg")
+            e = text.find("\n", m.start(), fr.limit)
+            e = self.trim_cr(m.start(), fr.limit if e < 0 else e)
+            return self.emit(fr, CommentSpan("block", p, e, p + 6, m.start()), "beg")
+        if len(stack) == 1 and text.startswith("__END__", p):
+            q = p + 7
+            if text.startswith("\r", q):
+                q += 1
+            if q >= self.end or text[q] == "\n":
+                return self.emit(fr, _data_span(self, p, p + 7), "beg")
+        return p
+
+    def _percent(self, stack: list[_QFrame], fr: _QCode, j: int, st: str, spaced: bool) -> int:
+        text = self.text
+        if not (st in ("beg", "class") or (st in ("arg", "lvar") and spaced)):
+            return j + 1  # the modulo operator
+        t = text[j + 1 : j + 2]
+        if t and t in _RB_PERCENT:
+            d = text[j + 2 : j + 3]
+            body = j + 3
+            kind, interp = _RB_PERCENT[t]
+        else:
+            d, body = t, j + 2
+            kind, interp = "plain", "ruby"
+        if not d or _is_word(d) or d in " \t\r\n\f\v":
+            if st in ("beg", "class") and d in (" ", "\t"):
+                self.issue(j, "% literal with a blank delimiter")
+            return j + 1
+        if st == "lvar":
+            self._ambiguous(j, "%")
+            return j + 1
+        close = _PAIRS.get(d, d)
+        return self.string(
+            stack,
+            fr,
+            kind,
+            j,
+            body,
+            close=close,
+            nest=d if close != d else "",
+            interp=interp,
+            suffix=_RB_FLAGS if kind == "regex" else None,
+        )
+
+    def _char_end(self, j: int) -> int | None:
+        """End of the ``?x`` character literal at ``j`` (``None`` for ``?ab``: a ternary)."""
+        text = self.text
+        nxt = text[j + 1]
+        if nxt == "\\":
+            m = _RB_CHAR_ESC.match(text, j + 1, self.end)
+            return j + 2 if m is None else m.end()
+        if _is_word(nxt) and j + 2 < self.end and _is_word(text[j + 2]):
+            return None
+        return j + 2
+
+    def _colon(self, stack: list[_QFrame], fr: _QCode, j: int, st: str, nxt: str) -> int:
+        text = self.text
+        if nxt == ":":
+            return j + 2
+        if st in ("end", "lvar") or not nxt or nxt in " \t\r\n\f\v#":
+            return j + 1  # a ternary or label colon
+        if nxt == '"':
+            return self.string(stack, fr, "plain", j, j + 2, close='"', interp="ruby")
+        if nxt == "'":
+            return self.string(stack, fr, "raw", j, j + 2, close="'")
+        m = _RB_OPSYM.match(text, j + 1, fr.limit)
+        if m is None:
+            return j + 1
+        fr.fence = m.end()  # an operator symbol such as :/ or :<<
+        fr.fence_prev = "end"
+        return m.end()
+
+    def _heredoc_head(self, j: int) -> tuple[str, bool, bool, int] | None:
+        text = self.text
+        i = j + 2
+        indent = text[i : i + 1] in ("~", "-")
+        if indent:
+            i += 1
+        q = text[i : i + 1]
+        if q in ("'", '"', "`"):
+            close = text.find(q, i + 1, min(self.end, i + 258))
+            if close < 0 or "\n" in text[i + 1 : close]:
+                return None
+            return text[i + 1 : close], indent, q != "'", close + 1
+        m = _RB_IDENT.match(text, i, self.end)
+        if m is None:
+            return None
+        return m.group(), indent, True, m.end()
+
+
+def _data_span(lx: _Base, start: int, marker_end: int) -> CommentSpan:
+    """The rest of the file after ``__END__``/``__DATA__``: data, a block comment."""
+    text = lx.text
+    e = lx.end
+    if e > marker_end and text[e - 1] == "\n":
+        e -= 1
+    if e > marker_end and text[e - 1] == "\r":
+        e -= 1
+    e = max(e, marker_end)
+    return CommentSpan("block", start, e, marker_end, e)
+
+
+# Perl -------------------------------------------------------------------------------------
+
+_PL_CODE = re.compile(r"[#'\"`/$*<{}\n]|" + _NW + r"(?:q[qwrx]?|m|s|tr|y)" + _NWA)
+_PL_KIND: dict[str, StringKind] = {
+    "q": "raw",
+    "qw": "raw",
+    "qq": "plain",
+    "qx": "plain",
+    "m": "regex",
+    "qr": "regex",
+    "s": "regex",
+    "tr": "plain",
+    "y": "plain",
+}
+_PL_FLAGS = re.compile(r"[A-Za-z]*")
+_PL_HEREDOC = re.compile(r"<<(~?)(?:[ \t]*([\"'`])|\\?([A-Za-z_][A-Za-z0-9_]*))")
+_PL_POD = re.compile(r"=[A-Za-z]")
+_PL_CUT = re.compile(r"^=cut(?![A-Za-z])", re.MULTILINE)
+_PL_DATA = re.compile(r"[ \t]*__(?:END|DATA)__" + _NWA)
+_PL_FORMAT = re.compile(r"[ \t]*format(?:[ \t]+[A-Za-z0-9_:]+)?[ \t]*=[ \t]*\r?\n")
+_PL_FORMAT_END = re.compile(r"^\.[ \t]*\r?$", re.MULTILINE)
+_PL_SPECIAL = frozenset("'\"`/\\;,.!@&+<>()[]^:?-=~%|0")
+# Words after which Perl expects a term (so "/" starts a regex), words after
+# which "//" is defined-or and "/" a regex, and words that are values.
+_PL_TERM = frozenset(
+    {
+        "and",
+        "or",
+        "not",
+        "xor",
+        "if",
+        "elsif",
+        "unless",
+        "while",
+        "until",
+        "foreach",
+        "for",
+        "return",
+        "split",
+        "grep",
+        "map",
+        "join",
+        "push",
+        "unshift",
+        "print",
+        "printf",
+        "say",
+        "die",
+        "warn",
+        "eq",
+        "ne",
+        "lt",
+        "gt",
+        "le",
+        "ge",
+        "cmp",
+        "x",
+        "when",
+        "sort",
+        "reverse",
+        "defined",
+        "ref",
+        "scalar",
+        "lc",
+        "uc",
+        "lcfirst",
+        "ucfirst",
+        "length",
+        "chomp",
+        "chop",
+        "chr",
+        "ord",
+        "hex",
+        "oct",
+        "int",
+        "abs",
+        "sqrt",
+        "exists",
+        "delete",
+        "each",
+        "keys",
+        "values",
+        "my",
+        "our",
+        "local",
+        "exec",
+        "system",
+        "open",
+        "close",
+        "unlink",
+        "mkdir",
+        "rmdir",
+        "sprintf",
+        "substr",
+        "index",
+        "rindex",
+        "pack",
+        "unpack",
+        "splice",
+        "eval",
+        "do",
+        "require",
+        "use",
+        "no",
+        "package",
+        "croak",
+        "confess",
+        "carp",
+        "cluck",
+        "else",
+        "last",
+        "next",
+        "redo",
+        "goto",
+        "wait",
+    }
+)
+_PL_ORDOR = frozenset({"shift", "pop", "getc", "umask"})
+_PL_VALUE = frozenset({"time", "wantarray", "__LINE__", "__FILE__", "__PACKAGE__", "__SUB__"})
+
+
+def _all_caps(word: str) -> bool:
+    return any("A" <= c <= "Z" for c in word) and all(
+        "A" <= c <= "Z" or "0" <= c <= "9" or c == "_" for c in word
+    )
+
+
+class _PerlLexer(_ScriptLexer):
+    """Perl: every quote-like construct is delimited before its body is read."""
+
+    first_prev = "stmt"
+
+    def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
+        super().__init__(text, start, end, index)
+        # For each open "{": is it a subscript or dereference ($h{...}, @{...})?
+        self.braces: list[bool] = []
+        self.sub_close = -1
+        self._crossed = -1
+
+    def begin(self, stack: list[_QFrame]) -> int:
+        return self._line_start(cast("_QCode", stack[0]), self.start)
+
+    def prev(self, fr: _QCode, pos: int) -> str:
+        """What the token before ``pos`` leaves Perl expecting.
+
+        ``stmt`` (a statement), ``beg`` (a term), ``end`` (an operator),
+        ``ordor`` (a term, but ``//`` is defined-or), ``const`` (an
+        all-capitals bareword) or ``bare`` (another bareword: Perl decides by
+        whether a subroutine of that name is known).
+        """
+        text = self.text
+        fence = fr.fence
+        k = pos - 1
+        while k >= fence and text[k] in " \t\r\n\f\v":
+            k -= 1
+        if k < fence:
+            return fr.fence_prev
+        c = text[k]
+        if _is_word(c):
+            s = k
+            while s > fence and _is_word(text[s - 1]):
+                s -= 1
+            word = text[s : k + 1]
+            # A package-qualified name: Foo::Bar::baz.
+            while s - 2 > fence and text[s - 2 : s] == "::" and _is_word(text[s - 3]):
+                s -= 2
+                while s > fence and _is_word(text[s - 1]):
+                    s -= 1
+            b = text[s - 1] if s > fence else ""
+            if b in ("$", "@", "%", "&", "*") or (b == "#" and text[s - 2 : s - 1] == "$"):
+                return "end"  # a variable
+            if b == ">" and text[s - 2 : s - 1] == "-":
+                return "end"  # a method call
+            if "0" <= word[0] <= "9":
+                return "end"
+            if word in _PL_TERM:
+                return "beg"
+            if word in _PL_ORDOR:
+                return "ordor"
+            if word in _PL_VALUE:
+                return "end"
+            return "const" if _all_caps(word) else "bare"
+        if c in ")]":
+            return "end"
+        if c == "}":
+            return "end" if k == self.sub_close else "stmt"
+        if c in ";{":
+            return "stmt"
+        return "beg"
+
+    def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
+        text, end = self.text, self.end
+        m = _PL_CODE.search(text, pos, end)
+        if m is None:
+            return end
+        j = m.start()
+        c = text[j]
+        if _is_word(c):
+            return self._quote_op(fr, j, m.group())
+        if c == "\n":
+            if self.pending:
+                return self.layout(stack, fr, j, self.prev(fr, j))
+            return self._line_start(fr, j + 1)
+        if c == "#":
+            return self.emit(fr, self.line_comment(j, 1), self.prev(fr, j))
+        if c == "$":
+            nxt = text[j + 1 : j + 2]
+            if nxt == "#":
+                return j + 2  # $#array, $#{expr}, $#$ref: never a comment
+            if nxt and nxt in _PL_SPECIAL:
+                fr.fence = j + 2  # $' $" $/ ... are variables
+                fr.fence_prev = "end"
+                return j + 2
+            return j + 1
+        if c == "*":
+            nxt = text[j + 1 : j + 2]
+            if (
+                nxt
+                and nxt in _PL_SPECIAL
+                and nxt not in "*="
+                and self.prev(fr, j) in ("beg", "stmt")
+            ):
+                fr.fence = j + 2  # *" *; ... globs of punctuation variables
+                fr.fence_prev = "end"
+                return j + 2
+            return j + 1
+        if c == "{":
+            self.braces.append(self._subscript(j))
+            return j + 1
+        if c == "}":
+            if self.braces and self.braces.pop():
+                self.sub_close = j
+            return j + 1
+        if c == "/":
+            return self._slash(fr, j)
+        if c == "<":
+            return self._angle(fr, j)
+        if c == "'" and j > self.start and _is_word(text[j - 1]) and _is_word(text[j + 1 : j + 2]):
+            self.issue(j, "' as a package separator")
+            return j + 1
+        return self._quoted(fr, j, j, c, "raw" if c == "'" else "plain")
+
+    def _subscript(self, j: int) -> bool:
+        text = self.text
+        p = text[j - 1] if j > self.start else ""
+        if p in ("}", "]", "$", "@", "%", "&", "*") or (p == ">" and text[j - 2 : j - 1] == "-"):
+            return True
+        if p == "#":
+            return text[j - 2 : j - 1] == "$"
+        if not p or not _is_word(p):
+            return False
+        s = j - 1
+        while s > self.start and _is_word(text[s - 1]):
+            s -= 1
+        return s > self.start and text[s - 1] in "$@%"
+
+    def _scan(self, i: int, d: str) -> tuple[int, bool]:
+        """The delimiter closing a body that starts at ``i`` (nested pairs counted)."""
+        text, end = self.text, self.end
+        close = _PAIRS.get(d, d)
+        nest = d if close != d else ""
+        esc = "\\" if d != "\\" else ""
+        rx = _rx(close + nest + esc + "\n")
+        depth = 0
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                return end, False
+            k = m.start()
+            c = text[k]
+            if c == "\n":
+                if self.pending and self._crossed != k:
+                    self._crossed = k
+                    self.issue(k, "string runs on past a line with a pending heredoc")
+                i = k + 1
+            elif c == esc:
+                i = self.esc_skip(k)
+            elif c == nest:
+                depth += 1
+                i = k + 1
+            elif depth:
+                depth -= 1
+                i = k + 1
+            else:
+                return k, True
+
+    def _quoted(self, fr: _QCode, start: int, at: int, d: str, kind: StringKind) -> int:
+        close, ok = self._scan(at + 1, d)
+        if not ok:
+            self.issue(start, "unterminated string")
+            return self.emit(fr, StringSpan(kind, start, close, at + 1, close))
+        e = close + 1
+        if kind == "regex":
+            e = _PL_FLAGS.match(self.text, e, self.end).end()  # type: ignore[union-attr]
+        return self.emit(fr, StringSpan(kind, start, e, at + 1, close))
+
+    def _skip_blank(self, p: int) -> int:
+        # Blanks and comments may separate an operator's parts.
+        text, end = self.text, self.end
+        p = _SPACE.match(text, p, end).end()  # type: ignore[union-attr]
+        while p < end and text[p] == "#":
+            p = _SPACE.match(text, self.eol(p), end).end()  # type: ignore[union-attr]
+        return p
+
+    def _quote_op(self, fr: _QCode, j: int, word: str) -> int:
+        text, end = self.text, self.end
+        k = j + len(word)
+        b = text[j - 1] if j > self.start else ""
+        # After a sigil, "->", "::" or "-" (a file test) the word is a name.
+        if b and b in "$@%&*:#'-":
+            return k
+        if b == ">" and text[j - 2 : j - 1] == "-":
+            return k
+        if text.startswith("::", k):
+            return k
+        p = self._skip_blank(k) if text[k : k + 1] != "#" else k
+        if p >= end:
+            return k
+        d = text[p]
+        if _is_word(d) or text.startswith("=>", p) or d in " \t\r\n\f\v":
+            return k  # a bareword: a hash key before "=>", a name
+        if d == "}":
+            q = j - 1
+            while q >= self.start and text[q] in " \t":
+                q -= 1
+            if q >= self.start and text[q] == "{":
+                return k  # a hash key: $h{s}
+        q = j - 1
+        while q >= self.start and text[q] in " \t":
+            q -= 1
+        if text[max(q - 2, self.start) : q + 1] == "sub" and (
+            q - 3 < self.start or not _is_word(text[q - 3])
+        ):
+            return k  # sub s { ... }
+        kind = _PL_KIND[word]
+        close, ok = self._scan(p + 1, d)
+        if ok and word in ("s", "tr", "y"):
+            if d in _PAIRS:
+                p2 = self._skip_blank(close + 1)
+                if p2 >= end or _is_word(text[p2]):
+                    ok = False
+                else:
+                    close, ok = self._scan(p2 + 1, text[p2])
+            else:
+                close, ok = self._scan(close + 1, d)
+        if not ok:
+            self.issue(j, f"unterminated {word} operator")
+            return self.emit(fr, StringSpan(kind, j, end, min(p + 1, end), end))
+        e = close + 1
+        if word not in ("q", "qq", "qw", "qx"):
+            e = _PL_FLAGS.match(text, e, end).end()  # type: ignore[union-attr]
+        return self.emit(fr, StringSpan(kind, j, e, p + 1, close))
+
+    def _slash(self, fr: _QCode, j: int) -> int:
+        text = self.text
+        st = self.prev(fr, j)
+        nxt = text[j + 1 : j + 2]
+        if st in ("end", "const"):
+            return j + 2 if nxt == "/" else j + 1  # division or defined-or
+        if st == "ordor" and nxt == "/":
+            return j + 2
+        if st == "bare":
+            # A known subroutine takes "/" as a regex, an unknown bareword as
+            # division: the lexer cannot know which.
+            if not nxt or nxt in " \t\r\n=/":
+                return j + 2 if nxt == "/" else j + 1
+            self.issue(j, "ambiguous /: a bareword before it")
+            return j + 1
+        return self._quoted(fr, j, j, "/", "regex")
+
+    def _angle(self, fr: _QCode, j: int) -> int:
+        text, end = self.text, self.end
+        st = self.prev(fr, j)
+        if text.startswith("<<", j):
+            m = _PL_HEREDOC.match(text, j, end)
+            if m is None or (st == "end" and not self._handle_heredoc(j, m)):
+                return j + 2  # a shift
+            indent = m.group(1) == "~"
+            if m.group(2):
+                q = m.group(2)
+                i = m.end()
+                close = text.find(q, i, min(end, i + 256))
+                if close < 0 or "\n" in text[i:close]:
+                    return j + 2
+                delim, after = text[i:close], close + 1
+            else:
+                delim, after = m.group(3), m.end()
+            self.pending.append((delim, indent, False, j, ""))
+            fr.fence = after
+            fr.fence_prev = "end"
+            return after
+        if st in ("beg", "stmt", "ordor"):
+            # <STDIN>, <$fh>, <*.c>: a readline or glob runs to ">" on its line.
+            nxt = text[j + 1 : j + 2]
+            if nxt and nxt not in " \t\r\n=<":
+                close = text.find(">", j + 1, min(end, j + 257))
+                if close >= 0 and "\n" not in text[j + 1 : close]:
+                    fr.fence = close + 1
+                    fr.fence_prev = "end"
+                    return close + 1
+        return j + 1
+
+    def _handle_heredoc(self, j: int, m: re.Match[str]) -> bool:
+        """After a value, is ``<<`` a heredoc anyway?
+
+        Shifting by a quoted string means nothing, and in ``print $fh <<EOF``
+        the variable is a filehandle.
+        """
+        text = self.text
+        if m.group(2) and text[j + 2 + len(m.group(1))] == m.group(2):
+            return True
+        k = j - 1
+        while k >= self.start and text[k] in " \t":
+            k -= 1
+        s = k
+        while s >= self.start and _is_word(text[s]):
+            s -= 1
+        if s == k or s < self.start or text[s] != "$":
+            return False
+        k = s - 1
+        while k >= self.start and text[k] in " \t":
+            k -= 1
+        e = k + 1
+        while k >= self.start and _is_word(text[k]):
+            k -= 1
+        return text[k + 1 : e] in ("print", "printf", "say")
+
+    def _line_start(self, fr: _QCode, p: int) -> int:
+        text, end = self.text, self.end
+        if p >= end:
+            return p
+        if text[p] == "=" and _PL_POD.match(text, p):
+            prev = self.prev(fr, p)
+            if prev != "stmt":
+                self.issue(p, "POD where a statement cannot start")
+            m = _PL_CUT.match(text, p) or _PL_CUT.search(text, p + 1, end)
+            e = end if m is None else self.trim_cr(m.start(), self.eol(m.start()))
+            return self.emit(fr, CommentSpan("doc", p, e, p, e), prev)
+        m = _PL_DATA.match(text, p, end)
+        if m is not None:
+            return self.emit(fr, _data_span(self, p, m.end()), "stmt")
+        m = _PL_FORMAT.match(text, p, end)
+        if m is not None and self.prev(fr, p) == "stmt":
+            body = m.end()
+            f = _PL_FORMAT_END.search(text, body, end)
+            if f is None:
+                self.issue(p, "unterminated format")
+                return self.emit(fr, StringSpan("heredoc", body, end, body, end), "stmt")
+            close = self.trim_cr(f.start(), self.eol(f.start()))
+            return self.emit(fr, StringSpan("heredoc", body, close, body, f.start()), "stmt")
+        return p
+
+
+_SCRIPT_LEXERS: dict[str, type[_ScriptLexer]] = {
+    "ruby": _RubyLexer,
+    "perl": _PerlLexer,
+    "lua": _LuaLexer,
+    "r": _RLexer,
+    "elixir": _ElixirLexer,
+    "powershell": _PowerShellLexer,
+    "hcl": _HclLexer,
+}
+
+
 # --- Dispatch ------------------------------------------------------------------------
 
 _REQUIREMENTS = re.compile(r"(?:requirements|constraints)[^/]*\.txt")
@@ -2423,6 +3996,13 @@ def family(language: str, path: str | None = None) -> str:
         "toml": "toml",
         "json": "json",
         "jsonc": "jsonc",
+        "ruby": "ruby",
+        "perl": "perl",
+        "lua": "lua",
+        "r": "r",
+        "elixir": "elixir",
+        "powershell": "powershell",
+        "hcl": "hcl",
     }.get(language, "none")
 
 
@@ -2460,6 +4040,8 @@ def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
             return _TomlLexer(text, begin, end, index).run()
         if fam == "requirements":
             return _RequirementsLexer(text, begin, end, index).run()
+        if fam in _SCRIPT_LEXERS:
+            return _SCRIPT_LEXERS[fam](text, begin, end, index).run()
         return _JsonLexer(text, begin, end, index, comments=fam == "jsonc").run()
     except Exception as exc:  # the lexer must never raise on input
         return LexResult((), True, (f"internal lexer error ({type(exc).__name__}); not lexed",))
