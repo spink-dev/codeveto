@@ -75,7 +75,14 @@ def read_responses_file(path: str | os.PathLike[str]) -> bytes:
     flags = os.O_RDONLY
     for name in ("O_NONBLOCK", "O_NOCTTY", "O_CLOEXEC", "O_BINARY"):
         flags |= getattr(os, name, 0)
-    fd = os.open(path, flags)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        # Windows refuses to open a directory (PermissionError); give the same
+        # message as the fstat check below on every platform.
+        if os.path.isdir(path):
+            raise HarnessError("the responses file is not a regular file") from None
+        raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise HarnessError("the responses file is not a regular file")
