@@ -31,7 +31,8 @@
 - `src/codeveto/cli_rules.py`, `src/codeveto/cli_explain.py` — `rules` and `explain` commands
 - `src/codeveto/cli_mcp.py`, `src/codeveto/cli_hook.py` — `mcp` and `hook` commands
 - `src/codeveto/cli_init.py`, `src/codeveto/cli_publish.py` — `init github|forgejo` (pinned templates, release-filled `ACTION_SHA`) and `publish github|forgejo`
-- `src/codeveto/cli_{packets,verify}.py` — harness AI commands (stubs until C1 merges)
+- `src/codeveto/cli_packets.py`, `src/codeveto/cli_verify.py` — harness AI steps 1 and 2
+- `src/codeveto/ai/` — AI layer (SPEC 9): `packets.py` (redacted packets, coverage gaps, IDs), `verify.py` (quote-checked findings, rejection enum), `runner.py` (budgets, concurrency, deadline), `policy.py` (report `ai` section, merge, blocking/required), `harness.py` (packets/verify as functions), `prompt.py`, `providers/` (Claude, OpenAI-compatible)
 - `src/codeveto/publish/` — untrusted-report checks, urllib HTTP client (no redirects), event reader, diff parser, sticky comment and review (`github.py`), commit status (`forgejo.py`), action bootstrap and `prepare` (`action.py`)
 - `src/codeveto/data/templates/` — workflows written by `init` (GitHub, Forgejo)
 - `src/codeveto/integrations/` — `mcp.py` stdio MCP server (launch-bound repo, revision and anchor), `mcp_ai.py` adapter to the AI harness, `hooks.py` hook install/uninstall, `prepush.py` pre-push runner
@@ -56,7 +57,7 @@
 - `src/codeveto/rules/<pack>.py` — rule packs, one file per pack (all 14: agent, ci, config, deps, docker, go, hygiene, js, python, rust, secrets, security, shell, sql, tests); `rules/config.py` is the config-file pack, unrelated to `codeveto/config.py`
 - `src/codeveto/rules/examples/` — rule examples as data, `EXAMPLES` dict per pack keyed by rule ID; `load_examples`, `example_changeset`
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
-- `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`
+- `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`, `ai-wire.schema.json`, `prompts/system.md`, `templates/`
 - `tests/test_cli_smoke.py` — CLI smoke tests
 - `tests/test_release_notes.py` — release notes script tests
 - `tests/test_globs.py`, `tests/test_languages.py`, `tests/test_lexers.py`, `tests/test_statements.py`, `tests/test_yamlish.py`, `tests/test_embedded.py` — text layer tests (random, adversarial and timing cases)
@@ -73,6 +74,7 @@
 - `tests/test_mcp.py`, `tests/test_hooks.py` — MCP conformance and stdio sessions; hook install rules, end-to-end hooks, pre-push records
 - `tests/test_action.py` (+ `actionsim.py`), `tests/test_publish_*.py` (+ `fakeforge.py`, `publishdata.py`), `tests/test_render_forge.py`, `tests/test_init.py`, `tests/test_requirements_ai.py` — action simulation, publishing against a local fake forge, SARIF/Markdown/annotation renderers, init, AI requirements sync
 - `tests/data/` — golden lexer outputs and the official SARIF 2.1.0 schema (provenance in its README)
+- `tests/test_ai_*.py`, `tests/test_snapshot.py` (+ `aidata.py`, `fakesdk.py`, `data/ai/`) — AI layer tests with fake SDKs and recorded responses (no network)
 - `tests/gitrepo.py` — builds real fixture Git repos with isolated config, fixed identity and dates
 - `tests/conftest.py` — `git_repo` and `make_git_repo` fixtures
 - `tests/test_git.py` — Git intake tests: legacy protections, hostile repos and forged objects, statuses and kinds, limits, staged mode
