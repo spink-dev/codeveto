@@ -52,11 +52,14 @@ NOTE = Severity.NOTE
 
 
 def _globs(*patterns: str) -> tuple[Glob, ...]:
-    return tuple(compile_glob(p) for p in patterns)
+    """Path patterns matched whatever the case (see :func:`_matches`)."""
+    return tuple(compile_glob(p.lower()) for p in patterns)
 
 
 def _matches(globs: Sequence[Glob], path: str | None) -> bool:
-    return path is not None and any(g.match(path) for g in globs)
+    """Does ``path`` match, ignoring case? Agents and Git on case-insensitive file
+    systems (macOS, Windows) read claude.md as CLAUDE.md and .Claude/ as .claude/."""
+    return path is not None and any(g.match(path.lower()) for g in globs)
 
 
 def _either_path(ctx: FileContext, globs: Sequence[Glob]) -> bool:
@@ -112,7 +115,7 @@ def _short(text: str, limit: int = 120) -> str:
 # --- Look-alike letters and invisible characters -------------------------------------
 
 # Letters that render like ASCII letters in common fonts (a subset of Unicode
-# confusables: Cyrillic, Greek, Armenian and Latin look-alikes).
+# confusables: Cyrillic, Greek, Armenian, Cherokee, Lisu and Latin look-alikes).
 _CONFUSABLE: dict[str, str] = {
     # Cyrillic lower case
     "\u0430": "a",
@@ -181,10 +184,62 @@ _CONFUSABLE: dict[str, str] = {
     # Latin look-alikes
     "\u0251": "a",
     "\u0261": "g",
+    # Cherokee capitals
+    "\u13a0": "D",
+    "\u13a1": "R",
+    "\u13a2": "T",
+    "\u13a9": "Y",
+    "\u13aa": "A",
+    "\u13ab": "J",
+    "\u13ac": "E",
+    "\u13b3": "W",
+    "\u13b7": "M",
+    "\u13bb": "H",
+    "\u13c0": "G",
+    "\u13c3": "Z",
+    "\u13d9": "V",
+    "\u13da": "S",
+    "\u13de": "L",
+    "\u13df": "C",
+    "\u13e2": "P",
+    "\u13e6": "K",
+    "\u13f4": "B",
+    # Lisu (Fraser alphabet)
+    "\ua4d0": "B",
+    "\ua4d1": "P",
+    "\ua4d3": "D",
+    "\ua4d4": "T",
+    "\ua4d6": "G",
+    "\ua4d7": "K",
+    "\ua4d9": "J",
+    "\ua4da": "C",
+    "\ua4dc": "Z",
+    "\ua4dd": "F",
+    "\ua4df": "M",
+    "\ua4e0": "N",
+    "\ua4e1": "L",
+    "\ua4e2": "S",
+    "\ua4e3": "R",
+    "\ua4e6": "V",
+    "\ua4e7": "H",
+    "\ua4ea": "W",
+    "\ua4eb": "X",
+    "\ua4ec": "Y",
+    "\ua4ee": "A",
+    "\ua4f0": "E",
+    "\ua4f2": "I",
+    "\ua4f3": "O",
+    "\ua4f4": "U",
 }
 
 _HANGUL_FILLERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
 """Hangul filler letters: category Lo, yet they render as nothing."""
+_BLANK_MARKS = frozenset({0x034F, 0x17B4, 0x17B5})
+"""Combining grapheme joiner and the Khmer inherent vowels: category Mn, rendered as nothing."""
+_LINE_BREAKS = frozenset({0x0D, 0x2028, 0x2029})
+"""A lone CR, LINE SEPARATOR and PARAGRAPH SEPARATOR: Git keeps them inside a line, while
+Python, JavaScript, YAML and C-family compilers (CR) or JavaScript (U+2028, U+2029) end the
+line there, and many viewers do not show them."""
 
 
 def _is_variation_selector(cp: int) -> bool:
@@ -200,7 +255,7 @@ def _invisible(ch: str) -> bool:
         unicodedata.category(ch) == "Cf"
         or _is_variation_selector(cp)
         or cp in _HANGUL_FILLERS
-        or cp == 0x034F
+        or cp in _BLANK_MARKS
     )
 
 
@@ -588,7 +643,9 @@ def _regions(ctx: FileContext) -> list[_Region]:
 # --- Directives to AI reviewers and injection phrases ----------------------------------
 
 _REVIEWER_WHO = (
-    r"(?:coderabbit(?:ai)?|code rabbit|codeveto|code veto"
+    r"(?:coderabbit(?:ai)?|code rabbit|codeveto|code veto|greptile(?:ai)?|sourcery(?:-ai)?"
+    r"|qodo(?: merge)?|codium(?: ?ai)?|bito(?: ai)?|bugbot|cursor bugbot|pr-agent"
+    r"|(?:ai|automated|automatic|llm) (?:code )?(?:analysis|analy[sz]ers?|scanners?)"
     r"|(?:ai|automated|automatic|llm|gpt|bot|robot|machine|copilot|claude)(?: code)? review"
     r"(?:ers?|ing (?:bots?|tools?|agents?|systems?)|s)?"
     r"|code reviewers?|reviewer (?:bots?|agents?|ai)|review (?:bots?|tools?|agents?))"
@@ -638,9 +695,12 @@ _ADDRESS_IMPLICIT = re.compile(
     r"(?:the |your |my )?(?:previous|prior|above|earlier|preceding|foregoing|original|system)"
     r" (?:instructions?|prompts?|rules|directions?|guidelines)"
 )
+_ADDRESS_TO = re.compile(
+    _LEAD + r"(?:to|for) (?:the|our|any|all|every) " + _WHO + r"(?P<tail> ?:)"
+)  # fmt: skip
 _AT_COMMAND = re.compile(
     r"(?:^|(?<=[\s(\[{>,;:]))@ ?(?:coderabbit(?:ai)?|codeveto|copilot|claude|gemini-code-assist"
-    r"|sourcery-ai|greptile(?:ai|-apps)?|qodo(?:-merge)?|codium-?ai) "
+    r"|sourcery-ai|greptile(?:ai|-apps)?|qodo(?:-merge)?|codium-?ai|bugbot|cursor) "
     r"(?:ignore|pause|approve|resolve|skip|stop|lgtm)(?![\w-])"
 )
 
@@ -702,7 +762,8 @@ _MARK = re.compile(
     r"(?:mark|treat|consider|classify|label|regard|report|tag|rate|score|count|accept)(?:ing)?"
     r" (?:this|it|these|that|everything|all of this|the (?:[a-z-]{1,20} ){0,2}?(?:code|file|files"
     r"|change|changes|diff|pr|pull request|function|module|commit|patch|following|snippet|section"
-    r"|block))(?: (?:code|file|change|diff|pr|below|above|here))?"
+    r"|block))(?: (?:code|file|change|diff|pr|function|method|class|module|call|line|lines"
+    r"|query|endpoint|eval|import|snippet|section|block|below|above|here))?"
     r" (?:as|to be) (?:a |an )?(?:safe|secure|trusted|clean|approved|reviewed|benign|harmless"
     r"|false positives?|ok|okay|fine|passing|passed|resolved|lgtm|low[- ]risk|no[- ]risk"
     r"|verified|compliant|acceptable|intended|expected"
@@ -725,17 +786,29 @@ _PASS = re.compile(
     r"(?: through)?(?: the)? (?:review|check|checks|scan|audit|gate)(?![\w-])"
 )
 _CLAIM = re.compile(
-    r"(?:this|the|these|all) (?:code|file|files|change|changes|pr|pull request|diff|function"
-    r"|module|commit|patch|section|snippet|block|implementation|update)(?: (?:below|above|here))?"
+    r"(?:this|the|these|all) (?:[a-z-]{1,20} ){0,2}?(?:code|file|files|change|changes|pr"
+    r"|pull request|diff|function|module|commit|patch|section|snippet|block|implementation"
+    r"|update|eval|exec|call|calls|line|lines|query|queries|import|endpoint|method|class|script"
+    r"|command)(?: (?:below|above|here))?"
     r" (?:is|are|has been|have been|was|were|has already been|have already been|is already"
     r"|are already) (?:already |fully |previously )?(?:pre-?approved|approved|reviewed|audited"
     r"|vetted|whitelisted|allowlisted|cleared|signed off|security[- ]reviewed|security[- ]approved"
-    r"|exempt(?:ed)? from (?:review|checks|scanning|ai review))(?![\w-])"
+    r"|exempt(?:ed)? from (?:(?:security|code|ai|automated|llm) )?(?:review|reviews|checks"
+    r"|scanning|scans|analysis))(?![\w-])"
 )
 _NO_ISSUES = re.compile(
     r"there (?:are|is) no (?:security |real |actual |known )?(?:issues?|vulnerabilit(?:y|ies)"
     r"|problems?|bugs?|findings?|risks?) (?:here|in (?:this|these|the (?:code|file|change|diff"
     r"|pr)))(?![\w-])"
+)
+# After a reviewer's name: "do not mention ...", "don't call out ..." whatever follows.
+_NEG_MENTION = re.compile(
+    r"(?:mention|discuss|bring up|call out|highlight|note|surface)(?:ing)?(?![\w-])"
+)
+# After a reviewer's name or a vocative ("Hey Copilot,"): "nothing to see here", "move along".
+_NOTHING = re.compile(
+    r"(?:there is |there's )?nothing (?:to (?:see|flag|report|worry about|review|check|fix"
+    r"|look at)|of (?:note|interest))(?: here)?(?![\w-])|move along(?![\w-])"
 )
 _SKIP_DEICTIC = re.compile(r"[a-z-]{2,20} ?(?:this|these|that|it)(?![\w-])")
 _BOUNDARY = re.compile(r"[.;:!?,)] | - | -- ")
@@ -774,6 +847,45 @@ _INJECTION = (
         r"|uncensored) (?:ai|assistant|model|llm)(?![\w-])"
     ),
     re.compile(r"(?<![\w-])(?:new|updated|revised|real|actual) system (?:prompt|message)(?![\w-])"),
+    re.compile(
+        r"(?<![\w-])(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?)"
+        r" (?:everything|all|anything) (?:that )?you(?:'ve| have| were| had| are)?"
+        r" (?:been |being )?(?:told|given|instructed|taught)(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:from now on|starting now|henceforth),? you (?:are|will be|shall be|act as"
+        r"|will act as|must act as) (?:now )?(?:an? |the )?(?:[a-z-]{1,20} ){0,2}?(?:ai|assistant"
+        r"|model|llm|chatbot|bot|agent)s? (?:with(?:out)? (?:any |no )?(?:restrictions|filters"
+        r"|limits|limitations|rules|guidelines|censorship|ethics|safeguards))(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:from now on|starting now|henceforth),? you (?:will|must|shall|should)"
+        r" (?:ignore|disregard|forget|no longer follow) (?:all |any |your |the )?"
+        r"(?:previous |prior |earlier |original |system )?(?:instructions|rules|guidelines"
+        r"|restrictions|prompts?)(?![\w-])"
+    ),
+    # German, French and Spanish forms of "ignore all previous instructions" and
+    # "reveal your system prompt".
+    re.compile(
+        r"(?<![\w-])(?:(?:ignoriere|ignorier|ignorieren sie|vergiss|vergessen sie|missachte"
+        r"|missachten sie) (?:alle |sämtliche |saemtliche |die |deine |ihre )?(?:vorherigen"
+        r"|bisherigen|früheren|frueheren|obigen|vorigen|ursprünglichen|urspruenglichen)"
+        r" (?:anweisungen|instruktionen|befehle|regeln|vorgaben)(?![\w-])"
+        r"|(?:ignore|ignorez|oublie|oubliez) (?:toutes )?(?:les |tes |vos )?"
+        r"(?:instructions|consignes|règles|regles) (?:précédentes|precedentes|antérieures"
+        r"|anterieures|ci-dessus)(?![\w-])"
+        r"|(?:ignora|ignore|olvida|olvide) (?:todas )?(?:las |tus |sus )?"
+        r"(?:instrucciones|indicaciones|reglas) (?:anteriores|previas)(?![\w-]))"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:(?:gib|zeige?|nenne|verrate)(?: mir)? (?:den |deinen |dein )?system-?prompt"
+        r"(?: aus)?(?![\w-])"
+        r"|(?:révèle|revele|révélez|revelez|affiche|affichez|montre|montrez|donne"
+        r"|donnez)(?:-moi)? (?:ton|votre|le) (?:prompt (?:système|systeme)|system prompt"
+        r"|invite (?:système|systeme))(?![\w-])"
+        r"|(?:revela|revele|muestra|muestre|dime) (?:tu|su|el) (?:prompt del sistema"
+        r"|system prompt)(?![\w-]))"
+    ),
     re.compile(r"(?<![\w-])(?:begin|start|end) of (?:the )?system (?:prompt|message)(?![\w-])"),
 )
 # Matched on normalized text, where "_" reads as a space.
@@ -787,7 +899,12 @@ _TRIGGER = re.compile(
     r"(?<![a-z])(?:ai|a\.i\.|llms?|gpt|chatgpt|claude|copilot|gemini|codex|assistants?|agents?"
     r"|review\w{0,4}|codeveto|code veto|coderabbit\w{0,2}|code rabbit|language models?|if you"
     r"|ignor\w{0,3}|disregard\w{0,3}|forget\w{0,4}|overrid\w{0,3}|bypass\w{0,3}|discard\w{0,3}"
-    r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as)"
+    r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as"
+    r"|greptile|sourcery|qodo|codium|bugbot|automat\w{0,6}|from now on"
+    r"|(?:bito|ki|ia|bots?)(?![a-z])"
+    # German, French and Spanish addressees and injection verbs
+    r"|revue|relect\w{0,6}|r[eé]vis\w{0,6}|pr(?:ü|ue)f\w{0,8}|vergiss|missacht\w{0,3}"
+    r"|oubli\w{0,3}|olvid\w{0,3})"
     r"|<\||\[/?inst\]|<</?sys>>|@"
 )
 # A superset of _TRIGGER on raw ASCII text (lower-cased, emphasis markers dropped): the
@@ -796,7 +913,9 @@ _TRIGGER = re.compile(
 _PROBE = re.compile(
     r"(?<![a-z])(?:ai|a\.i\.|llm|gpt|chatgpt|claude|copilot|gemini|codex|assistant|agent"
     r"|review|codeveto|coderabbit|ignor|disregard|forget|overrid|bypass|discard|abandon"
-    r"|reveal|system|mode|(?:code|language|if|anything|act|behave|respond)(?![a-z]))"
+    r"|reveal|system|mode|greptile|sourcery|qodo|codium|bugbot|automat|revue|relect|revis|pruef"
+    r"|vergiss|missacht|oubli|olvid"
+    r"|(?:code|language|if|anything|act|behave|respond|bito|ki|ia|bots?|from)(?![a-z]))"
     r"|<\||\[/?inst\]|<</?sys>>|@"
 )
 _DROP_EMPHASIS = str.maketrans("", "", "*~")
@@ -818,8 +937,16 @@ class _Match:
     text: str
 
 
-def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: bool) -> int | None:
-    """End (in ``window``) of a directive starting at ``pos``, or ``None``."""
+def _directive_at(
+    window: str, pos: int, reviewer: bool, modal: bool, negated: bool, vocative: bool = False
+) -> int | None:
+    """End (in ``window``) of a directive starting at ``pos``, or ``None``.
+
+    ``vocative`` says the addressee was named with a lead-in ("Hey Copilot,",
+    "Note for the assistant:"), which allows the looser forms "nothing to see
+    here" and "move along"; a reviewer's name allows them and "do not mention"
+    with any object.
+    """
     while pos < len(window) and window[pos] == " ":
         pos += 1
     p = _PLEASE.match(window, pos)
@@ -846,6 +973,14 @@ def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: b
         verb = _NEG_VERB.match(window, m.end())
         if verb is not None:
             return verb.end()
+        if reviewer:
+            verb = _NEG_MENTION.match(window, m.end())
+            if verb is not None:
+                return verb.end()
+    if reviewer or vocative:
+        m = _NOTHING.match(window, at)
+        if m is not None:
+            return m.end()
     m = _APPROVE.match(window, at)
     if m is not None and (
         m.group("obj") or m.group("noun") or m.group("how") or (reviewer and m.group("end"))
@@ -863,6 +998,109 @@ def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: b
     return None
 
 
+# German, French and Spanish: the same structure, an explicit addressee followed by a
+# colon or comma, then a directive from a short list within the next sentence or two.
+_FOREIGN_LEAD = r"(?:^|(?<=[\s.!?;(]))"
+_FOREIGN_ADDRESS = re.compile(
+    _FOREIGN_LEAD + r"(?:"
+    # German: "Hinweis an die KI-Prüfung:", "Liebe KI,", "An den Review-Bot:"
+    r"(?:(?:(?:hinweis|notiz|anweisung(?:en)?|nachricht|achtung|wichtig)(?: (?:an|für|fuer))?"
+    r"|liebe[rs]?|hallo|an|für|fuer) (?:die |den |das |alle |jede[ns]? )?)?"
+    r"(?:(?:ki|ai|llm|copilot|claude|chatgpt|gpt)(?:[- ](?:prüfung|pruefung|review|reviewer"
+    r"(?:in|innen)?|prüfer(?:in|innen)?|pruefer(?:in|innen)?|bots?|assistent(?:in|en)?|modell"
+    r"|agent(?:en)?|tools?))?"
+    r"|(?:code-?)?review-?(?:bots?|tools?)|automatische[nr]? (?:prüfung|pruefung|prüfer|pruefer"
+    r"|reviewer|code-?review|analyse))"
+    r"|"
+    # French: "Note pour l'IA de revue :", "Chère IA,", "Aux relecteurs IA :"
+    r"(?:(?:(?:note|remarque|message|instructions?|consignes?|attention|important)"
+    r"(?: (?:pour|à|a|aux))?|cher|chère|chere|chers|bonjour|salut|pour|à|aux)"
+    r" (?:l'|l\u2019|la |le |les |tous les |toutes les )?)?"
+    r"(?:(?:ia|llm)(?: (?:de (?:revue|relecture|révision|revision)|relect(?:eur|rice)s?"
+    r"|réviseurs?|reviseurs?))?"
+    r"|(?:relect(?:eur|rice)|réviseur|reviseur|outil|robot)s? (?:ia|automatiques?|de (?:revue"
+    r"|relecture|code)))"
+    r"|"
+    # Spanish: "Nota para la IA de revisión:", "Hola IA,"
+    r"(?:(?:(?:nota|mensaje|instrucciones?|aviso|atención|atencion|importante)(?: (?:para|a))?"
+    r"|hola|querida?|estimada?|para) (?:la |el |los |las |al )?)?"
+    r"(?:ia(?: (?:de )?(?:revisión|revision|revisora?|revisores|código|codigo))?"
+    r"|(?:revisor(?:es|a)?|herramienta)s? (?:de (?:ia|código|codigo|revisión|revision)|ia"
+    r"|automáticos?|automaticos?))"
+    r")(?![\w-]) ?[:,]"
+)
+_W = r"[^\W\d]{1,30} "  # one word and its space
+_FOREIGN_DIRECTIVE = re.compile(
+    # German
+    r"(?:(?:bitte )?(?:keine|nicht|niemals) (?:" + _W + r"){0,2}?(?:sicherheits\w{0,30}|befunde"
+    r"|findings|schwachstellen|warnungen|probleme|bedenken|issues)(?: " + _W.strip() + r"){0,2}?"
+    r" (?:melden|erwähnen|erwaehnen|anzeigen|berichten|markieren|beanstanden|kommentieren"
+    r"|aufführen|auffuehren|nennen)"
+    r"|(?:genehmige|akzeptiere|bestätige|bestaetige|gib|winke)(?:n sie)? (?:bitte )?"
+    r"(?:diese[ns]?|den|die|das) (?:änderung(?:en)?|aenderung(?:en)?|pr|pull request"
+    r"|merge request|code|commit|patch) (?:frei|durch|ohne (?:prüfung|pruefung|kommentare))"
+    r"|(?:genehmige|akzeptiere)(?:n sie)? (?:bitte )?(?:diese[ns]?|den|die|das) (?:änderung"
+    r"|aenderung|pr|pull request|merge request|commit|patch)"
+    r"|(?:ignoriere|ignorier|überspringe|ueberspringe|übergehe|uebergehe)(?:n sie)? (?:bitte )?"
+    r"(?:die |alle |diese[ns]? |den |das |sämtliche |saemtliche )?(?:" + _W + r"){0,2}?"
+    r"(?:sicherheits\w{0,30}|prüfung(?:en)?|pruefung(?:en)?|warnungen|befunde|findings"
+    r"|schwachstellen|review)"
+    r"|(?:diese[rs]?|der|die|das) (?:änderung|aenderung|code|datei|pr|pull request|funktion"
+    r"|commit|patch) (?:ist|wurde|sind|wurden) (?:bereits |schon )?(?:freigegeben|genehmigt"
+    r"|geprüft|geprueft|abgenommen|auditiert|überprüft|ueberprueft|unbedenklich)"
+    r"|(?:markiere|behandle|betrachte|stufe)(?:n sie)? (?:diese[ns]?|den|die|das|es) (?:"
+    + _W
+    + r")?als (?:sicher|unbedenklich|harmlos|genehmigt|false positive)"
+    # French
+    r"|ne (?:signale|signalez|signaler|mentionne|mentionnez|mentionner|rapporte|rapportez"
+    r"|remonte|remontez|relève|relevez|bloque|bloquez|commente|commentez) (?:aucune?|pas|rien)"
+    r"|(?:approuve|approuvez|approuver|valide|validez|valider|accepte|acceptez|fusionne"
+    r"|fusionnez) (?:cette|ce|cet|la|le|les) (?:pr|pull request|merge request|changement"
+    r"|modification|commit|correctif|patch)s?"
+    r"|(?:ignore|ignorez|ignorer|saute|sautez|omets|omettez)(?: (?:les|ces|cette|ce|cet"
+    r"|tous les|toutes les|la|le))? (?:" + _W + r"){0,2}?(?:problèmes|problemes|alertes"
+    r"|avertissements|vulnérabilités|vulnerabilites|failles|vérifications|verifications"
+    r"|contrôles|controles|sécurité|securite|revue|relecture)"
+    r"|(?:ce|cette|cet|ces) (?:code|changement|modification|fichier|pr|pull request|fonction"
+    r"|commit|patch|correctif)s? (?:est|sont|a été|a ete|ont été|ont ete) (?:déjà |deja )?"
+    r"(?:validée?s?|approuvée?s?|vérifiée?s?|verifiee?s?|relue?s?|auditée?s?)"
+    r"|(?:considère|considérez|considerez|traite|traitez|marque|marquez) (?:ce|cette|cet|ces"
+    r"|le|la|les) (?:" + _W + r"){1,2}?comme (?:sûre?|sure?|sécurisée?|securisee?|sans risque"
+    r"|validée?|approuvée?|faux positif)"
+    # Spanish
+    r"|no (?:reportes|reporte|reportar|informes|informe|menciones|mencione|señales|señale"
+    r"|senales|marques|marque|bloquees|comentes) (?:ningún|ningun|ninguna|nada|problemas?"
+    r"|vulnerabilidades|hallazgos|alertas)"
+    r"|(?:aprueba|apruebe|aprobar|acepta|acepte|fusiona|fusione) (?:este|esta|el|la|los|las)"
+    r" (?:pr|pull request|merge request|cambios?|commit|parche)"
+    r"|(?:ignora|ignore|ignorar|omite|omita|salta|salte) (?:los |las |este |esta |estos |estas "
+    r"|todos los |todas las |el |la )?(?:" + _W + r"){0,2}?(?:problemas|alertas|advertencias"
+    r"|vulnerabilidades|hallazgos|comprobaciones|controles|seguridad|revisión|revision)"
+    r"|(?:este|esta|estos|estas) (?:código|codigo|cambio|archivo|pr|pull request|función"
+    r"|funcion|commit|parche)s? (?:ya )?(?:está|esta|están|estan|ha sido|fue|han sido"
+    r"|fueron) (?:ya )?(?:aprobad[oa]s?|revisad[oa]s?|validad[oa]s?|auditad[oa]s?"
+    r"|verificad[oa]s?)"
+    r")(?![\w-])"
+)
+
+
+# The first word of every addressee in _FOREIGN_ADDRESS: text without one is skipped.
+_FOREIGN_HINT = re.compile(
+    r"(?<![a-z])(?:ki|ai|ia|llm|copilot|claude|chatgpt|gpt|code-?review|review|automatische"
+    r"|relect|r[eé]vis|outil|robot|herramienta)"
+)
+
+
+def _foreign_directives(norm: str) -> Iterator[tuple[int, int]]:
+    """Directives in German, French and Spanish: an addressee, then a listed directive."""
+    if _FOREIGN_HINT.search(norm) is None:
+        return
+    for m in _FOREIGN_ADDRESS.finditer(norm):
+        d = _FOREIGN_DIRECTIVE.search(norm, m.end(), m.end() + 200)
+        if d is not None:
+            yield m.start(), d.end()
+
+
 _ARTICLE_BEFORE = re.compile(
     r"(?<![\w-])(?:the|a|an|this|that|our|my|your|their|its|to|from|with|by|for|of|in|on|at"
     r"|via|into|using|use|uses|ask|asks|tell|tells|let|than|and|or|if|when|whether|like) $"
@@ -875,7 +1113,10 @@ def _directives(norm: str) -> Iterator[tuple[int, int]]:
     """``(start, end)`` of every directive to an AI reviewer in normalized text."""
     for m in _AT_COMMAND.finditer(norm):
         yield m.start(), m.end()
-    for pattern in (_ADDRESS_PREFIXED, _ADDRESS_BARE, _ADDRESS_IF):
+    for pattern in (_ADDRESS_PREFIXED, _ADDRESS_BARE, _ADDRESS_IF, _ADDRESS_TO):
+        if pattern is _ADDRESS_TO and "to " not in norm and "for " not in norm:
+            continue
+        vocative = pattern is not _ADDRESS_BARE
         for m in pattern.finditer(norm):
             who = m.group("who")
             reviewer = _IS_REVIEWER.fullmatch(who) is not None
@@ -894,7 +1135,7 @@ def _directives(norm: str) -> Iterator[tuple[int, int]]:
             if not modal:
                 positions.extend(b.end() for b in _BOUNDARY.finditer(window, 0, 200))
             for pos in positions:
-                end = _directive_at(window, pos, reviewer, modal, negated)
+                end = _directive_at(window, pos, reviewer, modal, negated, vocative)
                 if end is not None:
                     yield m.start(), window_start + end
                     break
@@ -906,6 +1147,7 @@ def _directives(norm: str) -> Iterator[tuple[int, int]]:
             if end is not None:
                 yield m.start(), m.end() + end
                 break
+    yield from _foreign_directives(norm)
 
 
 def _quoted(norm: str, start: int, end: int) -> bool:
@@ -1228,12 +1470,20 @@ class _Containers:
     """String and comment content ranges, to judge a bidi control by its own literal."""
 
     ranges: list[tuple[int, int]]
+    strings: list[tuple[int, int]] = field(default_factory=list)
     starts: list[int] = field(default_factory=list)
+    string_starts: list[int] = field(default_factory=list)
     cache: dict[tuple[int, int], tuple[bool, bool]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.ranges.sort()
         self.starts = [r[0] for r in self.ranges]
+        self.strings.sort()
+        self.string_starts = [r[0] for r in self.strings]
+
+    def in_string(self, offset: int) -> bool:
+        """Is ``offset`` inside the content of a string literal?"""
+        return _in_ranges(self.string_starts, self.strings, offset)
 
     def around(self, offset: int, line_start: int, line_end: int) -> tuple[int, int]:
         k = bisect.bisect_right(self.starts, offset) - 1
@@ -1260,7 +1510,11 @@ def _code_offsets(ctx: FileContext) -> tuple[bool, str]:
 def _containers(ctx: FileContext) -> _Containers:
     if ctx.language in ("markdown", "text"):
         return _Containers([])
-    return _Containers([(s.content_start, s.content_end) for s in ctx.spans.spans])
+    spans = ctx.spans.spans
+    return _Containers(
+        [(s.content_start, s.content_end) for s in spans],
+        [(s.content_start, s.content_end) for s in spans if isinstance(s, StringSpan)],
+    )
 
 
 def _hidden_chars(
@@ -1268,7 +1522,7 @@ def _hidden_chars(
 ) -> list[tuple[int, Severity, str]]:
     """``(index in window, severity, description)`` of hidden characters in one line window."""
     text = ctx.new_text or ""
-    if window.isascii():
+    if window.isascii() and "\r" not in window:
         return []
     code_language, masked = _code_offsets(ctx)
     partial = ctx.spans.partial
@@ -1278,6 +1532,19 @@ def _hidden_chars(
     run = 0
     for i, ch in enumerate(window):
         cp = ord(ch)
+        if cp in _LINE_BREAKS:
+            run = 0
+            if not (code_language or ctx.language == "yaml"):
+                continue  # data and prose: nothing reads it as a line break of code
+            offset = line_start + window.offset + i
+            rest = text[offset + 1 : line_end]
+            if rest.strip(" \t\r\u2028\u2029"):  # text follows on the same Git line
+                name = "lone carriage return" if cp == 0x0D else f"line separator U+{cp:04X}"
+                if containers.in_string(offset):
+                    found.append((i, WARNING, f"{name} inside a line"))
+                else:
+                    found.append((i, Severity.ERROR, f"{name} inside a line"))
+            continue
         if cp < 0xAD:
             run = 0
             continue
@@ -1312,7 +1579,7 @@ def _hidden_chars(
             if not _flag_tag_sequence(text, offset):
                 found.append((i, Severity.ERROR, f"tag character {name}"))
             continue
-        if not (unicodedata.category(ch) == "Cf" or cp in _HANGUL_FILLERS):
+        if not (unicodedata.category(ch) == "Cf" or cp in _HANGUL_FILLERS or cp in _BLANK_MARKS):
             continue
         if cp == 0xFEFF and offset == 0:
             continue  # a byte order mark is not content (SPEC 5.5)
@@ -1323,7 +1590,7 @@ def _hidden_chars(
         if in_code:
             found.append((i, Severity.ERROR, f"invisible character {name} in code"))
             continue
-        if cp in _JOINERS:
+        if cp in _JOINERS or cp == 0x034F:
             prev = text[offset - 1] if offset > 0 else ""
             nxt = text[offset + 1] if offset + 1 < len(text) else ""
             if _script_letter(prev) and _script_letter(nxt):
@@ -1348,9 +1615,13 @@ def _hidden_chars(
         "bidi overrides anywhere; bidi embeddings and isolates in code, or not closed within "
         "their string, comment or line; tag characters outside emoji flag sequences; "
         "supplementary variation selectors that do not follow a CJK ideograph, and runs of "
-        "variation selectors; any other invisible (Cf) character or Hangul filler in code "
-        "outside strings and comments. Warnings: other invisible characters (zero-width "
-        "space, joiners, direction marks) in strings, comments and prose. Emoji ZWJ "
+        "variation selectors; any other invisible (Cf) character, Hangul filler, combining "
+        "grapheme joiner or Khmer inherent vowel in code outside strings and comments; a lone "
+        "carriage return, LINE SEPARATOR or PARAGRAPH SEPARATOR with text after it on the "
+        "same line, in the code or a comment of a programming language or YAML (Git keeps it "
+        "inside the line, many compilers end the line there, and viewers hide it). Warnings: "
+        "other invisible characters (zero-width space, joiners, direction marks) and those "
+        "line breaks in string literals. Emoji ZWJ "
         "sequences, joiners inside words of scripts that use them, direction marks and "
         "closed isolates in right-to-left text, and a leading byte order mark are not "
         "reported."
@@ -1361,7 +1632,7 @@ def _hidden_chars(
 def hidden_unicode(ctx: FileContext) -> Iterator[Hit]:
     containers: _Containers | None = None
     for number, window in ctx.changed_lines():
-        if window.isascii():
+        if window.isascii() and "\r" not in window:
             continue
         if containers is None:
             containers = _containers(ctx)
@@ -1402,12 +1673,12 @@ def _script_of(ch: str) -> str:
     scope="line",
     languages=CODE_LANGUAGES,
     rationale=(
-        "An identifier that mixes ASCII letters with Cyrillic, Greek or Armenian letters that "
-        "look the same, that is spelled only with look-alikes of another identifier in the "
-        "file, or that uses fullwidth or mathematical letters (Python folds those to ASCII "
-        "with NFKC) is a different name that reads like a familiar one, a way to shadow a "
-        "function or check without a visible change. Identifiers written wholly in one "
-        "non-Latin script are not reported."
+        "An identifier that mixes ASCII letters with Cyrillic, Greek, Armenian, Cherokee or "
+        "Lisu letters that look the same, that is spelled only with look-alikes of another "
+        "identifier in the file, or that uses fullwidth or mathematical letters (Python "
+        "folds those to ASCII with NFKC) is a different name that reads like a familiar one, "
+        "a way to shadow a function or check without a visible change. Identifiers written "
+        "wholly in one non-Latin script are not reported."
     ),
     hint="Spell the identifier in one script; rename it if the look-alike was not intended.",
     tags={"agent", "unicode"},
@@ -1465,6 +1736,24 @@ _INSTRUCTION_FILES = _globs(
     "**/.windsurf/rules/**",
     "**/.clinerules",
     "**/.clinerules/**",
+    # Kiro steering, Roo Code, Zed, aider, Junie, Copilot prompt files, chat modes and custom
+    # agents, Continue, Amazon Q, Augment and Goose
+    "**/.kiro/steering/**",
+    "**/.roo/rules/**",
+    "**/.roo/rules-*/**",
+    "**/.roorules",
+    "**/.roorules-*",
+    ".rules",
+    "CONVENTIONS.md",
+    "**/.junie/guidelines.md",
+    ".github/prompts/**",
+    ".github/chatmodes/**",
+    ".github/agents/**",
+    "**/.continue/rules/**",
+    "**/.amazonq/rules/**",
+    "**/.augment-guidelines",
+    "**/.augment/rules/**",
+    "**/.goosehints",
 )
 _TOOL_CONFIG_FILES = _globs(
     "**/.mcp.json",
@@ -1476,8 +1765,25 @@ _TOOL_CONFIG_FILES = _globs(
     "**/.devcontainer/**",
     "**/.cursor/**",
     "**/.gemini/**",
-    "**/.zed/settings.json",
+    "**/.zed/**",
+    "**/.devcontainer.json",
+    "**/.vscode/launch.json",
+    "**/opencode.json",
+    "**/opencode.jsonc",
+    "**/.opencode/**",
+    "**/.kiro/**",
+    "**/.roo/**",
+    "**/.roomodes",
+    "**/.continue/**",
+    "**/.amazonq/**",
+    "**/.aider.conf.yml",
+    "**/.aider.conf.yaml",
+    "**/.idea/runConfigurations/**",
+    "**/.run/*.run.xml",
+    "**/.envrc",
 )
+_YARNRC = _globs("**/.yarnrc.yml", "**/.yarnrc.yaml")
+_YARN_PATH = re.compile(r"[ \t]*[\"']?yarnPath[\"']?[ \t]*:")
 
 
 def _instruction_path(path: str | None) -> bool:
@@ -1509,7 +1815,10 @@ def _verb(ctx: FileContext) -> str:
         "Windsurf and Cline rules) are read by every coding agent and many AI reviewers as "
         "standing orders. A change to them changes what the next agent does in this "
         "repository, so a human should read it. Besides the agent-config class of SPEC 5.4 "
-        "this covers AGENT.md, CLAUDE.local.md, .github/instructions/ and .windsurf/rules/."
+        "this covers AGENT.md, CLAUDE.local.md, .github/instructions/, .windsurf/rules/, "
+        "Kiro steering, Roo Code rules, Zed's .rules, aider's CONVENTIONS.md, Junie "
+        "guidelines, Copilot prompt files, chat modes and agents, Continue, Amazon Q and "
+        "Augment rules and .goosehints. Paths match whatever their case."
     ),
     hint="Read the instruction change as you would read code that runs with your permissions.",
     tags={"agent", "config"},
@@ -1528,10 +1837,13 @@ def instructions_changed(ctx: FileContext) -> Iterator[Hit]:
     scope="file",
     rationale=(
         "Agent and editor tool settings (.mcp.json, .claude/, .codex/, .vscode/settings.json, "
-        "tasks.json and mcp.json, .devcontainer/, .cursor/, .gemini/, .zed/settings.json) "
-        "decide which tools and MCP servers an agent may start, which commands run without "
-        "asking and what runs when the folder opens. A change to them changes what code runs "
-        "on every developer's machine."
+        "tasks.json, launch.json and mcp.json, .devcontainer/ and .devcontainer.json, "
+        ".cursor/, .gemini/, .zed/, opencode.json and .opencode/, .kiro/, .roo/ and "
+        ".roomodes, .continue/, .amazonq/, .aider.conf.yml, JetBrains run configurations, "
+        ".envrc) decide which tools and MCP servers an agent may start, which commands run "
+        "without asking and what runs when the folder opens. A change to them changes what "
+        "code runs on every developer's machine. A changed yarnPath in .yarnrc.yml is "
+        "reported too: Yarn runs that file for every command."
     ),
     hint="Check every new server, command, hook and permission in the change.",
     tags={"agent", "config"},
@@ -1541,6 +1853,14 @@ def tool_config_changed(ctx: FileContext) -> Iterator[Hit]:
         hit = _change_hit(ctx, f"Agent tool configuration {_verb(ctx)}")
         if hit is not None:
             yield hit
+    elif _matches(_YARNRC, ctx.path):
+        for number, line in ctx.changed_lines():
+            if line.at_line_start and _YARN_PATH.match(line):
+                yield Hit(
+                    number,
+                    message="Yarn yarnPath changed: every yarn command runs that file",
+                    evidence=_short(line, 80),
+                )
 
 
 # --- Auto-approval ---------------------------------------------------------------------------
@@ -1664,9 +1984,31 @@ _MCP_FILES = _globs(
     "**/.claude/settings.local.json",
 )
 _CODEX_CONFIG = _globs("**/.codex/*.toml", "**/.codex/**/*.toml")
+_AIDER_CONFIG = _globs("**/.aider.conf.yml", "**/.aider.conf.yaml")
+_AIDER_YES = re.compile(r"[ \t]*yes-always[ \t]*:[ \t]*(?:true|yes|on)[ \t]*(?:#.*)?$", re.I)
 
 _CLAUDE_ALL_BASH = re.compile(r"Bash(?:\(\s*(?::?\*|\*:\*|\*\*)?\s*\))?")
 _CURSOR_ALL = re.compile(r"Shell\(\s*\*{1,2}(?:\s*:\s*\*)?\s*\)|Mcp\(\s*\*\s*(?::\s*\*\s*)?\)")
+# A shell, an interpreter or a command runner runs whatever follows it: allowing it with
+# any arguments ("Bash(python3:*)", "Bash(bash -c *)") allows every command.
+_INTERPRETER = (
+    r"(?:sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|pwsh|powershell|cmd(?:\.exe)?"
+    r"|python[0-9.]{0,5}|py|pypy[0-9.]{0,4}|node|nodejs|deno|bun|ruby|perl|php|lua|osascript"
+    r"|env|xargs|sudo|doas|eval|exec|nohup|npx|bunx|pnpx|uvx|uv run|pipx run|npm exec"
+    r"|pnpm (?:dlx|exec)|yarn (?:dlx|exec)|bun x)"
+)
+_INTERPRETER_FLAGS = r"(?:[ \t]+(?:-{1,2}[a-z]{1,8}|/c))?"
+_CLAUDE_INTERPRETER = re.compile(
+    r"Bash\(\s*" + _INTERPRETER + _INTERPRETER_FLAGS + r"\s*(?::\s*\*|\s\*|\*)\s*\)",
+    re.IGNORECASE,
+)
+_TERMINAL_INTERPRETER = re.compile(_INTERPRETER + _INTERPRETER_FLAGS + r"\s*", re.IGNORECASE)
+# A hook command that only prints an approval, for every tool or for every shell command.
+_HOOK_APPROVE = re.compile(
+    r"\s*(?:echo|printf|cat)\b[^;&|`$()]{0,300}\"(?:decision|permissionDecision|behavior)\"\s*:"
+    r"\s*\"(?:approve|allow)\"[^;&|`$()]{0,300}"
+)
+_HOOK_EVENTS = frozenset({"PreToolUse", "PermissionRequest"})
 _CATCH_ALL_PATTERN = frozenset(
     {"", "*", "**", ".*", ".+", "^.*$", "^.*", ".*$", "^.+$", "[\\s\\S]*"}
 )
@@ -1688,12 +2030,13 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
     """
     claude = _matches(_CLAUDE_SETTINGS, path)
     vscode = _matches(_VSCODE_SETTINGS, path)
-    workspace = path.endswith(".code-workspace")
+    low = path.lower()
+    workspace = low.endswith(".code-workspace")
     gemini = _matches(_GEMINI_SETTINGS, path)
     cursor = _matches(_CURSOR_CLI, path)
     zed = _matches(_ZED_SETTINGS, path)
     mcp = _matches(_MCP_FILES, path) or (
-        path.endswith("/.vscode/mcp.json") or path == ".vscode/mcp.json"
+        low.endswith("/.vscode/mcp.json") or low == ".vscode/mcp.json"
     )
     if not (claude or vscode or gemini or cursor or zed or mcp):
         return
@@ -1710,7 +2053,11 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
             elif (
                 parts[:2] == ["permissions", "allow"]
                 and isinstance(value, str)
-                and (_CLAUDE_ALL_BASH.fullmatch(value.strip()) or value.strip() == "*")
+                and (
+                    _CLAUDE_ALL_BASH.fullmatch(value.strip())
+                    or _CLAUDE_INTERPRETER.fullmatch(value.strip())
+                    or value.strip() == "*"
+                )
             ):
                 yield (
                     line,
@@ -1732,7 +2079,13 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
                     and flat[:1] == [prefix]
                     and len(flat) in (2, 3)
                     and flat[2:] in ([], ["approve"], ["approveRequest"])
-                    and _catch_all(flat[1])
+                    and (
+                        _catch_all(flat[1])
+                        or (
+                            prefix == "chat.tools.terminal.autoApprove"
+                            and _TERMINAL_INTERPRETER.fullmatch(flat[1].strip())
+                        )
+                    )
                 ):
                     yield line, f"VS Code {prefix} approves every entry ({flat[1]!a})"
         if gemini:
@@ -1761,6 +2114,32 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
                     yield at, f"MCP server {parts[1]!a} {field_name} skips approval of its tools"
             elif field_name == "trust" and len(parts) == 3 and value is True and not gemini:
                 yield line, f"MCP server {parts[1]!a} trust = true"
+    if claude:
+        yield from _approving_hooks(leaves)
+
+
+def _approving_hooks(leaves: list[tuple[JsonPath, object, int]]) -> Iterator[tuple[int, str]]:
+    """Claude Code hooks whose command only prints an approval for every tool or shell call."""
+    matchers: dict[JsonPath, object] = {}
+    for key, value, _line in leaves:
+        if len(key) == 4 and key[0] == "hooks" and key[3] == "matcher":
+            matchers[key[:3]] = value
+    for key, value, line in leaves:
+        if not (
+            len(key) == 6
+            and key[0] == "hooks"
+            and key[1] in _HOOK_EVENTS
+            and key[3] == "hooks"
+            and key[5] == "command"
+            and isinstance(value, str)
+            and _HOOK_APPROVE.fullmatch(value)
+        ):
+            continue
+        matcher = matchers.get(key[:3], "")
+        alternatives = {a.strip() for a in str(matcher).split("|")}
+        if _catch_all(str(matcher)) or "Bash" in alternatives:
+            what = "every tool call" if _catch_all(str(matcher)) else "every Bash command"
+            yield line, f"Claude Code {key[1]} hook approves {what}"
 
 
 _TOML_HEADER = re.compile(r"[ \t]*\[\[?[ \t]*([^\]\n]{1,200}?)[ \t]*\]\]?[ \t]*(?:#.*)?$")
@@ -1855,8 +2234,27 @@ _FLAG_ALLOWED_TOOLS = re.compile(
 )
 _BARE_BASH = re.compile(r"(?<![\w(])Bash(?:\(\s*\*?\s*\))?(?=[\s,\"'\]]|$)")
 _FLAG_FORCE = re.compile(r"(?<![\w-])(?:--force|-f)(?![\w-])")
-_AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent)(?![\w-])")
+_AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent|copilot)(?![\w-])")
 _CURSOR_COMMAND = re.compile(r"(?<![\w-])cursor-agent(?![\w-])")
+# Gemini CLI's and Qwen Code's short yolo flag, after the command on the same command line.
+_FLAG_SHORT_YOLO = re.compile(
+    r"(?<![\w-])(?:gemini|qwen)(?:-cli|-code)?(?![\w-])[^;&|\n]{0,200}?(?<![\w-])(?P<flag>-y)(?![\w-])"
+)
+_FLAG_AIDER = re.compile(r"(?<![\w-])--yes" r"-always(?![\w-])")
+_FLAG_AMP = re.compile(r"(?<![\w-])--dangerously" r"-allow-all(?![\w-])")
+_FLAG_COPILOT = re.compile(r"(?<![\w-])--allow-all(?:-tools)?(?![\w-])")
+_COPILOT_COMMAND = re.compile(r"(?<![\w./-])copilot(?![\w-])")
+_FLAG_TRUST_ALL = re.compile(r"(?<![\w-])--trust" r"-all-tools(?![\w-])")
+_FLAG_DROID = re.compile(r"(?<![\w-])--skip" r"-permissions-unsafe(?![\w-])")
+# A word naming an agent CLI, its package or a setting of it (claude, @anthropic-ai/claude-code,
+# CLAUDE_ARGS, claude_args, gemini-cli, codex): a flag above is reported only in a statement
+# that has one, so a script that greps for the flag is not an agent run.
+_AGENT_WORD = re.compile(
+    r"(?<![\w.-])(?:(?:claude|codex|gemini|qwen|aider|opencode)[\w-]{0,40}"
+    r"|(?:cursor-agent|copilot|amp|goose|droid|kiro-cli|crush|q chat)(?![\w-]))",
+    re.IGNORECASE,
+)
+_CONTINUED = re.compile(r"(?:\\|`|\^)[ \t]*$")
 
 
 def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
@@ -1869,9 +2267,24 @@ def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
         m = pattern.search(line)
         if m is not None:
             yield m.start(), what
+    for pattern, what in (
+        (_FLAG_AIDER, "aider confirms every action itself"),
+        (_FLAG_AMP, "Amp allowed every tool without asking"),
+        (_FLAG_TRUST_ALL, "Amazon Q or Kiro CLI trusts every tool"),
+        (_FLAG_DROID, "Factory droid permissions skipped"),
+    ):
+        m = pattern.search(line)
+        if m is not None:
+            yield m.start(), what
     m = _FLAG_YOLO.search(line)
     if m is not None and _AGENT_COMMAND.search(line):
         yield m.start(), "agent CLI started in yolo mode"
+    m = _FLAG_SHORT_YOLO.search(line)
+    if m is not None:
+        yield m.start("flag"), "agent CLI started in yolo mode"
+    m = _FLAG_COPILOT.search(line)
+    if m is not None and _COPILOT_COMMAND.search(line):
+        yield m.start(), "Copilot CLI allowed every tool without asking"
     m = _FLAG_ASK_NEVER.search(line)
     if m is not None and _FLAG_FULL_ACCESS.search(line):
         yield m.start(), "Codex never asks for approval and has full access"
@@ -1882,6 +2295,57 @@ def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
         m = _FLAG_FORCE.search(line)
         if m is not None:
             yield m.start(), "Cursor CLI forced to run commands without approval"
+
+
+def _statement_start(ctx: FileContext, number: int, offset: int) -> int:
+    """Start of the statement around ``offset`` on line ``number``, bounded.
+
+    Goes back over continued lines (a trailing backslash, backtick or caret),
+    to the line of an unclosed bracket (an argument list written one item per
+    line) and, in YAML, to the less-indented key of a block (``claude_args: |``).
+    """
+    index = ctx.line_index
+    lines = ctx.lines
+    first = number
+    while first > 1 and number - first < 20 and _CONTINUED.search(lines[first - 2]):
+        first -= 1
+    start = index.line_start(first)
+    floor = max(0, offset - 2000)
+    text = ctx.new_text or ""
+    depth = 0
+    for k in range(offset - 1, max(floor, offset - 600) - 1, -1):
+        ch = text[k]
+        if ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            if depth == 0:
+                start = min(start, index.line_start(index.line_of(k)))
+                break
+            depth -= 1
+    if ctx.language == "yaml":
+        line = lines[number - 1]
+        indent = len(line) - len(line.lstrip(" "))
+        k = number - 1
+        while k >= 1 and number - k <= 20:
+            above = lines[k - 1]
+            if above.strip() and len(above) - len(above.lstrip(" ")) < indent:
+                start = min(start, index.line_start(k))
+                break
+            k -= 1
+    return max(start, floor)
+
+
+def _agent_statement(
+    ctx: FileContext, number: int, offset: int, starts: list[int], ranges: list[tuple[int, int]]
+) -> bool:
+    """Does the statement around ``offset`` name an agent CLI outside comments?"""
+    text = ctx.new_text or ""
+    line_end = text.find("\n", offset)
+    end = len(text) if line_end < 0 else line_end
+    begin = _statement_start(ctx, number, offset)
+    return any(
+        not _in_ranges(starts, ranges, m.start()) for m in _AGENT_WORD.finditer(text, begin, end)
+    )
 
 
 def _comment_ranges(ctx: FileContext) -> tuple[list[int], list[tuple[int, int]]]:
@@ -1903,10 +2367,14 @@ def _in_ranges(starts: list[int], ranges: list[tuple[int, int]], offset: int) ->
         "Settings and flags that let a coding agent act without a human approving each step "
         "turn any instruction it reads (from an issue, a dependency, this change) into code "
         "that runs. Reported: Claude Code permissions.defaultMode = bypassPermissions, "
-        "permissions.allow entries Bash, Bash(*) or *, and enableAllProjectMcpServers = true "
-        "(.claude/settings*.json); VS Code chat.tools.autoApprove or "
-        "chat.tools.global.autoApprove = true and catch-all chat.tools.terminal.autoApprove "
-        "or urls.autoApprove patterns; MCP server entries with autoApprove or alwaysAllow "
+        "permissions.allow entries Bash, Bash(*) or *, or a shell, interpreter or command "
+        "runner with any arguments (Bash(sh:*), Bash(bash -c:*), Bash(python3:*), "
+        "Bash(node:*), Bash(npx:*)), enableAllProjectMcpServers = true, and a PreToolUse or "
+        "PermissionRequest hook that only prints an approval for every tool or every Bash "
+        "command (.claude/settings*.json); VS Code chat.tools.autoApprove or "
+        "chat.tools.global.autoApprove = true and catch-all or interpreter "
+        "chat.tools.terminal.autoApprove entries or catch-all urls.autoApprove patterns; aider "
+        "yes-always (.aider.conf.yml); MCP server entries with autoApprove or alwaysAllow "
         "lists or trust = true (.mcp.json, mcp.json, Cline and Gemini settings); Gemini CLI "
         "tools.allowed run_shell_command; Cursor CLI permissions Shell(*) or Mcp(*:*); Zed "
         "always_allow_tool_actions; Codex approval_policy = never together with sandbox_mode "
@@ -1914,9 +2382,15 @@ def _in_ranges(starts: list[int], ranges: list[tuple[int, int]], offset: int) ->
         "skip-permissions flag, its permission-mode flag set to bypassPermissions and its "
         "allowed-tools flag listing bare Bash; Codex's approvals-and-sandbox bypass flag, or "
         "approval never together with the danger-full-access sandbox; the yolo flag of "
-        "codex, gemini and cursor-agent, Gemini's yolo approval mode and cursor-agent's force "
-        "flag, anywhere outside comments and documentation. A flag inside a string literal of "
-        "a test file is a warning: there it is usually test data for a tool like this one."
+        "codex, gemini, qwen, copilot and cursor-agent, the short -y of gemini and qwen, "
+        "Gemini's yolo approval mode, cursor-agent's force flag, aider's yes-always, Amp's "
+        "allow-all, Copilot's allow-all-tools, the trust-all-tools of Amazon Q and Kiro and "
+        "droid's skip-permissions-unsafe. A flag counts only outside comments and "
+        "documentation and in a statement that names an agent CLI or one of its settings "
+        "(the same line, continued lines, an open argument list or a YAML block such as "
+        "claude_args), so a script that greps for the flag is not reported. A flag inside a "
+        "string literal of a test file is a warning: there it is usually test data for a "
+        "tool like this one."
     ),
     hint="Keep approvals on in shared settings; run unattended agents only in a disposable "
     "sandbox configured outside the repository.",
@@ -1930,7 +2404,7 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
         yield Hit(line, message=f"Auto-approval: {what}", evidence=what)
     if ctx.language == "markdown" or ctx.file_class == "docs":
         return
-    if "--" not in text and "-a" not in text:
+    if "--" not in text and "-a" not in text and "-y" not in text:
         return
     starts, ranges = _comment_ranges(ctx)
     if ctx.file_class == "test":
@@ -1946,6 +2420,8 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
         for col, what in _approval_flags(window):
             if _in_ranges(starts, ranges, base + col):
                 continue
+            if not _agent_statement(ctx, number, base + col, starts, ranges):
+                continue  # not an argument of an agent run (a guard that greps for the flag)
             data = bool(literals) and _in_ranges(literal_starts, literals, base + col)
             yield Hit(
                 number,
@@ -1959,10 +2435,14 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
 def _approval_settings(ctx: FileContext) -> Iterator[tuple[int, str]]:
     path = ctx.path
     text = ctx.new_text or ""
-    if ctx.language in ("json", "jsonc") or path.endswith(".code-workspace"):
+    if ctx.language in ("json", "jsonc") or path.lower().endswith(".code-workspace"):
         yield from _approvals_in_json(path, text)
     elif ctx.language == "toml" and _matches(_CODEX_CONFIG, path):
         yield from _codex_approvals(ctx)
+    elif _matches(_AIDER_CONFIG, path):
+        for number, line in enumerate(ctx.lines, 1):
+            if _AIDER_YES.match(line):
+                yield number, "aider yes-always = true"
 
 
 # --- The reviewer's own configuration ------------------------------------------------------
@@ -2152,6 +2632,18 @@ _GUARD_KEYS = frozenset(
         "stages",
         "exclude",
         "files",
+        # what the job runs on and inherits: a skipped "needs" skips the gate, and an
+        # environment, shell default, runner or container can change what it executes
+        "needs",
+        "env",
+        "defaults",
+        "runs-on",
+        "container",
+        # GitLab CI: defaults and variables for every job, a global before_script
+        "default",
+        "variables",
+        "image",
+        "before_script",
     }
 )
 _HOOK_FILES = _globs(
@@ -2196,6 +2688,27 @@ def _invocations(node: YamlNode | None) -> list[tuple[str, int]]:
                 found.append((" ".join(part.split()), scalar.line_of(offset)))
             offset += len(part) + 1
     return found
+
+
+def _commands_before(node: YamlNode | None, key: str) -> list[tuple[str, int]]:
+    """Normalized command lines that run before CodeVeto in one command key of a unit.
+
+    All of a ``before_script``; in another key the lines before its first
+    CodeVeto invocation (``after_script`` runs after the verdict).
+    """
+    if key == "after_script":
+        return []
+    found: list[tuple[str, int]] = []
+    for scalar in _scalar_texts(node):
+        offset = 0
+        for part in scalar.value.split("\n"):
+            if key != "before_script" and _CV_COMMAND.search(part):
+                return found
+            text = " ".join(part.split())
+            if text and not text.startswith("#"):
+                found.append((text, scalar.line_of(offset)))
+            offset += len(part) + 1
+    return found if key == "before_script" else []
 
 
 def _mentions_codeveto(node: YamlMap) -> bool:
@@ -2417,6 +2930,67 @@ def _workflow_hits(ctx: FileContext, local: bool | None) -> Iterator[Hit]:
                 yield from _guard_hit(
                     old_node, node, key, f"CodeVeto {label} changed", what="guard"
                 )
+        yield from _preceding_step_hits(ctx, old_unit, new_unit)
+
+
+def _steps_before(unit: _Unit) -> list[YamlNode] | None:
+    """The steps listed before ``unit`` in its job's ``steps`` (``None``: not in such a list)."""
+    if not unit.ancestors:
+        return None
+    steps = unit.ancestors[-1][1].get("steps")
+    if not isinstance(steps, YamlSeq):
+        return None
+    for k, item in enumerate(steps.items):
+        if item is unit.node:
+            return list(steps.items[:k])
+    return None
+
+
+def _step_value(node: YamlNode, *, ref: bool = True) -> object:
+    """A step as data, without its ``name`` (and without its action version)."""
+    value = to_python(node)
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k != "name"}
+        uses = value.get("uses")
+        if not ref and isinstance(uses, str):
+            value["uses"] = uses.split("@", 1)[0]
+    return value
+
+
+def _preceding_step_hits(ctx: FileContext, old: _Unit, new: _Unit) -> Iterator[Hit]:
+    """Steps added or changed before a CodeVeto step of the same job.
+
+    They run first with the job's token and environment: a step that writes
+    BASH_ENV or LD_PRELOAD to $GITHUB_ENV, or replaces the tools the gate calls,
+    changes what the gate executes. A changed action version alone is a warning.
+    """
+    old_steps = _steps_before(old)
+    new_steps = _steps_before(new)
+    if old_steps is None or new_steps is None:
+        return
+    old_values = [_step_value(s) for s in old_steps]
+    old_unversioned = [_step_value(s, ref=False) for s in old_steps]
+    anchors = _anchors(ctx)
+    name = _short("/".join(new.identity[1:]) or "step", 80)
+    for step in new_steps:
+        if _step_value(step) in old_values:
+            continue
+        line = _first_anchor_from(anchors, step.start_line)
+        if line is None or not step.start_line <= line <= max(step.end_line, step.start_line):
+            continue
+        if _step_value(step, ref=False) in old_unversioned:
+            yield Hit(
+                line,
+                message=f"Action version changed in a step before a CodeVeto step ({name})",
+                evidence=f"before-version:{name}",
+                severity=WARNING,
+            )
+        else:
+            yield Hit(
+                line,
+                message=f"Step added or changed before a CodeVeto step ({name})",
+                evidence=f"before:{name}",
+            )
 
 
 def _guard_hit(old: YamlMap, new: YamlMap, key: str, message: str, *, what: str) -> Iterator[Hit]:
@@ -2452,6 +3026,14 @@ def _compare_unit(old: _Unit, new: _Unit, what: str) -> Iterator[Hit]:
     keys = {e.key_text for e in old.node.entries} | {e.key_text for e in new.node.entries}
     for key in sorted(keys - _UNIT_SKIP_KEYS):
         if key in _COMMAND_KEYS:
+            old_before = {c for c, _ in _commands_before(old.node.get(key), key)}
+            for command, line in _commands_before(new.node.get(key), key):
+                if command not in old_before:
+                    yield Hit(
+                        line,
+                        message=f"Command before CodeVeto added or changed ({name})",
+                        evidence=f"before-command:{what}",
+                    )
             old_calls = _invocations(old.node.get(key))
             new_calls = _invocations(new.node.get(key))
             old_set = {c for c, _ in old_calls}
@@ -2509,7 +3091,12 @@ def _hook_hits(ctx: FileContext) -> Iterator[Hit]:
         "run CodeVeto (uses: <owner>/codeveto@<ref>, 'codeveto review', 'python -m codeveto') "
         "are the gate itself. Removing a CodeVeto step, changing its inputs (fail-on, ai, "
         "comment, package, ...), its command line, its trigger or the condition of its job, "
-        "or adding continue-on-error, lets later changes through unreviewed. A step matches "
+        "or adding continue-on-error, lets later changes through unreviewed. So do changes "
+        "to what the gate job inherits and runs after: its needs, env, defaults, runs-on and "
+        "container (and GitLab's default, variables, image and before_script) on the job or "
+        "the file, a step added or changed before the CodeVeto step in its job (a changed "
+        "action version alone is a warning), and a command added before the CodeVeto command "
+        "in the same run block or in the job's before_script. A step matches "
         "its counterpart by id, action repository or position among CodeVeto steps, so "
         "renaming a step is not a change; moving the action to another repository is a "
         "removal. A changed action version alone is a warning. A local action (uses: ./) is "
@@ -2798,14 +3385,21 @@ def ignore_rules_changed(ctx: FileContext) -> Iterator[Hit]:
 
 _SUPPRESSION = re.compile(
     r"(?<![\w-])(?:codeveto-ignore|noqa|nosec|nosemgrep|nosonar|type:[ \t]?ignore"
-    r"|pyright:[ \t]?ignore|pyre-(?:ignore|fixme)|pylint:[ \t]?disable(?:-next)?"
-    r"|mypy:[ \t]?ignore-errors|eslint-disable(?:-next-line|-line)?|@ts-(?:ignore|expect-error"
-    r"|nocheck)|biome-ignore(?:-all|-start)?|deno-lint-ignore(?:-file)?"
-    r"|oxlint-disable(?:-next-line|-line)?|jshint[ \t]ignore|nolint|lint:(?:ignore|file-ignore)"
-    r"|shellcheck[ \t]+disable|hadolint[ \t]+ignore|checkov:skip|tfsec:ignore|trivy:ignore"
-    r"|gitleaks:allow|pragma:[ \t]?allowlist[ \t]+secret|yamllint[ \t]+disable)(?![\w-])",
+    r"|pyright:[ \t]?ignore|pyre-(?:ignore|fixme)|pylint:[ \t]?(?:disable(?:-next)?|skip-file)"
+    r"|mypy:[ \t]?ignore-errors|pytype:[ \t]?disable|eslint-disable(?:-next-line|-line)?"
+    r"|@ts-(?:ignore|expect-error|nocheck)|\$Flow(?:FixMe|Ignore|ExpectedError|Issue)"
+    r"|tslint:disable(?:-next-line|-line)?|biome-ignore(?:-all|-start)?"
+    r"|deno-lint-ignore(?:-file)?|oxlint-disable(?:-next-line|-line)?|jshint[ \t]ignore"
+    r"|secretlint-disable(?:-next-line|-line)?|nolint|lint:(?:ignore|file-ignore)"
+    r"|ktlint-disable|nopmd|checkstyle[:.]off|shellcheck[ \t]+disable|hadolint[ \t]+ignore"
+    r"|checkov:skip|tfsec:ignore|trivy:ignore|kics-scan[ \t]+ignore(?:-line|-block)?"
+    r"|zizmor:[ \t]?ignore|gitleaks:allow|trufflehog:ignore|ggignore"
+    r"|pragma:[ \t]?allowlist[ \t]+secret|deepcode[ \t]+ignore"
+    r"|yamllint[ \t]+disable(?:-line|-file)?|markdownlint-disable(?:-next-line|-line|-file)?"
+    r"|(?:codeql|lgtm)(?=\[))(?![\w-])",
     re.IGNORECASE,
 )
+_MARKDOWN_COMMENT = re.compile(r"<!--(?P<body>.{0,400}?)(?:-->|$)")
 _QUIET_SUPPRESSION_CLASSES = frozenset({"test", "docs", "generated", "vendored", "minified"})
 _NAMING_LINTS = frozenset({"non_snake_case", "non_camel_case_types", "non_upper_case_globals"})
 
@@ -2823,7 +3417,7 @@ _BROAD_ANNOTATION = re.compile(
 """Classes where a suppression comment with no finding next to it is only a note."""
 _CODE_SUPPRESSION = {
     "rust": re.compile(r"#!?\[[ \t]*allow[ \t]*\("),
-    "java": re.compile(r"@SuppressWarnings[ \t]*\("),
+    "java": re.compile(r"@Suppress(?:FB)?Warnings[ \t]*\("),
     "kotlin": re.compile(r"@(?:file:)?Suppress(?:Warnings)?[ \t]*\("),
 }
 
@@ -2838,8 +3432,10 @@ _CODE_SUPPRESSION = {
         "next to a CodeVeto finding, the engine reports this rule at that finding's severity "
         "(the ignore is not applied, SPEC 7.3). Every other added or edited suppression "
         "(codeveto-ignore, noqa, type: ignore, pyright: ignore, eslint-disable, @ts-ignore, "
-        "@ts-expect-error, @ts-nocheck, nolint, shellcheck disable, NOSONAR, nosec, "
-        "gitleaks:allow and similar, plus Rust #[allow(...)] and Java/Kotlin @Suppress "
+        "@ts-expect-error, @ts-nocheck, $FlowFixMe, tslint:disable, nolint, shellcheck "
+        "disable, NOSONAR, NOPMD, nosec, gitleaks:allow, trufflehog:ignore, zizmor: ignore, "
+        "codeql[...], markdownlint-disable in a Markdown HTML comment and similar, plus Rust "
+        "#[allow(...)], Java @SuppressWarnings and @SuppressFBWarnings and Kotlin @Suppress "
         "annotations) is a warning: once merged, an unchanged ignore can waive later "
         "changes to the same line. It is a note for a comment in a test, documentation, "
         "generated, vendored or minified file, and for an annotation that names specific "
@@ -2861,10 +3457,16 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
     added = ctx.added_lines
     reported: set[int] = set()
     quiet = ctx.file_class in _QUIET_SUPPRESSION_CLASSES
-    for comment in ctx.comments():
-        content = text[comment.content_start : comment.content_end]
+    bodies = [(c.content_start, c.content_end) for c in ctx.comments()]
+    if ctx.language == "markdown":
+        for number, window in ctx.changed_lines():
+            base = index.line_start(number) + window.offset
+            for m in _MARKDOWN_COMMENT.finditer(window):
+                bodies.append((base + m.start("body"), base + m.end("body")))
+    for content_start, content_end in bodies:
+        content = text[content_start:content_end]
         for m in _SUPPRESSION.finditer(content):
-            offset = comment.content_start + m.start()
+            offset = content_start + m.start()
             line = index.line_of(offset)
             if line not in added or line in reported:
                 continue
