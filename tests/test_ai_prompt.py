@@ -116,4 +116,4 @@ def test_wire_schema_validates_a_response() -> None:
 
 
 def test_canonical_json_is_sorted_compact_utf8() -> None:
-    assert prompt.canonical({"b": 1, "a": ["é", None]}) == '{"a":["é",null],"b":1}'.encode()
+    assert prompt.canonical({"b": 1, "a": ["\xe9", None]}) == '{"a":["\xe9",null],"b":1}'.encode()

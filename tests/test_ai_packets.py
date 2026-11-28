@@ -143,7 +143,9 @@ def test_a_line_too_long_for_any_packet_is_skipped_and_recorded() -> None:
 
 
 def test_size_estimate_matches_the_encoded_message() -> None:
-    new = "".join(f"naïve_{i} = '日本語 {i}'\n" for i in range(50))
+    new = "".join(
+        f"na\xefve_{i} = '\xe9t\xe9 \N{GREEK SMALL LETTER ALPHA} {i}'\n" for i in range(50)
+    )
     [packet] = build(changeset(FileChange.from_texts("u.py", None, new)), registry=REG).packets
     f = packets._File(
         0,
@@ -239,7 +241,7 @@ def test_without_the_secrets_pack_packets_say_they_are_unredacted() -> None:
 def test_lone_surrogates_become_replacement_characters() -> None:
     text = "bad = 'caf\udce9'\n"
     [packet] = build(changeset(FileChange.from_texts("a.py", None, text)), registry=REG).packets
-    assert packet.anchors[("new", 1)] == "bad = 'caf�'"
+    assert packet.anchors[("new", 1)] == "bad = 'caf\N{REPLACEMENT CHARACTER}'"
     packet.message.encode("utf-8")  # encodable
 
 
