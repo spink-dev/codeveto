@@ -3092,8 +3092,13 @@ _RUBY_WORDS = re.compile(r"\s*%[wWiI][^\w\s]")
 """A Ruby word array (``%W[git log #{ref}]``): an argument vector, never a shell line."""
 
 
-def _shell_value_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | None:
-    """Kind of a non-literal command value in a new language (``None``: literal or quoted)."""
+def _shell_value_kind(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece]] | None:
+    """Kind of a non-literal command value in a new language and the bindings it came from.
+
+    ``None``: a literal, a quoted value or a variable bound only to those.
+    """
     code = view.code[a:b]
     if _QUOTED_TEXT.search(code) or _QUOTED_NEW.search(view.text[a:b]):
         return None
@@ -3118,11 +3123,26 @@ def _shell_value_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str |
                 or _QUOTED_NEW.search(f.view(p.stmt).text[p.start : p.end])
                 for p in pieces
             )
-            return None if quoted else f"{built[0]} via a variable"
-        return "variable"
+            return None if quoted else (f"{built[0]} via a variable", pieces)
+        return "variable", []
     if kind in _BUILT and _quoted_names(f, view, env, e):
         return None  # every value joined in was quoted when it was bound
-    return kind if kind in _SHELL_KINDS else None
+    return (kind, []) if kind in _SHELL_KINDS else None
+
+
+def _bound_text(f: _File, view: _View, a: int, b: int, pieces: list[_Piece]) -> str:
+    """A sink argument as written, followed by the binding it came through (for evidence)."""
+    text = view.text[a:b]
+    bound = [p for p in pieces if p.stmt is not view.stmt]
+    return f"{text} = {_binding_text(f, bound)}" if bound else text
+
+
+def _piece_ranges(stmt: Statement, pieces: list[_Piece]) -> list[tuple[int, int]]:
+    """The sink statement's lines, then each binding's: where a hit may be anchored."""
+    return [
+        (stmt.start_line, stmt.end_line),
+        *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+    ]
 
 
 def _bare_end(code: str, start: int) -> int:
@@ -3155,23 +3175,53 @@ def _shell_only_arg(view: _View, args: list[tuple[int, int]]) -> tuple[int, int]
     return rest[0] if len(rest) == 1 else None
 
 
-def _backtick_hits(f: _File, view: _View) -> Iterator[Hit]:
-    """Backtick, ``%x`` and ``qx`` commands with an interpolated value (Ruby, Perl, PHP)."""
+def _safe_bindings(f: _File, pieces: list[_Piece]) -> bool:
+    """Is every binding a literal, or every one quoted for the shell?"""
+    if all(_lkind(f, x) is None for x in _binding_exprs(f, pieces)):
+        return True
+    return all(
+        _QUOTED_TEXT.search(f.view(p.stmt).code[p.start : p.end])
+        or _QUOTED_NEW.search(f.view(p.stmt).text[p.start : p.end])
+        for p in pieces
+    )
+
+
+_BACKTICK_HINT = re.compile(r"`|%x|\bqx\b")
+"""A backtick, ``%x`` or ``qx`` command may be in the statement (masked code keeps them)."""
+
+
+def _backtick_hits(f: _File, view: _View, env: _Env) -> Iterator[Hit]:
+    """Backtick, ``%x`` and ``qx`` commands with an interpolated value (Ruby, Perl, PHP).
+
+    An interpolated name bound in scope only to literals or quoted values is
+    safe; when the command is unchanged and such a binding changed, the
+    finding is reported at the binding.
+    """
     base = view.stmt.start
     for span in view.strings:
         prefix = f.source[span.start : span.content_start]
         if not (prefix[:1] == "`" or prefix[:2] in ("%x", "qx")):
             continue
         codes = f.interp_codes(span)
-        if not any(not _interp_safe(f, c) for c in codes):
-            continue
         if any(_QUOTED_NEW.search(c) or _QUOTED_TEXT.search(c) for c in codes):
             continue
-        hit = f.stmt_hit(
-            view,
-            span.start - base,
+        pieces: list[_Piece] = []
+        unsafe = False
+        for code in (c for c in codes if not _interp_safe(f, c)):
+            bound = env.lookup(code.strip()) if _SIMPLE_PATH.match(code) else None
+            if bound and _safe_bindings(f, bound):
+                continue
+            unsafe = True
+            pieces += bound or []
+        if not unsafe:
+            continue
+        a, b = span.start - base, span.end - base
+        hit = f.hit(
+            span.start,
+            _piece_ranges(view.stmt, pieces),
             "Shell command built by interpolation runs in backticks",
-            "backticks(interpolation)",
+            _evidence("backticks", "interpolation", _bound_text(f, view, a, b, pieces)),
+            name_sink=True,
         )
         if hit is not None:
             yield hit
@@ -3204,39 +3254,101 @@ def _ps_value(view: _View, j: int) -> tuple[int, int] | None:
 
 def _shell_powershell(f: _File) -> Iterator[Hit]:
     """``cmd /c``, ``bash -c`` or ``Start-Process cmd -ArgumentList`` with a built command."""
+    regexes = (_PS_SHELL_CALL, _PS_START_PROCESS)
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        if not f.touched(stmt) and not any(r.search(stmt.masked) for r in regexes):
             continue
         view = f.view(stmt)
-        for regex in (_PS_SHELL_CALL, _PS_START_PROCESS):
+        for regex in regexes:
             m = regex.search(view.code)
             if m is None:
                 continue
             value = _ps_value(view, m.end())
             if value is None:
                 continue
-            kind = _shell_value_kind(f, view, env, *value)
+            found = _shell_value_kind(f, view, env, *value)
             if (
                 regex is _PS_START_PROCESS
-                and kind is not None
+                and found is not None
                 and not _SHELL_PAIR_FLAG.match(_expr(f, view, *value).literal)
             ):
-                kind = None
-            if kind is None:
+                found = None
+            if found is None:
                 continue
+            kind, pieces = found
             name = m.group(1)
-            hit = f.stmt_hit(
-                view, m.start(1), f"Shell command built by {kind} reaches {name}", f"{name}({kind})"
+            hit = f.hit(
+                stmt.start + m.start(1),
+                _piece_ranges(stmt, pieces),
+                f"Shell command built by {kind} reaches {name}",
+                _evidence(name, kind, _bound_text(f, view, *value, pieces)),
+                name_sink=True,
             )
             if hit is not None:
                 yield hit
             break
 
 
+def _shell_new_target(
+    f: _File,
+    view: _View,
+    env: _Env,
+    sink: _ShellSink,
+    m: re.Match[str],
+    name: str,
+    close: int,
+    args: list[tuple[int, int]],
+) -> tuple[int, int] | None:
+    """The command argument of one new-language shell sink call, by the sink's mode."""
+    if sink.mode == "first":
+        return args[0]
+    if sink.mode in ("only", "bare"):
+        return _shell_only_arg(view, args)
+    if sink.mode in ("flag", "nested"):
+        inner = _shell_flag_arg(f, view, m.end(), close, env)
+        if (
+            inner is None
+            and f.lang == "dart"
+            and re.search(r"\brunInShell\s*:\s*true\b", view.code[m.end() : close])
+        ):
+            return args[0]
+        return inner
+    if sink.mode == "groovy-list":
+        if not re.match(r"\s*\.\s*execute\s*\(", view.code[close + 1 :]):
+            return None
+        return _shell_flag_arg(f, view, m.end(), close, env)
+    if sink.mode == "pair":
+        if len(args) < 2:
+            return None
+        base = view.stmt.start
+        first = [
+            s for s in view.strings if args[0][0] <= s.start - base and s.end - base <= args[0][1]
+        ]
+        shell = f.content(first[0]).lower().removesuffix(".exe") if first else ""
+        second = _expr(f, view, *args[1])
+        if shell in _SHELLS and _SHELL_PAIR_FLAG.match(second.literal):
+            return args[1]
+        return None
+    # jvm: Runtime.exec(String) or sh -c in a list
+    inner = _shell_flag_arg(f, view, m.end(), close, env)
+    if (
+        inner is None
+        and name == "exec"
+        and not view.code[args[0][0] : args[0][1]].lstrip().startswith("new")
+    ):
+        return args[0]
+    return inner
+
+
 def _shell_new(f: _File) -> Iterator[Hit]:
     sinks = _SHELL_NEW.get(f.lang, ())
+    backticks = f.lang in _SHELL_BACKTICK_LANGS
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        touched = f.touched(stmt)
+        if not touched and not (
+            any(s.regex.search(stmt.masked) for s in sinks)
+            or (backticks and _BACKTICK_HINT.search(stmt.masked))
+        ):
             continue
         view = f.view(stmt)
         found = False
@@ -3255,65 +3367,26 @@ def _shell_new(f: _File) -> Iterator[Hit]:
                     close = _bare_end(view.code, m.end())
                     args = _split(view.code, m.end(), close)
                 else:
-                    parsed = _call_args(f, view, m.end() - 1)
+                    parsed = _call_args(f, view, m.end() - 1, strict=touched)
                     if parsed is None:
                         continue
                     close, args = parsed
                 if not args:
                     continue
-                kind: str | None = None
-                if sink.mode == "first":
-                    kind = _shell_value_kind(f, view, env, *args[0])
-                elif sink.mode in ("only", "bare"):
-                    only = _shell_only_arg(view, args)
-                    if only is not None:
-                        kind = _shell_value_kind(f, view, env, *only)
-                elif sink.mode in ("flag", "nested"):
-                    inner = _shell_flag_arg(f, view, m.end(), close, env)
-                    if inner is not None:
-                        kind = _shell_value_kind(f, view, env, *inner)
-                    elif f.lang == "dart" and re.search(
-                        r"\brunInShell\s*:\s*true\b", view.code[m.end() : close]
-                    ):
-                        kind = _shell_value_kind(f, view, env, *args[0])
-                elif sink.mode == "groovy-list":
-                    if not re.match(r"\s*\.\s*execute\s*\(", view.code[close + 1 :]):
-                        continue
-                    inner = _shell_flag_arg(f, view, m.end(), close, env)
-                    if inner is not None:
-                        kind = _shell_value_kind(f, view, env, *inner)
-                elif sink.mode == "pair":
-                    if len(args) < 2:
-                        continue
-                    base = stmt.start
-                    first = [
-                        s
-                        for s in view.strings
-                        if args[0][0] <= s.start - base and s.end - base <= args[0][1]
-                    ]
-                    shell = f.content(first[0]).lower().removesuffix(".exe") if first else ""
-                    second = _expr(f, view, *args[1])
-                    if shell in _SHELLS and _SHELL_PAIR_FLAG.match(second.literal):
-                        kind = _shell_value_kind(f, view, env, *args[1])
-                        kind = kind if kind != "variable" else None
-                else:  # jvm: Runtime.exec(String) or sh -c in a list
-                    inner = _shell_flag_arg(f, view, m.end(), close, env)
-                    if inner is not None:
-                        kind = _shell_value_kind(f, view, env, *inner)
-                    elif name == "exec" and not view.code[
-                        args[0][0] : args[0][1]
-                    ].lstrip().startswith("new"):
-                        kind = _shell_value_kind(f, view, env, *args[0])
-                if kind == "variable" and name in _SHELL_ARRAY_OK:
-                    continue  # an unknown variable here is as likely an argument array
-                if kind is None:
+                target = _shell_new_target(f, view, env, sink, m, name, close, args)
+                value = None if target is None else _shell_value_kind(f, view, env, *target)
+                if value is None or target is None:
                     continue
+                kind, pieces = value
+                if kind == "variable" and (sink.mode == "pair" or name in _SHELL_ARRAY_OK):
+                    continue  # an unknown variable here is as likely an argument array
                 shown = "list" if name == "[" else name
-                hit = f.stmt_hit(
-                    view,
-                    m.start(gi),
+                hit = f.hit(
+                    stmt.start + m.start(gi),
+                    _piece_ranges(stmt, pieces),
                     f"Shell command built by {kind} reaches {shown}()",
-                    f"{shown}({kind})",
+                    _evidence(shown, kind, _bound_text(f, view, *target, pieces)),
+                    name_sink=True,
                 )
                 if hit is not None:
                     yield hit
@@ -3321,8 +3394,8 @@ def _shell_new(f: _File) -> Iterator[Hit]:
                 break
             if found:
                 break
-        if not found and f.lang in _SHELL_BACKTICK_LANGS:
-            yield from _backtick_hits(f, view)
+        if not found and backticks:
+            yield from _backtick_hits(f, view, env)
 
 
 @rule(
@@ -3393,7 +3466,9 @@ def shell_injection(ctx: FileContext) -> Iterator[Hit]:
     argument (C#); the Java sinks, ``Seq("sh", "-c", x)`` (Scala) and
     ``["sh", "-c", x].execute()`` (Groovy); ``system``/``popen`` (C, C++,
     Objective-C). Quoting with ``escapeshellarg``, ``Shellwords.escape``,
-    ``shQuote`` or ``shell_quote`` makes a value safe. PowerShell: ``cmd /c``, ``bash -c``,
+    ``shQuote`` or ``shell_quote`` makes a value safe, as does binding a
+    name only to literals (also a name interpolated into backticks).
+    PowerShell: ``cmd /c``, ``bash -c``,
     ``powershell -Command`` and ``Start-Process cmd -ArgumentList "/c ..."``
     with a built command. PowerShell's
     ``Invoke-Expression`` and Jenkins ``sh`` steps belong to the
@@ -3647,7 +3722,8 @@ _RUBY_CODE_TEMPLATES = frozenset({"instance_eval", "class_eval", "module_eval"})
 def _eval_new(f: _File) -> Iterator[Hit]:
     sinks = tuple(s for s in _EVAL_NEW.get(f.lang, ()) if not s.file_has or s.file_has in f.source)
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        touched = f.touched(stmt)
+        if not touched and not any(s.regex.search(stmt.masked) for s in sinks):
             continue
         view = f.view(stmt)
         done = False
@@ -3660,7 +3736,7 @@ def _eval_new(f: _File) -> Iterator[Hit]:
                 if sink.arg == "bare":
                     args = _split(view.code, m.end(), _bare_end(view.code, m.end()))
                 else:
-                    parsed = _call_args(f, view, m.end() - 1)
+                    parsed = _call_args(f, view, m.end() - 1, strict=touched)
                     if parsed is None:
                         continue
                     args = parsed[1]
@@ -3679,8 +3755,9 @@ def _eval_new(f: _File) -> Iterator[Hit]:
                     continue  # Perl eval { ... }: a block, not a string
                 e = _expr(f, view, a, b)
                 kind = _lkind(f, e)
+                pieces: list[_Piece] = []
                 if kind == "variable":
-                    pieces = env.lookup(e.rest.strip())
+                    pieces = env.lookup(e.rest.strip()) or []
                     if pieces and all(_lkind(f, x) is None for x in _binding_exprs(f, pieces)):
                         continue
                 elif kind not in _BUILT:
@@ -3690,12 +3767,13 @@ def _eval_new(f: _File) -> Iterator[Hit]:
                     or name in _RUBY_CODE_TEMPLATES
                     or (f.lang == "lua" and len(args) >= 4)  # load(code, name, mode, env)
                 )
-                hit = f.stmt_hit(
-                    view,
-                    m.start(gi),
+                hit = f.hit(
+                    stmt.start + m.start(gi),
+                    _piece_ranges(stmt, pieces),
                     f"{name}() runs code built by {kind}",
-                    f"{name}({kind})",
+                    _evidence(name, kind, _bound_text(f, view, a, b, pieces)),
                     weak=weak,
+                    name_sink=True,
                 )
                 if hit is not None:
                     yield hit
@@ -5877,12 +5955,20 @@ _PARSE_OCTAL = re.compile(r"\A\s*(?:Number\s*\.\s*)?parseInt\s*\(\s*\x01\s*,\s*8
 
 
 def _text_mode(
-    f: _File, view: _View, a: int, b: int, env: _Env | None = None, depth: int = 0
+    f: _File,
+    view: _View,
+    a: int,
+    b: int,
+    env: _Env | None = None,
+    depth: int = 0,
+    used: list[_Piece] | None = None,
 ) -> int | None:
+    """The permission bits at ``view.code[a:b]``; a name is read through its bindings in
+    ``env``, which are added to ``used``."""
     code = view.code[a:b]
     wrap = _MODE_WRAP.match(code)
     if wrap and depth < 4:
-        return _text_mode(f, view, a + wrap.start(1), a + wrap.end(1), env, depth + 1)
+        return _text_mode(f, view, a + wrap.start(1), a + wrap.end(1), env, depth + 1, used)
     e = _expr(f, view, a, b)
     if e.strings:
         literal = e.literal.strip()
@@ -5896,6 +5982,8 @@ def _text_mode(
         pieces = env.lookup(name.group(1))
         if not pieces:
             return None
+        if used is not None:
+            used.extend(pieces)
         modes = [_text_mode(f, f.view(p.stmt), p.start, p.end, None, depth + 1) for p in pieces]
         ww = [m for m in modes if m is not None and _world_writable(m)]
         return ww[0] if ww else next((m for m in modes if m is not None), None)
@@ -6017,10 +6105,11 @@ def _ww_text(f: _File) -> Iterator[Hit]:
     if sink is None and umask is None:
         return
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        touched = f.touched(stmt)
+        if not touched and (sink is None or not sink.search(stmt.masked)):
             continue
         view = f.view(stmt)
-        if umask is not None:
+        if umask is not None and touched:
             for m in umask.finditer(view.code):
                 parsed = _call_args(f, view, m.end() - 1)
                 if parsed is None or len(parsed[1]) != 1:
@@ -6040,7 +6129,7 @@ def _ww_text(f: _File) -> Iterator[Hit]:
         if sink is None:
             continue
         for m in sink.finditer(view.code):
-            parsed = _call_args(f, view, m.end() - 1)
+            parsed = _call_args(f, view, m.end() - 1, strict=touched)
             if parsed is None:
                 continue
             for a, b in reversed(parsed[1]):
@@ -6048,7 +6137,8 @@ def _ww_text(f: _File) -> Iterator[Hit]:
                     named = re.match(r"\s*\w{1,16}\s*=(?![=>])", view.code[a:b])
                     if named:  # R: Sys.chmod(path, mode = "777")
                         a += named.end()
-                mode = _text_mode(f, view, a, b, env)
+                used: list[_Piece] = []
+                mode = _text_mode(f, view, a, b, env, used=used)
                 shown = None if mode is None else f"{mode:o}"
                 if mode is None and f.lang == "ruby":  # FileUtils.chmod("a+w", path)
                     e = _expr(f, view, a, b)
@@ -6058,11 +6148,16 @@ def _ww_text(f: _File) -> Iterator[Hit]:
                 if not mode:
                     continue  # no mode, or 0: a flags argument (fchmodat(fd, p, 0666, 0))
                 if _world_writable(mode):
-                    hit = f.stmt_hit(
-                        view,
-                        m.start(),
+                    text = ", ".join(_norm(view.text[x:y]) for x, y in parsed[1])
+                    bound = [p for p in used if p.stmt is not stmt]
+                    if bound:
+                        text = f"{text} ({_norm(view.text[a:b])} = {_binding_text(f, bound)})"
+                    hit = f.hit(
+                        stmt.start + m.start(),
+                        _piece_ranges(stmt, used),
                         f"chmod to {shown} lets every user write the file",
-                        f"chmod {shown}",
+                        f"chmod {shown}: {_arg_key(text)}",
+                        name_sink=True,
                     )
                     if hit is not None:
                         yield hit
@@ -6172,7 +6267,10 @@ def world_writable(ctx: FileContext) -> Iterator[Hit]:
     ``a=rwx``), and ``mkdir -m``/``install -m``, in shell files, Dockerfile
     ``RUN`` and workflow ``run:`` scripts. Warning: a umask that clears the
     others-write bit (``umask 000``, ``os.umask(0)``, ``process.umask(0)``,
-    ``syscall.Umask(0)``).
+    ``syscall.Umask(0)``). Outside Python, the evidence of a ``chmod``-style
+    call names its arguments, so a changed path reports again, and when only
+    the variable holding the mode changed, the finding is reported there and
+    names the sink's line.
 
     Ignores: modes with the sticky bit (``1777``: a shared ``/tmp``-style
     directory), creation modes the umask still applies to (``os.makedirs``,
@@ -6667,35 +6765,80 @@ _PHP_GUARD_CALL = re.compile(
 )
 
 
-def _ruby_html_safe(f: _File, view: _View, m: re.Match[str]) -> bool:
-    """``x.html_safe`` on a value that is not a plain literal and not escaped."""
+def _open_before(code: str, i: int) -> int | None:
+    """Index of the bracket opening the one closed at ``code[i]``, or ``None`` nearby."""
+    depth = 0
+    for j in range(i, max(i - 4000, -1), -1):
+        c = code[j]
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+def _receiver_start(code: str, end: int) -> int:
+    """Start of the receiver ending at ``code[end]``: names, ``.``/``::`` paths, calls, indexes."""
+    j = end
+    floor = max(end - 400, 0)
+    while j > floor:
+        c = code[j - 1]
+        if c in ")]}":
+            opened = _open_before(code, j - 1)
+            if opened is None:
+                break
+            j = opened
+        elif c.isalnum() or c in "_@$?!.:":
+            j -= 1
+        else:
+            break
+    return j
+
+
+def _xss_html_safe(f: _File, view: _View, env: _Env, m: re.Match[str]) -> _XssFound | None:
+    """``x.html_safe`` on a value that is not a plain literal and not escaped (Ruby).
+
+    The value is the receiver: a string, or an expression whose bindings in
+    scope are followed (a name bound only to literals or escaped values is safe).
+    """
     base = view.stmt.start
-    before = view.code[: m.start()].rstrip()
-    span = next((s for s in view.strings if s.end - base == len(before)), None)
+    end = len(view.code[: m.start()].rstrip())
+    span = next((s for s in view.strings if s.end - base == end), None)
     if span is not None:
-        codes = f.interp_codes(span)
-        return any(
+        unsafe = any(
             not _interp_safe(f, c) and not _RUBY_ESCAPED.search(c) and not _SANITIZED.search(c)
-            for c in codes
+            for c in f.interp_codes(span)
         )
+        return (span.start - base, end, []) if unsafe else None
+    before = view.code[:end]
     if not before or before.endswith(("(", ",", "=")):
-        return False
-    return not (_RUBY_ESCAPED.search(view.text) or _SANITIZED.search(view.text))
+        return None
+    if _RUBY_ESCAPED.search(view.text) or _SANITIZED.search(view.text):
+        return None
+    start = _receiver_start(view.code, end)
+    if start >= end:
+        return m.start(), m.end(), []
+    pieces = env.lookup(view.code[start:end].strip()) or []
+    if pieces:
+        texts = [f.view(p.stmt).text[p.start : p.end] for p in pieces]
+        if any(_RUBY_ESCAPED.search(t) or _SANITIZED.search(t) for t in texts):
+            return None
+        if all(_lkind(f, x) is None for x in _binding_exprs(f, pieces)):
+            return None
+    return start, end, pieces
 
 
-def _php_echo_input(_f: _File, view: _View, m: re.Match[str]) -> bool:
-    """Request input echoed in the statement without an escaping call."""
+def _xss_php_echo(_f: _File, view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
+    """Request input echoed in the statement without an escaping call (PHP); the value is
+    what follows ``echo``, ``print``, ``printf`` or ``<?=``."""
     text = _PHP_GUARD_CALL.sub(" ", view.text[m.end() :])
-    return bool(_PHP_ECHO_INPUT.search(text)) and not _PHP_ESCAPED.search(text)
-
-
-def _xss_flag(check: Callable[[_File, _View, re.Match[str]], bool]) -> _XssCheck:
-    """A yes-or-no check of the whole match (no value to follow), as an ``_XssCheck``."""
-
-    def wrapped(f: _File, view: _View, _env: _Env, m: re.Match[str]) -> _XssFound | None:
-        return (m.start(), m.end(), []) if check(f, view, m) else None
-
-    return wrapped
+    if not _PHP_ECHO_INPUT.search(text) or _PHP_ESCAPED.search(text):
+        return None
+    rest = view.text[m.end() :].rstrip()
+    rest = rest.removesuffix("?>").rstrip().rstrip(";")
+    return m.end(), m.end() + max(len(rest), 0), []
 
 
 _XSS_NEW = (
@@ -6703,7 +6846,7 @@ _XSS_NEW = (
         _RUBY,
         re.compile(r"\.\s*html_safe\b(?!\?)"),
         "Value marked html_safe skips escaping",
-        _xss_flag(_ruby_html_safe),
+        _xss_html_safe,
     ),
     _XssPat(
         _RUBY,
@@ -6715,7 +6858,7 @@ _XSS_NEW = (
         _PHP,
         re.compile(r"<\?=|(?<![\w$>:\\])(?:echo|print)\b|(?<![\w$>:\\])printf\s*\("),
         "Request input echoed into the page without escaping",
-        _xss_flag(_php_echo_input),
+        _xss_php_echo,
         view="text",
     ),
     _XssPat(
@@ -6977,8 +7120,9 @@ def xss_sink(ctx: FileContext) -> Iterator[Hit]:
     ``sanitize*(...)``, ``escape*(...)``), ``format_html``, responses without
     markup or without a request value, and server templates.
 
-    New languages: ``html_safe`` on a built or variable value and ``raw(x)``
-    (Ruby, unless Rails escaping helpers are applied); ``echo``/``print``/
+    New languages: ``html_safe`` on a built or variable value (not one bound
+    only to literals) and ``raw(x)`` (Ruby, unless Rails escaping helpers are
+    applied); ``echo``/``print``/
     ``<?=`` of ``$_GET``/``$_POST``/``$_REQUEST``/``$_COOKIE`` or
     client-controlled ``$_SERVER`` keys without ``htmlspecialchars``,
     ``esc_html`` and the like (PHP); ``Html.Raw``, ``HtmlString`` and
