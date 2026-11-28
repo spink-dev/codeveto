@@ -159,3 +159,16 @@ def test_yamlish_notes_only_for_yaml_files() -> None:
     ctx = _ctx("notes.md", "markdown", "? not yaml\n")
     assert ctx.text_issues == ()
     assert "_yaml" not in vars(ctx)
+
+
+def test_byte_order_mark_is_stripped_before_parsing() -> None:
+    py = _ctx("a.py", "python", "\ufeffx = 1\ny = 2\n", old="\ufeffz = 3\n")
+    assert py.python_ast is not None and py.python_ast.body[1].lineno == 2
+    assert py.old_python_ast is not None
+    assert _ctx("a.json", "json", '\ufeff{"a": 1}\n').json == {"a": 1}
+    assert _ctx("a.toml", "toml", "\ufeffa = 1\n").toml == {"a": 1}
+    yaml = _ctx("a.yml", "yaml", "\ufeffa: 1\nb: 2\n")
+    root_map = yaml.yaml.documents[0].root  # type: ignore[union-attr]
+    assert isinstance(root_map, YamlMap) and root_map.keys() == ("a", "b")
+    assert root_map.entry("b").key_line == 2  # type: ignore[union-attr]
+    assert [s.text for s in py.statements()] == ["x = 1", "y = 2"]

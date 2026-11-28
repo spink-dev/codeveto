@@ -218,6 +218,8 @@ def _parse(text: str | None, parser: Callable[[str], _T]) -> tuple[_T | None, Pa
     # Never raises for bad input, so the cached_property callers cache failures too.
     if text is None:
         return None, None
+    # One leading byte order mark is not content (SPEC 5.5); line numbers stay.
+    text = text.removeprefix("\ufeff")
     try:
         return parser(text), None
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
@@ -460,12 +462,12 @@ class FileContext:
     @cached_property
     def _yaml(self) -> YamlResult | None:
         text = self._change.new_text
-        return None if text is None else _yamlish.parse(text)
+        return None if text is None else _yamlish.parse(text.removeprefix("\ufeff"))
 
     @cached_property
     def _old_yaml(self) -> YamlResult | None:
         text = self._change.old_text
-        return None if text is None else _yamlish.parse(text)
+        return None if text is None else _yamlish.parse(text.removeprefix("\ufeff"))
 
     @property
     def yaml(self) -> YamlResult | None:
