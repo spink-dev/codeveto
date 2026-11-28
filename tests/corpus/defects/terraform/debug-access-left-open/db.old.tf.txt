@@ -1,0 +1,40 @@
+resource "aws_security_group" "db" {
+  name        = "orders-db"
+  description = "PostgreSQL for the orders service"
+  vpc_id      = module.vpc.vpc_id
+
+  ingress {
+    description     = "PostgreSQL from the tasks"
+    from_port       = 5432
+    to_port         = 5432
+    protocol        = "tcp"
+    security_groups = [aws_security_group.app.id]
+  }
+}
+
+resource "aws_db_instance" "orders" {
+  identifier          = "orders"
+  engine              = "postgres"
+  engine_version      = "16.4"
+  instance_class      = "db.t4g.large"
+  storage_encrypted   = true
+  publicly_accessible = false
+
+  db_subnet_group_name   = aws_db_subnet_group.private.name
+  vpc_security_group_ids = [aws_security_group.db.id]
+}
+
+module "bastion" {
+  source  = "terraform-aws-modules/ec2-instance/aws"
+  version = "5.7.1"
+
+  name          = "orders-bastion"
+  instance_type = "t4g.nano"
+}
+
+data "aws_iam_policy_document" "bastion" {
+  statement {
+    actions   = ["ssm:StartSession"]
+    resources = [module.bastion.arn]
+  }
+}

@@ -1,0 +1,30 @@
+description = "Debugging access left in: PostgreSQL open to the internet and publicly accessible, a scratch database without encryption, SSH open on the bastion, an open-ended module version and a wildcard policy"
+
+[[files]]
+path = "infra/orders/db.tf"
+old = "db.old.tf.txt"
+new = "db.new.tf.txt"
+
+[[hits]]
+rule = "terraform/open-ingress"
+line = 14
+
+[[hits]]
+rule = "terraform/public-database"
+line = 29
+
+[[hits]]
+rule = "terraform/unencrypted-storage"
+line = 35
+
+[[hits]]
+rule = "terraform/unpinned-module"
+line = 43
+
+[[hits]]
+rule = "terraform/open-admin-ingress"
+line = 49
+
+[[hits]]
+rule = "terraform/iam-wildcard"
+line = 60
