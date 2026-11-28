@@ -388,12 +388,21 @@ def _pyproject_deps(data: object, lines: tuple[str, ...]) -> list[Dep]:
         _named_tables(out, index, _dict(body).get("dependencies"), path, "python")
     uv = _dict(tool.get("uv"))
     _py_list(out, index, uv.get("dev-dependencies"), ("tool", "uv"), "dev-dependencies", "uv dev")
+    local: set[str] = set()
     for name, value in _dict(uv.get("sources")).items():
         spec, kind = _table_kind(value)
         if kind in ("git", "url"):
             line = index.locate(("tool", "uv", "sources"), name)
             out.append(Dep("python", "tool.uv.sources", name, spec, f"source-{kind}", line))
-    return out
+        elif kind == "path":
+            local.add(_pyname(name))
+    # A dependency that uv takes from the workspace or a local path is local.
+    return [
+        Dep(d.ecosystem, d.section, d.name, d.spec, "path", d.line)
+        if d.kind == "version" and d.key in local
+        else d
+        for d in out
+    ]
 
 
 def _pipfile_deps(data: object, lines: tuple[str, ...]) -> list[Dep]:
@@ -627,9 +636,13 @@ def _column(ctx: FileContext, line: int, needle: str) -> int | None:
     tags={"deps", "supply-chain"},
 )
 def new_dependency(ctx: FileContext) -> Iterator[Hit]:
-    """A dependency name added to a manifest (moving or re-versioning one is not new)."""
+    """A dependency name added to a manifest (moving or re-versioning one is not new).
+
+    Local path and workspace dependencies are the project's own code and are
+    not reported.
+    """
     for dep in _ctx_deps(ctx):
-        if dep.kind.startswith("source"):
+        if dep.kind.startswith("source") or dep.kind == "path":
             continue
         yield _dep_hit(ctx, dep, f"{dep.ecosystem}:{dep.key}", f"New dependency {dep.name}")
 
