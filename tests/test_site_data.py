@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -76,9 +78,14 @@ def demo_json(outputs: tuple[dict[str, bytes], dict[str, bytes]]) -> dict[str, A
     return json.loads(outputs[0]["demo.json"])
 
 
+@pytest.fixture(scope="module")
+def examples_json(outputs: tuple[dict[str, bytes], dict[str, bytes]]) -> dict[str, Any]:
+    return json.loads(outputs[0]["examples.json"])
+
+
 def test_two_runs_are_byte_identical(outputs: tuple[dict[str, bytes], dict[str, bytes]]) -> None:
     first, second = outputs
-    assert {"demo.json", "rules.json"} <= set(first)
+    assert {"demo.json", "examples.json", "rules.json"} <= set(first)
     assert first == second
 
 
@@ -89,7 +96,8 @@ def test_one_rule_file_per_pack(
     index = json.loads(files["rules.json"])
     assert list(index) == ["total", "counts", "packs"]
     packs = [p["name"] for p in index["packs"]]
-    assert sorted(files) == sorted(["demo.json", "rules.json", *(f"rules-{p}.json" for p in packs)])
+    expected = ["demo.json", "examples.json", "rules.json", *(f"rules-{p}.json" for p in packs)]
+    assert sorted(files) == sorted(expected)
     for pack in index["packs"]:
         members = json.loads(files[f"rules-{pack['name']}.json"])
         assert [r["pack"] for r in members] == [pack["name"]] * pack["total"]
@@ -109,6 +117,7 @@ def test_generation_fails_on_an_oversized_file(monkeypatch: pytest.MonkeyPatch) 
     rule = {"id": "demo/a", "pack": "secrets", "examples": ["x" * 200]}
     data = {"total": 1, "counts": {}, "packs": [{"name": "secrets"}], "rules": [rule]}
     monkeypatch.setattr(sd, "demo_data", lambda: {"lines": []})
+    monkeypatch.setattr(sd, "examples_data", lambda: {"groups": [], "cases": []})
     monkeypatch.setattr(sd, "rules_data", lambda: data)
     assert "rules-secrets.json" in sd.generate()
     monkeypatch.setattr(sd, "MAX_FILE_BYTES", 100)
@@ -277,3 +286,153 @@ def test_generated_files_hold_no_token_shapes(
     assert set(outputs[0]) <= set(committed)
     for name, content in [*outputs[0].items(), *committed.items()]:
         assert not sd._TOKEN_SHAPES.search(content.decode("utf-8")), name
+
+
+# --- examples.json -------------------------------------------------------------------
+
+
+def _manifests() -> list[dict[str, Any]]:
+    return [
+        tomllib.loads((d / "manifest.toml").read_text(encoding="utf-8"))
+        for d in sorted(sd.CASES.iterdir())
+        if d.is_dir()
+    ]
+
+
+def test_every_case_is_vetoed_with_its_expected_rules(examples_json: dict[str, Any]) -> None:
+    cases = examples_json["cases"]
+    assert [c["slug"] for c in cases] == [
+        m["slug"] for m in sorted(_manifests(), key=lambda m: m["order"])
+    ]
+    for case in cases:
+        fired = {f["rule"] for f in case["findings"]}
+        assert set(case["expect"]) <= fired, case["slug"]
+        assert case["verdict"] == "vetoed", case["slug"]
+        assert case["exit_code"] == 1, case["slug"]
+        assert case["blocking"] >= 1, case["slug"]
+        assert sum(case["counts"].values()) == len(case["findings"]), case["slug"]
+        assert case["output"][0] == {"kind": "command", "text": case["command"]}
+        assert case["output"][-1]["kind"] == "verdict"
+        assert case["output"][-1]["label"] == "VETOED"
+
+
+def test_cases_have_groups_order_and_four_featured(examples_json: dict[str, Any]) -> None:
+    cases = examples_json["cases"]
+    assert [g["name"] for g in examples_json["groups"]] == list(sd.GROUPS)
+    assert {c["group"] for c in cases} == set(sd.GROUPS)
+    assert [c["order"] for c in cases] == sorted({c["order"] for c in cases})
+    assert sum(c["featured"] for c in cases) == sd.FEATURED == 4
+    for case in cases:
+        assert len(case["title"].split()) <= 9, case["slug"]
+        assert case["title"][0].isupper() and not case["title"].endswith("."), case["slug"]
+
+
+def test_case_diffs_mark_every_finding(examples_json: dict[str, Any]) -> None:
+    for case in examples_json["cases"]:
+        files = {f["path"]: f for f in case["files"]}
+        changed = sum(1 for f in case["files"] for ln in f["lines"] if ln["op"] != " ")
+        assert 2 <= changed <= 20, case["slug"]
+        for finding in case["findings"]:
+            diff = files[finding["path"]]
+            if finding["line"] is None:
+                assert diff["file_hit"], (case["slug"], finding["rule"])
+                continue
+            key = "old" if finding["side"] == "old" else "new"
+            line = next(ln for ln in diff["lines"] if ln[key] == finding["line"])
+            assert line["hit"] and line["op"] != " ", (case["slug"], finding["rule"])
+
+
+def test_no_secret_reaches_the_examples(examples_json: dict[str, Any]) -> None:
+    text = json.dumps(examples_json, ensure_ascii=False)
+    registry = load_rules()
+    # Every secret the engine finds in a case's own files is absent from the data.
+    for manifest in _manifests():
+        directory = sd.CASES / manifest["slug"]
+        changes = sd.case_changes(directory, sd._case_vars(manifest, manifest["slug"]))
+        secrets = sd.example_secrets(registry, [Example(kind="good", files=changes)])
+        assert bool(secrets) is (manifest["slug"] == "aws-key"), manifest["slug"]
+        for secret in secrets:
+            assert secret not in text, manifest["slug"]
+    assert not sd._TOKEN_SHAPES.search(text)
+    # Review every rendered file again: no rule may find a secret in it.
+    policy = DefaultPolicy(all_rules=True)
+    found: set[str] = set()
+    with sd._capture_secrets(found):
+        for case in examples_json["cases"]:
+            for f in case["files"]:
+                new = [ln["text"] for ln in f["lines"] if ln["op"] != "-"]
+                example = Example(kind="good", files={f["path"]: Change(new="\n".join(new) + "\n")})
+                review(example_changeset(example), registry=registry, policy=policy)
+    assert not sorted(v for v in found if redact.MARKER not in v)
+    aws = next(c for c in examples_json["cases"] if c["slug"] == "aws-key")
+    assert any(redact.MARKER in ln.get("text", "") for ln in aws["output"])
+
+
+def test_config_weakened_case_shows_the_head_config_is_not_applied(
+    examples_json: dict[str, Any],
+) -> None:
+    case = next(c for c in examples_json["cases"] if c["slug"] == "config-weakened")
+    rules_by_path = {(f["path"], f["rule"]) for f in case["findings"]}
+    # The head's .codeveto.toml ignores this rule for src/billing/**; it still fires.
+    assert ("src/billing/client.py", "security/tls-verification-disabled") in rules_by_path
+    assert (".codeveto.toml", "agent/reviewer-config-weakened") in rules_by_path
+
+
+def _copy_case(tmp_path: Path, slug: str) -> Path:
+    root = tmp_path / "cases"
+    shutil.copytree(sd.CASES / slug, root / slug)
+    return root / slug
+
+
+def test_generation_fails_on_a_missing_expected_rule(tmp_path: Path) -> None:
+    case = _copy_case(tmp_path, "rls-open-policy")
+    manifest = case / "manifest.toml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(
+        text.replace('expect = ["sql/permissive-policy"]', 'expect = ["sql/rls-disabled"]'),
+        encoding="utf-8",
+    )
+    with pytest.raises(sd.SiteDataError, match=r"expected rules missing.*sql/rls-disabled"):
+        sd.case_data(case, load_rules())
+
+
+def test_generation_fails_on_a_case_that_is_not_vetoed(tmp_path: Path) -> None:
+    case = _copy_case(tmp_path, "rls-open-policy")
+    migration = case / "head" / "supabase" / "migrations" / "20261103140000_profile_updates.sql"
+    migration.write_text(
+        'create policy "update own profile" on public.profiles\n'
+        "  for update to authenticated using ((select auth.uid()) = id);\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(sd.SiteDataError, match=r"rls-open-policy: the review is clear, not vetoed"):
+        sd.case_data(case, load_rules())
+
+
+def test_generation_fails_on_a_wrong_featured_count(tmp_path: Path) -> None:
+    case = _copy_case(tmp_path, "rls-open-policy")
+    with pytest.raises(sd.SiteDataError, match=r"^0 featured example cases, not 4"):
+        sd.examples_data(case.parent)
+
+
+def test_case_manifests_are_validated(tmp_path: Path) -> None:
+    case = _copy_case(tmp_path, "rls-open-policy")
+    manifest = case / "manifest.toml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(text.replace('group = "code"', 'group = "misc"'), encoding="utf-8")
+    with pytest.raises(sd.SiteDataError, match=r"unknown group 'misc'"):
+        sd.load_case(case)
+    manifest.write_text(text.replace('slug = "rls-open-policy"', 'slug = "x"'), encoding="utf-8")
+    with pytest.raises(sd.SiteDataError, match=r"is not the directory name"):
+        sd.load_case(case)
+    manifest.write_text('extra = "x"\n' + text, encoding="utf-8")
+    with pytest.raises(sd.SiteDataError, match=r"unknown keys \['extra'\]"):
+        sd.load_case(case)
+
+
+def test_template_values_fill_case_files(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_bytes(b"key = {{key}}\r\nkeep ${{ github.ref }}\n")
+    assert sd._tree(tmp_path, {"key": "v"}) == {"a.txt": b"key = v\nkeep ${{ github.ref }}\n"}
+    with pytest.raises(sd.SiteDataError, match=r"unknown template value \{\{key\}\}"):
+        sd._tree(tmp_path, {})
+    # The demo is copied as is: no template values.
+    assert sd._tree(tmp_path) == {"a.txt": b"key = {{key}}\nkeep ${{ github.ref }}\n"}

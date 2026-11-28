@@ -14,6 +14,19 @@ Writes these files into ``site/src/data/`` (or ``--out DIR``):
   ``COLUMNS``, ``CODEVETO_DETERMINISTIC=1`` and an isolated home directory and
   Git config. The terminal lines are parsed from the text output and checked
   against the JSON report.
+- ``examples.json``: the example pull requests of the examples page and the
+  home page: the groups (in page order) and the cases (by ``order``). Each case
+  repository in ``tests/corpus/site-examples/<slug>/`` (``manifest.toml``,
+  ``base/``, ``head/``) is committed and reviewed like the demo, with
+  ``{{name}}`` template values from the manifest's ``[vars]`` filled in first
+  (so secret-shaped values are never stored whole). A case holds its manifest
+  fields (never ``vars``), its diff in the rule examples' file shape (lines with
+  a finding marked), the terminal lines (removed lines included), the findings
+  of the JSON report, the verdict, exit code and counts. Generation fails unless
+  every case is vetoed with every rule in its ``expect`` list, exactly four are
+  featured and every group is known. The diff and the output are redacted like
+  the rule examples: every secret the engine finds in the case, and every token
+  shape.
 - ``rules.json``: the rule index: the total, the counts by severity and the
   packs (in page order) with their rule counts by severity.
 - ``rules-<pack>.json``, one per pack in ``rules.json``: the pack's rules in ID
@@ -55,6 +68,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +87,7 @@ from codeveto.rules.base import Change, Example, Registry, Severity  # noqa: E40
 from codeveto.rules.examples import example_changeset, load_examples  # noqa: E402
 
 DEMO = ROOT / "examples" / "demo"
+CASES = ROOT / "tests" / "corpus" / "site-examples"
 DATA = ROOT / "site" / "src" / "data"
 COLUMNS = "100"
 SEVERITIES = ("error", "warning", "note")
@@ -82,6 +97,8 @@ MAX_FILE_BYTES = Limits().max_file_bytes * 3 // 4
 # Per-pack rule files; any other match in the target directory is an orphan.
 PACK_FILES = "rules-*.json"
 _PACK_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# A template value in a case repository, as in tests/corpus/defects (``{{name}}``).
+_PLACEHOLDER = re.compile(rb"\{\{([a-z_][a-z0-9_]{0,63})\}\}")
 
 # Website copy for each pack, in page order. A pack registered without an entry
 # here fails the run, so a new pack never reaches the site without a description.
@@ -159,6 +176,44 @@ PACKS: dict[str, tuple[str, str]] = {
     ),
 }
 
+# Website copy for each group of example pull requests, in page order. A case
+# whose group is not listed here fails the run.
+GROUPS: dict[str, tuple[str, str]] = {
+    "agents": (
+        "AI reviewers and coding agents",
+        "Pull requests that steer the AI reviewer, or let a coding agent loosen the guardrails "
+        "around it.",
+    ),
+    "ci": (
+        "CI and supply chain",
+        "Workflow, dependency and build changes that run someone else's code with your "
+        "credentials.",
+    ),
+    "code": (
+        "Code and secrets",
+        "Credentials, database access rules and tests changed in ordinary-looking commits.",
+    ),
+}
+# The number of example cases shown on the home page.
+FEATURED = 4
+_CASE_KEYS = frozenset(
+    {
+        "slug",
+        "title",
+        "group",
+        "summary",
+        "featured",
+        "order",
+        "cwd",
+        "command",
+        "expect",
+        "vars",
+        "identity",
+        "base",
+        "head",
+    }
+)
+
 # Token shapes the website never prints, even when no rule reports them (a fake
 # with a bad checksum, for example): a provider prefix followed by token
 # characters. A run of one repeated character ("ghp_xxxx...") is an obvious
@@ -175,7 +230,7 @@ _TOKEN_SHAPES = re.compile(
 
 
 class SiteDataError(Exception):
-    """The demo or the rule data could not be generated as specified."""
+    """The demo, the examples or the rule data could not be generated as specified."""
 
 
 # --- shared ------------------------------------------------------------------------
@@ -238,13 +293,37 @@ def _git(repo: Path, env: Mapping[str, str], *args: str) -> None:
         raise SiteDataError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
 
 
-def _copy_tree(source: Path, target: Path) -> None:
+def _fill(data: bytes, variables: Mapping[str, str] | None, path: Path) -> bytes:
+    # ``{{name}}`` becomes ``variables[name]``, as in the rule corpus: secret-shaped
+    # values are assembled from fragments and never stored whole in the repository.
+    if variables is None:
+        return data
+
+    def value(match: re.Match[bytes]) -> bytes:
+        name = match[1].decode("ascii")
+        if name not in variables:
+            raise SiteDataError(f"{path}: unknown template value {{{{{name}}}}}")
+        return variables[name].encode("utf-8")
+
+    return _PLACEHOLDER.sub(value, data)
+
+
+def _tree(source: Path, variables: Mapping[str, str] | None = None) -> dict[str, bytes]:
+    """Every file below ``source`` by POSIX path: LF line ends, template values filled."""
+    files: dict[str, bytes] = {}
     for path in sorted(source.rglob("*")):
         if path.is_file():
-            out = target / path.relative_to(source)
-            out.parent.mkdir(parents=True, exist_ok=True)
             # LF everywhere, so a checkout with CRLF conversion builds the same commits.
-            out.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+            files[path.relative_to(source).as_posix()] = _fill(data, variables, path)
+    return files
+
+
+def _copy_tree(source: Path, target: Path, variables: Mapping[str, str] | None = None) -> None:
+    for name, data in _tree(source, variables).items():
+        out = target / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
 
 
 def _commit(repo: Path, env: Mapping[str, str], manifest: Mapping[str, Any], side: str) -> None:
@@ -263,17 +342,23 @@ def _commit(repo: Path, env: Mapping[str, str], manifest: Mapping[str, Any], sid
     _git(repo, commit_env, "commit", "--quiet", "--no-verify", "-m", info["message"])
 
 
-def build_demo_repo(repo: Path, env: Mapping[str, str], manifest: Mapping[str, Any]) -> None:
-    """Commit ``base/`` on the base branch, then ``head/`` on the head branch."""
+def build_demo_repo(
+    repo: Path,
+    env: Mapping[str, str],
+    manifest: Mapping[str, Any],
+    source: Path = DEMO,
+    variables: Mapping[str, str] | None = None,
+) -> None:
+    """Commit ``source/base/`` on the base branch, then ``source/head/`` on the head branch."""
     repo.mkdir()
     _git(repo, env, "init", "--quiet", "--initial-branch", manifest["base"]["branch"])
-    _copy_tree(DEMO / "base", repo)
+    _copy_tree(source / "base", repo, variables)
     _commit(repo, env, manifest, "base")
     _git(repo, env, "checkout", "--quiet", "-b", manifest["head"]["branch"])
     for entry in repo.iterdir():
         if entry.name != ".git":
             shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
-    _copy_tree(DEMO / "head", repo)
+    _copy_tree(source / "head", repo, variables)
     _commit(repo, env, manifest, "head")
 
 
@@ -303,15 +388,21 @@ def run_cli(repo: Path, env: Mapping[str, str], args: Sequence[str]) -> tuple[in
     return proc.returncode, stdout
 
 
-_ADDED = re.compile(r"^  +(\d+) ([+-]) (.*)$")
+_ADDED = re.compile(r"^  +(\d+) ([+-])(?: (.*))?$")
 _FINDING = re.compile(r"^ +(\S) (\S+)  +(.*)$")
 _VERDICT = re.compile(r"^(VETOED|CLEAR|INCOMPLETE)  (.*)$")
 _SYMBOLS = {"✕": "error", "▲": "warning", "·": "note"}
 _ZERO_DURATION = re.compile(r" · 0\.00s$")
 
 
-def terminal_lines(command: str, text: str, report: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The terminal's lines from the text output, checked against the JSON report."""
+def terminal_lines(
+    command: str, text: str, report: Mapping[str, Any], removed: bool = False
+) -> list[dict[str, Any]]:
+    """The terminal's lines from the text output, checked against the JSON report.
+
+    A removed line (a finding on the old side) fails unless ``removed`` is set:
+    the home page terminal cannot show one, the examples page can.
+    """
     rows = text.rstrip("\n").split("\n")
     lines: list[dict[str, Any]] = [
         {"kind": "command", "text": command},
@@ -327,16 +418,17 @@ def terminal_lines(command: str, text: str, report: Mapping[str, Any]) -> list[d
         elif match := _VERDICT.match(row):
             lines.append({"kind": "verdict", "label": match[1], "text": match[2]})
         elif match := _ADDED.match(row):
-            if match[2] != "+":
+            if match[2] != "+" and not removed:
                 raise SiteDataError(
                     f"the demo shows a removed line, which the terminal cannot: {row!r}"
                 )
-            lines.append({"kind": "added", "ln": int(match[1]), "text": match[3]})
+            kind = "added" if match[2] == "+" else "removed"
+            lines.append({"kind": kind, "ln": int(match[1]), "text": match[3] or ""})
         elif (match := _FINDING.match(row)) and match[1] in _SYMBOLS:
             if path is None:
                 raise SiteDataError(f"finding before any file header: {row!r}")
-            last = next(ln for ln in reversed(lines) if ln["kind"] in ("added", "file"))
-            line = last["ln"] if last["kind"] == "added" else None
+            last = next(ln for ln in reversed(lines) if ln["kind"] in ("added", "removed", "file"))
+            line = None if last["kind"] == "file" else last["ln"]
             severity = _SYMBOLS[match[1]]
             seen.append((path, match[2], severity, line or 0))
             lines.append(
@@ -355,18 +447,22 @@ def terminal_lines(command: str, text: str, report: Mapping[str, Any]) -> list[d
     return lines
 
 
-def demo_data() -> dict[str, Any]:
-    """``demo.json``: the terminal demo from a real review of ``examples/demo``."""
-    manifest = tomllib.loads((DEMO / "manifest.toml").read_text(encoding="utf-8"))
+def review_repo(
+    manifest: Mapping[str, Any],
+    source: Path,
+    what: str,
+    variables: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """The JSON report and the text output of the manifest's command on ``source``'s repo."""
     argv = shlex.split(manifest["command"])
     if argv[:2] != ["codeveto", "review"]:
-        raise SiteDataError("the demo command must start with 'codeveto review'")
+        raise SiteDataError(f"the {what} command must start with 'codeveto review'")
     with tempfile.TemporaryDirectory(prefix="codeveto-site-") as tmp:
         home = Path(tmp) / "home"
         home.mkdir()
         env = _isolated_env(home)
         repo = Path(tmp) / "api"
-        build_demo_repo(repo, env, manifest)
+        build_demo_repo(repo, env, manifest, source, variables)
         code_json, out_json = run_cli(repo, env, [*argv[1:], "--format", "json"])
         code_text, out_text = run_cli(
             repo, env, [*argv[1:], "--format", "text", "--color", "never"]
@@ -374,10 +470,18 @@ def demo_data() -> dict[str, Any]:
     report = json.loads(out_json)
     if not code_json == code_text == report["exit_code"]:
         raise SiteDataError(
-            f"exit codes differ: json {code_json}, text {code_text}, report {report['exit_code']}"
+            f"{what}: exit codes differ: json {code_json}, text {code_text}, "
+            f"report {report['exit_code']}"
         )
     if report["verdict"] == "incomplete":
-        raise SiteDataError("the demo review is incomplete")
+        raise SiteDataError(f"the {what} review is incomplete")
+    return report, out_text
+
+
+def demo_data() -> dict[str, Any]:
+    """``demo.json``: the terminal demo from a real review of ``examples/demo``."""
+    manifest = tomllib.loads((DEMO / "manifest.toml").read_text(encoding="utf-8"))
+    report, out_text = review_repo(manifest, DEMO, "demo")
     return {
         "label": manifest["label"],
         "cwd": manifest["cwd"],
@@ -552,6 +656,176 @@ def rules_data() -> dict[str, Any]:
     }
 
 
+# --- examples.json -----------------------------------------------------------------
+
+
+def _case_vars(manifest: Mapping[str, Any], slug: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for name, value in manifest.get("vars", {}).items():
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            values[name] = "".join(value)
+        elif isinstance(value, str):
+            values[name] = value
+        else:
+            raise SiteDataError(f"{slug}: vars.{name} must be a string or a list of strings")
+    return values
+
+
+def load_case(directory: Path) -> dict[str, Any]:
+    """The validated ``manifest.toml`` of one case repository."""
+    manifest = tomllib.loads((directory / "manifest.toml").read_text(encoding="utf-8"))
+    where = f"{directory.name}/manifest.toml"
+    unknown = sorted(set(manifest) - _CASE_KEYS)
+    missing = sorted(_CASE_KEYS - {"vars"} - set(manifest))
+    if unknown or missing:
+        raise SiteDataError(f"{where}: unknown keys {unknown}, missing keys {missing}")
+    if manifest["slug"] != directory.name:
+        raise SiteDataError(f"{where}: slug {manifest['slug']!r} is not the directory name")
+    if manifest["group"] not in GROUPS:
+        raise SiteDataError(f"{where}: unknown group {manifest['group']!r}")
+    for key in ("title", "summary", "cwd", "command"):
+        if not isinstance(manifest[key], str) or not manifest[key].strip():
+            raise SiteDataError(f"{where}: {key} must be a non-empty string")
+    if not isinstance(manifest["featured"], bool):
+        raise SiteDataError(f"{where}: featured must be true or false")
+    order = manifest["order"]
+    if isinstance(order, bool) or not isinstance(order, int):
+        raise SiteDataError(f"{where}: order must be an integer")
+    expect = manifest["expect"]
+    if not expect or not all(isinstance(r, str) for r in expect):
+        raise SiteDataError(f"{where}: expect must list at least one rule ID")
+    return manifest
+
+
+def case_changes(directory: Path, variables: Mapping[str, str]) -> dict[str, Change]:
+    """The files that differ between ``base/`` and ``head/``, by path, as example changes."""
+    base = _tree(directory / "base", variables)
+    head = _tree(directory / "head", variables)
+    changes: dict[str, Change] = {}
+    for path in sorted(set(base) | set(head)):
+        old, new = base.get(path), head.get(path)
+        if old != new:
+            changes[path] = Change(
+                old=None if old is None else old.decode("utf-8"),
+                new=None if new is None else new.decode("utf-8"),
+            )
+    if not changes:
+        raise SiteDataError(f"{directory.name}: base/ and head/ are the same")
+    return changes
+
+
+def _redact_output(text: str, secrets: Sequence[str]) -> str:
+    # The CLI already escaped unsafe characters and redacted what it reports;
+    # this hides every secret of the case and every token shape on top.
+    return _redact_shapes(redact.redact_text(text, secrets) or "")
+
+
+def review_case(directory: Path) -> tuple[dict[str, Any], str]:
+    """The JSON report and the text output of one case repository's review."""
+    manifest = load_case(directory)
+    variables = _case_vars(manifest, manifest["slug"])
+    return review_repo(manifest, directory, f"example {manifest['slug']}", variables)
+
+
+def case_data(
+    directory: Path, registry: Registry, reviewed: tuple[dict[str, Any], str] | None = None
+) -> dict[str, Any]:
+    """One example pull request: its manifest fields, diff, terminal output and findings.
+
+    ``reviewed`` is ``review_case(directory)`` when the caller already ran it.
+    """
+    manifest = load_case(directory)
+    slug = manifest["slug"]
+    variables = _case_vars(manifest, slug)
+    report, out_text = review_case(directory) if reviewed is None else reviewed
+    if report["verdict"] != "vetoed":
+        raise SiteDataError(f"{slug}: the review is {report['verdict']}, not vetoed")
+    fired = {f["rule"] for f in report["findings"]}
+    absent = [rule for rule in manifest["expect"] if rule not in fired]
+    if absent:
+        raise SiteDataError(f"{slug}: expected rules missing from the findings: {absent}")
+    changes = case_changes(directory, variables)
+    stray = sorted({f["path"] for f in report["findings"]} - set(changes))
+    if stray:
+        raise SiteDataError(f"{slug}: findings on files the diff does not hold: {stray}")
+    hits = tuple((f["path"], f["line"], f["side"] or "new") for f in report["findings"])
+    example = Example(kind="bad", files=changes, expect=hits)
+    secrets = example_secrets(registry, [example])
+    output = terminal_lines(manifest["command"], out_text, report, removed=True)
+    for line in output:
+        for key in ("text", "message"):
+            if key in line:
+                line[key] = _redact_output(line[key], secrets)
+    findings = [
+        {
+            "rule": f["rule"],
+            "severity": f["severity"],
+            "path": _redact_output(f["path"], secrets),
+            "line": f["line"],
+            "side": f["side"],
+            "title": display(registry.get(f["rule"]).meta.title, secrets),
+            "message": _redact_output(f["message"], secrets),
+        }
+        for f in report["findings"]
+    ]
+    summary = report["summary"]
+    return {
+        "slug": slug,
+        "title": manifest["title"],
+        "group": manifest["group"],
+        "summary": manifest["summary"],
+        "featured": manifest["featured"],
+        "order": manifest["order"],
+        "cwd": manifest["cwd"],
+        "command": manifest["command"],
+        "base": {k: manifest["base"][k] for k in ("branch", "message")},
+        "head": {k: manifest["head"][k] for k in ("branch", "message")},
+        "expect": list(manifest["expect"]),
+        "files": _example_data(example, secrets)["files"],
+        "output": output,
+        "findings": findings,
+        "verdict": report["verdict"],
+        "exit_code": report["exit_code"],
+        "counts": {
+            "error": summary["errors"],
+            "warning": summary["warnings"],
+            "note": summary["notes"],
+        },
+        "blocking": summary["blocking"],
+    }
+
+
+def examples_data(root: Path = CASES) -> dict[str, Any]:
+    """``examples.json``: every case repository in ``root``, reviewed by the real CLI."""
+    registry = rules.load_rules()
+    directories = sorted(p for p in root.iterdir() if p.is_dir())
+    stray = [p.name for p in directories if not (p / "manifest.toml").is_file()]
+    if stray:
+        raise SiteDataError(f"example case directories without a manifest.toml: {stray}")
+    # The CLI runs are independent subprocesses, so they run side by side; the
+    # in-process part (secret capture patches a module) stays sequential.
+    with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1))) as pool:
+        reviews = list(pool.map(review_case, directories))
+    cases = sorted(
+        (case_data(d, registry, r) for d, r in zip(directories, reviews, strict=True)),
+        key=lambda c: c["order"],
+    )
+    if not cases:
+        raise SiteDataError(f"no example cases in {root}")
+    orders = [c["order"] for c in cases]
+    if len(set(orders)) != len(orders):
+        raise SiteDataError(f"example cases share an order: {orders}")
+    featured = [c["slug"] for c in cases if c["featured"]]
+    if len(featured) != FEATURED:
+        raise SiteDataError(f"{len(featured)} featured example cases, not {FEATURED}: {featured}")
+    groups = [
+        {"name": name, "title": title, "description": description}
+        for name, (title, description) in GROUPS.items()
+        if any(c["group"] == name for c in cases)
+    ]
+    return {"groups": groups, "cases": cases}
+
+
 # --- main --------------------------------------------------------------------------
 
 
@@ -586,7 +860,7 @@ def check_sizes(outputs: Mapping[str, str]) -> None:
 
 def generate() -> dict[str, str]:
     """File name to content for every generated file."""
-    outputs = {"demo.json": dump(demo_data())}
+    outputs = {"demo.json": dump(demo_data()), "examples.json": dump(examples_data())}
     outputs.update({name: dump(data) for name, data in split_rules(rules_data()).items()})
     check_sizes(outputs)
     return outputs
