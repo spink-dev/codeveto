@@ -119,7 +119,9 @@ _case({"const": 0}, 0, 0.0, False, None)
 _case({"const": [1, {"a": True}]}, [1, {"a": True}], [1, {"a": 1}], [True, {"a": True}])
 _case({"minimum": 1, "maximum": 3}, 0, 1, 3, 3.5, "x", True)
 _case({"minLength": 2, "maxLength": 3}, "a", "ab", "abc", "abcd", "日本", 5)
-_case({"pattern": "^[a-z]+/[a-z-]+$"}, "hygiene/conflict-marker", "Bad/x", "a/b\n", 3)
+# "a/b\n" is not cross-checked: Python's jsonschema lets "$" match before a final
+# line break, ECMA-262 (and schema.py) do not; see test_dollar_is_the_end_of_the_string.
+_case({"pattern": "^[a-z]+/[a-z-]+$"}, "hygiene/conflict-marker", "Bad/x", 3)
 _case({"pattern": "b"}, "abc", "xyz")
 _case(
     {
@@ -172,3 +174,39 @@ def test_errors_name_the_json_pointer() -> None:
     assert validate({"a/b": 1}, {"type": "object", "additionalProperties": False}) == [
         "/: unexpected property 'a/b'"
     ]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "value", "valid"),
+    [
+        ("^[0-9a-f]{40}$", "a" * 40, True),
+        ("^[0-9a-f]{40}$", "a" * 40 + "\n", False),
+        ("^[0-9a-f]{16}$", "0123456789abcdef\n", False),
+        ("^[0-9A-Za-z.+-]+$", "1.0\n", False),
+        ("^a\\$$", "a$", True),
+        ("^[$]$", "$", True),
+        ("^[]$]x$", "$x", True),
+        ("^[^]$]x$", "$x", False),
+        ("b", "abc", True),
+        ("c$", "abc", True),
+        ("c$", "abc\n", False),
+    ],
+)
+def test_dollar_is_the_end_of_the_string(pattern: str, value: str, valid: bool) -> None:
+    assert schema.is_valid(value, {"type": "string", "pattern": pattern}) is valid
+
+
+def _patterns(node: object) -> list[str]:
+    if isinstance(node, dict):
+        found = [node["pattern"]] if isinstance(node.get("pattern"), str) else []
+        return found + [p for value in node.values() for p in _patterns(value)]
+    if isinstance(node, list):
+        return [p for value in node for p in _patterns(value)]
+    return []
+
+
+@pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.name)
+def test_every_shipped_pattern_matches_the_whole_string(path: Path) -> None:
+    patterns = _patterns(json.loads(path.read_text("utf-8")))
+    for pattern in patterns:
+        assert pattern.startswith("^") and pattern.endswith("$"), pattern

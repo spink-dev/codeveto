@@ -16,7 +16,11 @@ unsupported keywords instead of ignoring them.
 Semantics follow the specification where the subset touches it: booleans are
 not numbers, ``integer`` accepts integral floats, ``enum``/``const`` compare
 JSON values (``1`` does not equal ``true``), string lengths count code
-points, ``pattern`` is a search (unanchored unless the pattern anchors it).
+points, ``pattern`` is a search (unanchored unless the pattern anchors it) and
+``$`` matches only at the very end of the string, as in ECMA-262 (Python's
+``$`` would also match before a final line break, letting ``"<oid>\\n"`` pass
+``^[0-9a-f]{40}$``). Every pattern under ``data/`` is anchored at both ends, so
+it must match the whole string (tested).
 Patterns must be bounded: at most :data:`MAX_PATTERN_LENGTH` characters and no
 unbounded repeat inside another unbounded repeat, so matching stays linear.
 """
@@ -125,12 +129,46 @@ def _nested_unbounded(pattern: str) -> bool:
     return walk(_sre_parse.parse(pattern), False)
 
 
+def _ecma_end(pattern: str) -> str:
+    """``pattern`` with every ``$`` anchor written as ``\\Z`` (end of string only).
+
+    An escaped ``\\$`` and a ``$`` inside a character class stay literal.
+    """
+    out: list[str] = []
+    i, in_class = 0, False
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+        elif ch == "[":
+            in_class = True
+            # A "]" right after "[" or "[^" is a literal member, not the end.
+            lead = (
+                3 if pattern[i + 1 : i + 3] == "^]" else 2 if pattern[i + 1 : i + 2] == "]" else 1
+            )
+            out.append(pattern[i : i + lead])
+            i += lead
+            continue
+        elif ch == "$":
+            out.append("\\Z")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 @lru_cache(maxsize=256)
 def _pattern(pattern: str) -> re.Pattern[str]:
     if len(pattern) > MAX_PATTERN_LENGTH:
         raise SchemaError(f"pattern longer than {MAX_PATTERN_LENGTH} characters")
     try:
-        compiled = re.compile(pattern)
+        compiled = re.compile(_ecma_end(pattern))
     except re.error as exc:
         raise SchemaError(f"invalid pattern {pattern!r}: {exc}") from None
     if _nested_unbounded(pattern):
