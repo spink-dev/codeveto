@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from codeveto import jsonsafe
-from codeveto.rules.base import FileContext, Hit, rule
+from codeveto.rules.base import FileContext, Hit, LineText, rule
 
 # --- Shared value checks ----------------------------------------------------------
 
@@ -334,21 +334,45 @@ def _line_matches(
     longer token (the lookbehind sees the real line) is dropped.
     """
     seen: set[tuple[int, int]] = set()
-    lines = ctx.lines
     for number, text in ctx.changed_lines():
         probe = text.lower() if folded else text
         if needles and not any(n in probe for n in needles):
             continue
-        whole = text.at_line_start and text.at_line_end
-        full = lines[number - 1]
-        for window_match in pattern.finditer(text):
-            start = text.offset + window_match.start()
-            if (number, start) in seen:
-                continue
-            seen.add((number, start))
-            match = window_match if whole else pattern.match(full, start)
-            if match is not None:
-                yield number, full, match
+        yield from _window_matches(ctx, number, text, pattern, seen)
+
+
+def _window_matches(
+    ctx: FileContext,
+    number: int,
+    text: LineText,
+    pattern: re.Pattern[str],
+    seen: set[tuple[int, int]],
+) -> Iterator[tuple[int, str, re.Match[str]]]:
+    """The matches of :func:`_line_matches` in one window ``text`` of line ``number``."""
+    whole = text.at_line_start and text.at_line_end
+    full = ctx.lines[number - 1]
+    for window_match in pattern.finditer(text):
+        start = text.offset + window_match.start()
+        if (number, start) in seen:
+            continue
+        seen.add((number, start))
+        match = window_match if whole else pattern.match(full, start)
+        if match is not None:
+            yield number, full, match
+
+
+def _provider_matches(
+    ctx: FileContext, providers: tuple[Provider, ...]
+) -> Iterator[tuple[Provider, int, str, re.Match[str]]]:
+    """:func:`_line_matches` for several providers in one pass over the changed lines."""
+    seen: list[set[tuple[int, int]]] = [set() for _ in providers]
+    for number, text in ctx.changed_lines():
+        for index, provider in enumerate(providers):
+            if not provider.needles or any(n in text for n in provider.needles):
+                for _, full, match in _window_matches(
+                    ctx, number, text, provider.pattern, seen[index]
+                ):
+                    yield provider, number, full, match
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,7 +385,7 @@ class Token:
     value: str
     full_line: str
 
-    def hit(self, label: str, *, canary: bool = False) -> Hit:
+    def hit(self, label: str, *, canary: bool = False, severity: str | None = None) -> Hit:
         """The hit for this token; a known documentation dummy value is only a note."""
         return Hit(
             self.line,
@@ -369,7 +393,7 @@ class Token:
             message=f"Documentation dummy {label}" if canary else f"{label} in the change",
             evidence=f"{label} {fingerprint(self.value)}",
             redact=((self.line, self.start + 1, self.end + 1),),
-            severity="note" if canary else None,
+            severity="note" if canary else severity,
         )
 
 
@@ -384,16 +408,30 @@ class Provider:
     """Group of the match that is the secret (redacted and fingerprinted)."""
     valid: Callable[[re.Match[str], str, FileContext, int], bool] = lambda m, line, ctx, n: True
     canary: Callable[[str], bool] = lambda value: False
+    severity: str | None = None
+    """Per-hit severity below the rule's (``None``: the rule's own)."""
+    claims_shape: bool = True
+    """Every match of ``pattern`` is this provider's, valid or not, so the heuristic rules
+    leave it alone. ``False`` for patterns that only context makes a token."""
 
     def tokens(self, ctx: FileContext) -> Iterator[tuple[Token, bool]]:
         """``(token, is_canary)`` for every match that is real or a known canary."""
-        for number, full, match in _line_matches(ctx, self.pattern, self.needles):
-            value = match.group(self.group)
-            token = Token(number, match.start(self.group), match.end(self.group), value, full)
-            if self.canary(value):
-                yield token, True
-            elif self.valid(match, full, ctx, number):
-                yield token, False
+        for _, token, canary in _provider_tokens(ctx, (self,)):
+            yield token, canary
+
+
+def _provider_tokens(
+    ctx: FileContext, providers: tuple[Provider, ...]
+) -> Iterator[tuple[Provider, Token, bool]]:
+    """``(provider, token, is_canary)`` for every real or canary token of ``providers``."""
+    for provider, number, full, match in _provider_matches(ctx, providers):
+        group = provider.group
+        value = match.group(group)
+        token = Token(number, match.start(group), match.end(group), value, full)
+        if provider.canary(value):
+            yield provider, token, True
+        elif provider.valid(match, full, ctx, number):
+            yield provider, token, False
 
 
 # --- Token formats ----------------------------------------------------------------
