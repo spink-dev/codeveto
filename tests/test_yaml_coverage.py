@@ -13,6 +13,7 @@ import pytest
 from codeveto.engine import DefaultPolicy, EngineResult, Verdict, review
 from codeveto.model import Changeset, FileChange
 from codeveto.rules import load_rules
+from codeveto.yamlish import parse
 
 REGISTRY = load_rules()
 
@@ -35,8 +36,9 @@ def _status(result: EngineResult, path: str) -> str:
 @pytest.mark.parametrize(
     ("path", "old", "new"),
     [
-        # Templated: config/invalid-yaml stays silent ("{%" marks a template).
-        (".github/workflows/ci.yml", None, f"# {{% raw %}}\n{WORKFLOW}{BROKEN_STEP}"),
+        # Templated: config/invalid-yaml stays silent ("{{" marks a template),
+        # but a runner reads the workflow as YAML.
+        (".github/workflows/ci.yml", None, f"name: '{{{{ x }}}}'\n{WORKFLOW}{BROKEN_STEP}"),
         # The old side was already broken: the error is not new.
         (
             ".github/workflows/ci.yml",
@@ -54,6 +56,35 @@ def test_dropped_document_that_no_rule_reports_is_partial(
     assert not [f for f in result.findings if f.rule.startswith("config/")]
     assert _status(result, path) == "partial"
     assert result.verdict is Verdict.INCOMPLETE
+
+
+def test_helm_chart_template_stays_clear() -> None:
+    # Not YAML until rendered: config/invalid-yaml is silent by design, and
+    # the dropped document is expected, so the change is not incomplete.
+    path = "charts/app/templates/deployment.yaml"
+    new = (
+        "apiVersion: apps/v1\n"
+        "kind: Deployment\n"
+        "metadata:\n"
+        "  labels:\n"
+        '    {{- include "app.labels" . | nindent 4 }}\n'
+        "spec:\n"
+        "  replicas: {{ .Values.replicas }}\n"
+    )
+    result = _review(path, None, new)
+    assert not parse(new).ok  # the reader cannot read it (unsupported here)
+    assert _status(result, path) == "checked"
+    assert result.verdict is Verdict.CLEAR
+
+
+def test_templated_config_with_a_syntax_error_stays_clear() -> None:
+    # An Ansible/Jinja file: the error is in the unrendered template.
+    path = "deploy/vars.yaml"
+    new = 'name: "{% if prod %}app{% endif %}"\nlabels: a: b\n'
+    assert parse(new).errors
+    result = _review(path, None, new)
+    assert _status(result, path) == "checked"
+    assert result.verdict is Verdict.CLEAR
 
 
 def test_reported_syntax_error_still_blocks() -> None:

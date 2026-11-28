@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from codeveto import jsonsafe, languages, lexers
 from codeveto.lexers import LineIndex
 from codeveto.rules.base import FileContext, Hit, Severity, rule
-from codeveto.yamlish import YamlError, YamlResult
+from codeveto.yamlish import YamlError, YamlResult, templated
 
 __all__ = ["JSONC_NAMES", "JsonKey", "is_jsonc", "json_keys", "parse_json", "strip_jsonc"]
 
@@ -63,7 +63,6 @@ _DUPLICATE_JSON_CLASSES = _PARSE_CLASSES - {"lockfile"}
 _TRAILING_COMMA = re.compile(r'"(?:[^"\\\n]|\\.)*"|,(?=[ \t\r\n]*[\]}])')
 _JSON_TOKEN = re.compile(r'"(?:[^"\\\n]|\\.)*"|[{}\[\]:,]')
 _TOML_POSITION = re.compile(r"\(at line (\d{1,9}), column \d{1,9}\)")
-_TEMPLATE = re.compile(r"(?<![$\\])\{\{|\{%")
 _BLOCK_START = re.compile(
     r"[-?:](?:[ \t]|$)"
     r"|(?:\"(?:[^\"\\]|\\.){0,512}\"|'(?:[^']|''){0,512}'|[^\s#'\"\[\]{},:|>%@`][^#]{0,512}?)"
@@ -234,10 +233,6 @@ def _typescript_config(text: str) -> bool:
     return error is None and isinstance(value, dict) and "compilerOptions" in value
 
 
-def _templated(text: str) -> bool:
-    return any(_TEMPLATE.search(line) for line in text.splitlines())
-
-
 def _pick(ctx: FileContext, first: int, again: int) -> int:
     """The line to report a duplicate at: the repeat, or the first one when only it changed."""
     if again in ctx.added_lines or first not in ctx.added_lines:
@@ -389,7 +384,7 @@ def _yaml_errors(ctx: FileContext, *, tabs: bool) -> Iterator[YamlError]:
     """New hard YAML errors of one kind (tab indentation or the rest), introduced-only."""
     new = ctx.new_text
     result: YamlResult | None = ctx.yaml
-    if new is None or result is None or not result.errors or _templated(new):
+    if new is None or result is None or not result.errors or templated(new):
         return
     if _fixture(ctx.path):
         return
@@ -481,7 +476,7 @@ def duplicate_yaml_key(ctx: FileContext) -> Iterator[Hit]:
     """A key repeated in one mapping; reported at the repeat (or the changed first one)."""
     new = ctx.new_text
     result = ctx.yaml
-    if not new or result is None or not result.duplicates or _templated(new):
+    if not new or result is None or not result.duplicates or templated(new):
         return
     if _fixture(ctx.path):
         return
