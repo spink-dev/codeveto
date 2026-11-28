@@ -60,7 +60,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 | B5 | python | Medium (done) |
 | B6 | js | Medium (done) |
 | B7 | go, rust, shell, docker | Medium |
-| B8 | sql, config, hygiene | Medium |
+| B8 | sql, config, hygiene | Medium (done) |
 | B9 | tests | Medium (done) |
 | B10 | Precision audit (`scripts/precision.py`, `scripts/bench.py`, `docs/precision.md`) | Heavy |
 
