@@ -3722,7 +3722,8 @@ _RUBY_CODE_TEMPLATES = frozenset({"instance_eval", "class_eval", "module_eval"})
 def _eval_new(f: _File) -> Iterator[Hit]:
     sinks = tuple(s for s in _EVAL_NEW.get(f.lang, ()) if not s.file_has or s.file_has in f.source)
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        touched = f.touched(stmt)
+        if not touched and not any(s.regex.search(stmt.masked) for s in sinks):
             continue
         view = f.view(stmt)
         done = False
@@ -3735,7 +3736,7 @@ def _eval_new(f: _File) -> Iterator[Hit]:
                 if sink.arg == "bare":
                     args = _split(view.code, m.end(), _bare_end(view.code, m.end()))
                 else:
-                    parsed = _call_args(f, view, m.end() - 1)
+                    parsed = _call_args(f, view, m.end() - 1, strict=touched)
                     if parsed is None:
                         continue
                     args = parsed[1]
@@ -3754,8 +3755,9 @@ def _eval_new(f: _File) -> Iterator[Hit]:
                     continue  # Perl eval { ... }: a block, not a string
                 e = _expr(f, view, a, b)
                 kind = _lkind(f, e)
+                pieces: list[_Piece] = []
                 if kind == "variable":
-                    pieces = env.lookup(e.rest.strip())
+                    pieces = env.lookup(e.rest.strip()) or []
                     if pieces and all(_lkind(f, x) is None for x in _binding_exprs(f, pieces)):
                         continue
                 elif kind not in _BUILT:
@@ -3765,12 +3767,13 @@ def _eval_new(f: _File) -> Iterator[Hit]:
                     or name in _RUBY_CODE_TEMPLATES
                     or (f.lang == "lua" and len(args) >= 4)  # load(code, name, mode, env)
                 )
-                hit = f.stmt_hit(
-                    view,
-                    m.start(gi),
+                hit = f.hit(
+                    stmt.start + m.start(gi),
+                    _piece_ranges(stmt, pieces),
                     f"{name}() runs code built by {kind}",
-                    f"{name}({kind})",
+                    _evidence(name, kind, _bound_text(f, view, a, b, pieces)),
                     weak=weak,
+                    name_sink=True,
                 )
                 if hit is not None:
                     yield hit
