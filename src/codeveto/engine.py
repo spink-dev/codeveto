@@ -14,7 +14,11 @@ Order of work:
    ``checked`` only when an enabled ``file`` rule handles their kind, else
    ``skipped``. That is benign only for a deleted file, a pure rename, or an
    image binary: one intake identified by magic bytes (``image:<format>``
-   flag) that is not executable and did not change mode. Lexer and YAML
+   flag) under an image file name that is not executable and did not change
+   mode. A binary or LFS pointer whose name gives a code language
+   (``languages.CODE_LANGUAGES``: a ``.rake`` file or a ``Dangerfile`` with a
+   NUL byte, a ``.py`` file stored in LFS) holds code no rule read, so it is
+   ``partial`` whatever file rules handle its kind. Lexer and YAML
    ``text_issues`` make a text file ``partial``; long lines do not, since
    ``changed_lines()`` hands them to rules as overlapping windows.
 2. ``line`` and ``file`` rules run per file, sorted by ID, selected by
@@ -37,12 +41,16 @@ Order of work:
    anchor stands for). Each hit's *key* is its normalized evidence, or its
    normalized line text when it has none. A new hit is dropped when an
    unused old hit of the same rule has the same key, first in the same hunk,
-   else anywhere in the file (a moved block); each old hit cancels at most
-   one new hit. :func:`normalize` strips the ends and collapses whitespace
-   runs to one space, so re-indenting does not re-report, while a changed
-   argument, string or quote does. An old hit cancels a new one only when
-   its effective severity (step 6) is at least the new hit's, so a
-   pre-existing warning that the change turns into an error is reported.
+   else anywhere in the file when the two lines also hold the same code (a
+   moved block: the line text with its comments taken out, normalized); each
+   old hit cancels at most one new hit. :func:`normalize` strips the ends and
+   collapses whitespace runs to one space, so re-indenting does not
+   re-report, while a changed argument, string or quote does. The code check
+   keeps a coarse key (``eval(variable)``) from pairing a sink the change
+   removed in one place with a different one it added in another. An old hit
+   cancels a new one only when its effective severity (step 6) is at least
+   the new hit's, so a pre-existing warning that the change turns into an
+   error is reported.
 5. Exceptions and budgets: a rule that raises (anything but
    ``KeyboardInterrupt``: ``SystemExit`` and ``GeneratorExit`` too) keeps the
    hits it yielded before, and its file becomes ``partial`` with an issue
@@ -72,8 +80,9 @@ Order of work:
    its own line when code precedes it, else its line and the next. It is
    honoured only when the policy allows inline ignores, the rule is
    :func:`inline_ignorable`, the old side had the same ignore comment at the
-   paired line (a comment created around an unchanged line does not count),
-   and the covered line is not a pure insertion. Any other ignore next to a
+   paired line covering the same lines (a comment created around an
+   unchanged line does not count, nor one an edit above widened from its own
+   line to the next), and the covered line is not a pure insertion. Any other ignore next to a
    finding becomes a :class:`ProposedIgnore` and the finding stays; when
    ``agent/suppression-added`` is registered and enabled, each added or
    edited one also raises that rule at the finding's severity. When the rule
@@ -81,8 +90,10 @@ Order of work:
    the higher severity is kept, so the line is reported once.
 8. Redaction: every secret any hit marked (``Hit.redact``) is replaced by
    ``[redacted]`` in every snippet, message, evidence, proposed-ignore text
-   and coverage reason the result carries. Paths are not redacted: a secret
-   in a file name stays visible.
+   and coverage reason the result carries. Secrets rules see added lines
+   only, so for a file with old-side findings they also run on its removed
+   lines; when that run does not finish, those findings carry no snippet.
+   Paths are not redacted: a secret in a file name stays visible.
 """
 
 from __future__ import annotations
@@ -190,6 +201,18 @@ _KIND_REASONS: dict[FileKind, str] = {
     FileKind.SUBMODULE: "submodule",
     FileKind.LFS_POINTER: "LFS pointer",
 }
+_UNREAD_CODE_KINDS: dict[FileKind, str] = {
+    FileKind.BINARY: "binary content of a {} file was not reviewed",
+    FileKind.LFS_POINTER: "{} file stored in Git LFS was not reviewed",
+}
+_IMAGE_EXTENSIONS = frozenset(
+    # Formats intake recognizes by magic bytes (git.image_format), plus the
+    # TIFF-based camera raw formats that share TIFF's magic.
+    """
+    png apng jpg jpeg jpe jfif pjpeg pjp gif webp ico bmp dib tif tiff avif avifs
+    heic heics heif heifs hif dng cr2 nef nrw arw srf sr2 orf pef rw2
+    """.split()  # noqa: SIM905
+)
 _SUPPRESSION_RULE = "agent/suppression-added"
 _EXECUTABLE = "100755"
 _ALARM_REPEAT_S = 0.05
@@ -448,10 +471,16 @@ def _is_pure_rename(change: FileChange) -> bool:
     return change.similarity == 100
 
 
+def _has_image_name(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return "." in name.lstrip(".") and name.rsplit(".", 1)[-1].lower() in _IMAGE_EXTENSIONS
+
+
 def _is_benign_image(change: FileChange) -> bool:
     return (
         change.kind is FileKind.BINARY
         and any(f.startswith(FLAG_IMAGE_PREFIX) for f in change.flags)
+        and _has_image_name(change.path)
         and change.status in (FileStatus.ADDED, FileStatus.MODIFIED, FileStatus.RENAMED)
         and change.new_mode != _EXECUTABLE
         and FLAG_MODE_CHANGE not in change.flags
@@ -697,6 +726,7 @@ class _FileState:
         self._old_ctx: FileContext | None = None
         self._old_ctx_built = False
         self._ignores: dict[int, list[tuple[_Ignore, bool]]] | None = None
+        self.old_unscanned = False  # removed lines not fully scanned for secrets
 
     def mark(self, status: CoverageStatus, reason: str) -> None:
         if _STATUS_RANK[status] > _STATUS_RANK[self.status]:
@@ -926,11 +956,16 @@ class _Review:
     # Anchoring.
 
     def collect_secrets(self, hit: Hit, lines: Sequence[str]) -> None:
-        if hit.redact:
+        # Span by span: one bad span makes the hit a rule error, but the secrets
+        # its good spans mark must still be hidden in every other finding.
+        bad = False
+        for span in hit.redact:
             try:
-                self.secrets.update(redact.secret_values(lines, hit.redact))
+                self.secrets.update(redact.secret_values(lines, (span,)))
             except redact.SpanError:
-                raise _InvalidHit from None
+                bad = True
+        if bad:
+            raise _InvalidHit
 
     def anchor(
         self,
@@ -1040,7 +1075,10 @@ class _Review:
             self.timed_out(rule, fs)
         if result.error is not None or result.overflow or result.timed_out or not old:
             return raws  # old side unknown or empty: keep every new hit
-        dropped = _match(fs, fresh, old, self.effective)
+        new_code, old_code = _CodeText(fs.ctx), _CodeText(old_ctx)
+        dropped = _match(
+            fs, fresh, old, self.effective, lambda r: new_code(r.line), lambda r: old_code(r.line)
+        )
         return [r for r in raws if id(r) not in dropped]
 
     # Runs.
@@ -1059,6 +1097,13 @@ class _Review:
                     fs.mark(CoverageStatus.SKIPPED, "skipped: " + flag[len(SKIPPED_PREFIX) :])
             if fs.status is CoverageStatus.SKIPPED:
                 continue
+            unread = _UNREAD_CODE_KINDS.get(change.kind)
+            if (
+                unread is not None
+                and change.status is not FileStatus.DELETED
+                and ctx.language in languages.CODE_LANGUAGES
+            ):
+                fs.mark(CoverageStatus.PARTIAL, unread.format(ctx.language))
             if change.kind is not FileKind.TEXT:
                 selected = [
                     r
@@ -1107,6 +1152,46 @@ class _Review:
             raws = self.introduced(rule, fs, raws)
         self.raws.extend(raws)
 
+    def scan_removed_secrets(self, rules: Sequence[Rule]) -> None:
+        """Collect secrets on the removed lines that old-side findings show.
+
+        Secrets rules report added lines only, so a removed line holding a
+        secret (it was in the anchor) would reach an old-side snippet as is.
+        They run once more on the old side of each file that has such a
+        finding; if a run does not finish, those snippets are left out.
+        """
+        detectors = [
+            r
+            for r in rules
+            if r.meta.scope is not Scope.CHANGE
+            and FileKind.TEXT in r.meta.kinds
+            and (r.meta.pack == "secrets" or "secrets" in r.meta.tags)
+        ]
+        files = {
+            raw.file.index: raw.file
+            for raw in self.raws
+            if raw.side is Side.OLD and raw.line is not None
+        }
+        for fs in files.values():
+            ctx = self.old_context(fs)
+            if ctx is None:
+                continue
+            for rule in detectors:
+                if not _applies(rule.meta, ctx.language, ctx.file_class):
+                    continue
+                if not self.schedulable(rule, None):
+                    fs.old_unscanned = True
+                    continue
+                result = self.call(rule, ctx)
+                for hit in result.hits:
+                    if isinstance(hit, Hit) and hit.side is Side.NEW:
+                        try:
+                            self.collect_secrets(hit, ctx.lines)
+                        except _InvalidHit:
+                            fs.old_unscanned = True
+                if result.error or result.gap or result.overflow or result.timed_out:
+                    fs.old_unscanned = True
+
     def run_change(self, rules: Sequence[Rule]) -> None:
         change_rules = [r for r in rules if r.meta.scope is Scope.CHANGE]
         if not change_rules:
@@ -1143,24 +1228,70 @@ class _Review:
                     self.raws.append(raw)
 
 
+class _CodeText:
+    """Normalized text of a line of ``ctx``'s new side with its comments taken out.
+
+    Comments come from the lexer; each one on the line becomes a space, so
+    ``a/*x*/b`` reads ``a b``. Built lazily: only a cross-hunk candidate in the
+    introduced-only filter needs it.
+    """
+
+    def __init__(self, ctx: FileContext) -> None:
+        self.ctx = ctx
+        self._spans: tuple[list[int], list[int]] | None = None
+        self._cache: dict[int, str] = {}
+
+    def __call__(self, line: int | None) -> str:
+        if line is None:
+            return ""
+        if line not in self._cache:
+            self._cache[line] = self._compute(line)
+        return self._cache[line]
+
+    def _compute(self, line: int) -> str:
+        ctx = self.ctx
+        lines, text = ctx.lines, ctx.new_text or ""
+        if not 1 <= line <= len(lines):
+            return ""
+        if self._spans is None:
+            comments = sorted((c.start, c.end) for c in ctx.comments())
+            self._spans = ([lo for lo, _ in comments], [hi for _, hi in comments])
+        starts, ends = self._spans
+        lo = ctx.line_index.line_start(line)
+        hi = lo + len(lines[line - 1])
+        parts: list[str] = []
+        pos = lo
+        # Comments do not overlap, so their ends are sorted like their starts.
+        for i in range(bisect.bisect_right(ends, lo), len(starts)):
+            if starts[i] >= hi:
+                break
+            parts.append(text[pos : max(pos, starts[i])])
+            pos = max(pos, min(ends[i], hi))
+        parts.append(text[pos:hi])
+        return normalize(" ".join(parts))
+
+
 def _match(
     fs: _FileState,
     fresh: list[_Raw],
     old: list[_Raw],
     effective: Callable[[_Raw], Severity],
+    new_code: Callable[[_Raw], str],
+    old_code: Callable[[_Raw], str],
 ) -> set[int]:
     """IDs of new raws an old raw of the same rule cancels (module docstring, step 4).
 
-    An old raw cancels only a new raw whose effective severity is at most its own.
+    In the same hunk the keys must match; across hunks (a moved block) the
+    code of the two lines (``new_code``/``old_code``) must match too. An old raw
+    cancels only a new raw whose effective severity is at most its own.
     """
     used = [False] * len(old)
     same: dict[tuple[int | None, str], deque[int]] = defaultdict(deque)
-    anywhere: dict[str, deque[int]] = defaultdict(deque)
+    anywhere: dict[tuple[str, str], deque[int]] | None = None
     old_rank = [effective(raw).rank for raw in old]
+    keys = [raw.match_key() for raw in old]
     for i, raw in enumerate(old):
-        key = raw.match_key()
-        same[(fs.hunk_of(Side.OLD, raw.line or 0), key)].append(i)
-        anywhere[key].append(i)
+        same[(fs.hunk_of(Side.OLD, raw.line or 0), keys[i])].append(i)
     dropped: set[int] = set()
     for raw in fresh:
         key = raw.match_key()
@@ -1168,7 +1299,11 @@ def _match(
         hunk = fs.hunk_of(Side.NEW, raw.line or 0)
         match = _take(same.get((hunk, key)), used, old_rank, rank) if hunk is not None else None
         if match is None:
-            match = _take(anywhere.get(key), used, old_rank, rank)
+            if anywhere is None:
+                anywhere = defaultdict(deque)
+                for i, old_raw in enumerate(old):
+                    anywhere[(keys[i], old_code(old_raw))].append(i)
+            match = _take(anywhere.get((key, new_code(raw))), used, old_rank, rank)
         if match is not None:
             used[match] = True
             dropped.add(id(raw))
@@ -1251,14 +1386,18 @@ class _Finisher:
         found = _parse_ignores(fs.ctx)
         if found:
             old_ctx = self.review.old_context(fs)
+            # An ignore counts as unchanged only if it covered the same lines
+            # at the anchor too: an edit before it can open a block comment
+            # that turns a trailing ignore into one that also covers the next line.
             old = (
-                {(i.line, i.token, i.reason) for i in _parse_ignores(old_ctx)}
+                {(i.line, i.token, i.reason, len(i.targets)) for i in _parse_ignores(old_ctx)}
                 if old_ctx is not None
                 else set()
             )
             for ignore in found:
+                anchor_line = _old_line_of(fs.change, ignore.line)
                 changed = ignore.line in fs.change.added_lines or (
-                    (_old_line_of(fs.change, ignore.line), ignore.token, ignore.reason) not in old
+                    (anchor_line, ignore.token, ignore.reason, len(ignore.targets)) not in old
                 )
                 for target in ignore.targets:
                     table[target].append((ignore, changed))
@@ -1344,7 +1483,9 @@ class _Finisher:
         line_text = raw.text()
         snippet: str | None = None
         text = ""
-        if line_text is not None:
+        if line_text is not None and raw.side is Side.OLD and raw.file.old_unscanned:
+            text = normalize(redact.redact_line(line_text, raw.line or 0, raw.spans, secrets))
+        elif line_text is not None:
             redacted = redact.redact_line(line_text, raw.line or 0, raw.spans, secrets)
             text = normalize(redacted)
             snippet = redacted
@@ -1523,6 +1664,7 @@ def _run(
     run.build_files()
     run.run_files(rules)
     run.run_change(rules)
+    run.scan_removed_secrets(rules)
     secrets = sorted(run.secrets, key=lambda s: (-len(s), s))
     finisher = _Finisher(run, fail_on)
     findings, suppressed = finisher.finish(secrets)

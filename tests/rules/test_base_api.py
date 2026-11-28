@@ -748,13 +748,24 @@ def test_changed_lines_window_long_lines_on_both_sides() -> None:
     long_line = "".join(chr(97 + i % 26) for i in range(2 * size))
     ctx = _ctx(f"keep\nold\n{long_line}\n", f"keep\nnew\n{long_line}y\nok\n")
     new = list(ctx.changed_lines())
-    assert [n for n, _ in new] == [2, 3, 3, 3, 4]
+    step = size - overlap
+
+    def window_offsets(length: int) -> list[int]:
+        offsets = [0]
+        while offsets[-1] + size < length:
+            offsets.append(offsets[-1] + step)
+        return offsets
+
+    offsets = window_offsets(2 * size + 1)
+    assert len(offsets) >= 3
+    assert [n for n, _ in new] == [2, *[3] * len(offsets), 4]
     windows = [t for n, t in new if n == 3]
-    assert [w.offset for w in windows] == [0, size - overlap, 2 * (size - overlap)]
+    assert [w.offset for w in windows] == offsets
     assert all(len(w) <= size for w in windows)
-    assert "".join(w[: size - overlap] for w in windows[:-1]) + windows[-1] == long_line + "y"
-    assert windows[1].column(0) == size - overlap + 1 and not windows[1].at_line_start
-    assert [n for n, _ in ctx.changed_lines(Side.OLD)] == [2, 3, 3, 3]
+    assert "".join(w[:step] for w in windows[:-1]) + windows[-1] == long_line + "y"
+    assert windows[1].column(0) == step + 1 and not windows[1].at_line_start
+    old_windows = len(window_offsets(2 * size))
+    assert [n for n, _ in ctx.changed_lines(Side.OLD)] == [2, *[3] * old_windows]
     assert ctx.long_lines == (3,)
     exact = "x" * size
     [(number, text)] = list(_ctx(None, exact + "\n").changed_lines())
