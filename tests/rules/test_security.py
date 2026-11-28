@@ -659,7 +659,8 @@ def test_eval_severities_in_new_languages(
         (
             "public/a.php",
             "<?php\n$a = unserialize($_POST['a']);\n$b = unserialize($row['data']);\n"
-            "$c = unserialize('a:0:{}');\n$d = unserialize($row['data'], ['allowed_classes' => false]);\n",
+            "$c = unserialize('a:0:{}');\n"
+            "$d = unserialize($row['data'], ['allowed_classes' => false]);\n",
             [("unsafe-deserialization", 2, "error"), ("unsafe-deserialization", 3, "warning")],
         ),
         (
@@ -814,3 +815,8 @@ def test_insecure_random_in_new_languages_needs_a_secret_name() -> None:
     assert _found("src/Deck.php", text) == []
     text = "<?php\nfunction reset_token() { return random_int(0, PHP_INT_MAX) + rand(); }\n"
     assert _found("src/Token.php", text) == []
+
+
+def test_ruby_html_safe_predicate_is_not_a_sink() -> None:
+    text = "def f(t)\n  t.html_safe? ? t : h(t)\n  t.html_safe\nend\n"
+    assert _found("app/helpers/a_helper.rb", text) == [("xss-sink", 3)]

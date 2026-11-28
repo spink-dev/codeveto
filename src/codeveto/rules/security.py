@@ -4415,7 +4415,7 @@ def _php_echo_input(_f: _File, view: _View, m: re.Match[str]) -> bool:
 _XSS_NEW = (
     _Pat(
         _RUBY,
-        re.compile(r"\.\s*html_safe\b"),
+        re.compile(r"\.\s*html_safe\b(?!\?)"),
         "Value marked html_safe skips escaping",
         check=_ruby_html_safe,
     ),
