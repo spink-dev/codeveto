@@ -56,7 +56,7 @@
 - `tests/rules/test_file_context_text.py` — FileContext text helper tests
 - `tests/test_anchor.py`, `tests/test_worktree.py` — anchor sources and notes; worktree change kinds, ignore matrix vs Git, special files, races, hostile config, limits, untouched index
 - `tests/test_config.py` — config precedence, schema errors, every SPEC 7.2/6.3 may/may-not, anchor-only reading, in-repo user config refusal, `weakened()` table
-- `tests/test_engine.py`, `tests/test_engine_review.py`, `tests/test_redact.py`, `tests/test_image_flags.py` — engine behaviour, adversarial reproductions, redaction, image magic flags
+- `tests/test_engine.py`, `tests/test_engine_review.py`, `tests/test_hit_severity.py`, `tests/test_redact.py`, `tests/test_image_flags.py` — engine behaviour, adversarial reproductions, per-hit severity, redaction, image magic flags
 - `tests/rules/test_examples.py`, `tests/rules/test_corpus.py`, `tests/rules/test_reference_rules.py`, `tests/rules/test_regex_bounds.py` — example harness, corpus runner, reference rule edge cases, nested-quantifier check
 - `tests/corpus/` — clean seed sets per language and defect cases per pack; manifest format in `tests/corpus/README.md` (excluded from pytest collection)
 - `tests/reportdata.py` — fake registry, synthetic changeset and the SPEC example report for report and renderer tests
