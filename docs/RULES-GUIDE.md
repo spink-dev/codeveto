@@ -77,8 +77,9 @@ the new side, `removed_lines` on the old side. A hit with no changed line in
 its span is dropped silently, so a rule may scan a whole statement or file.
 A hit outside the file, a `path` on a line or file hit, `line=None` where it
 is not allowed, or a redact span outside its line is a **rule error**: the
-file becomes `partial` and the review `incomplete`. So is an exception: the
-issue names the rule and file and shows only the exception's type name.
+file becomes `partial` and the review `incomplete`. So is an exception
+(anything but `KeyboardInterrupt`): the hits yielded before it are kept, and
+the issue names the rule and file and shows only the exception's type name.
 
 **Partial coverage.** If a rule cannot check a file (a parse it needs failed,
 a construct it does not understand), raise
@@ -89,7 +90,7 @@ becomes `partial` with that reason. Never put file text in the reason.
 
 | You are looking for | Use |
 | --- | --- |
-| A pattern on changed lines | `ctx.changed_lines()` (or `ctx.changed_lines("old")`): `(number, text)` pairs, lines over 4,000 characters left out |
+| A pattern on changed lines | `ctx.changed_lines()` (or `ctx.changed_lines("old")`): `(number, text)` pairs; a line over 4,000 characters comes as overlapping 4,000-character windows with the same number (see below) |
 | A pattern in code, not in strings or comments | `ctx.masked_code` (same length as `new_text`; string and comment interiors blanked, delimiters kept), mapped back with `ctx.line_index` |
 | A call or expression across lines | `ctx.statements()`: logical statements (AST ranges in Python, bracket-balanced in C-family, continuation-joined in shell and Dockerfile) with `text`, `masked`, `start_line`, `end_line`; long ones are split and marked `truncated` |
 | Literal or comment content (secrets, directives, URLs) | `ctx.strings()` and `ctx.comments()`: spans with `content_start`/`content_end` offsets, nested interpolation spans included |
@@ -99,6 +100,13 @@ becomes `partial` with that reason. Never put file text in the reason.
 | Python structure | `ctx.python_ast` / `ctx.old_python_ast` (`None` on a parse failure) |
 | Rust `#[cfg(test)]` and Go test functions | `ctx.in_test_region(line)` |
 | What else changed | `ctx.changeset`, or a `change` scope rule |
+
+**Long lines.** `text` is a `LineText`, a `str` that knows where it sits in
+the real line: report `column=text.column(match.start())`, and check
+`text.at_line_start` / `text.at_line_end` before treating `^`, `$` or
+`startswith` as the line's own ends, since a window of a long line starts
+and ends mid-line. Windows overlap by 256 characters; the engine keeps one
+finding per rule and line, so a match in an overlap counts once.
 
 Never run a regex over `new_text` as a whole. Regexes run on one line or one
 bounded statement, with bounded quantifiers and no nested unbounded
@@ -129,22 +137,19 @@ incomplete unless the file was deleted, purely renamed or is an image.
 ## Introduced-only and evidence
 
 For `line` rules with `introduced_only=True` (the default), the engine runs
-the rule a second time on the old side of a modified file, and drops a new
-hit when an old hit of the same rule matches it:
-
-1. in the same hunk, with the same normalized `evidence` (or both without
-   evidence), or
-2. anywhere in the file's removed lines, with the same normalized evidence
-   (or, without evidence, the same normalized line text): a moved block.
-
-Normalization removes all whitespace and treats `'`, `"` and backticks
-alike. Each old hit cancels one new hit. So `evidence` is the hit's identity:
+the rule a second time on the old side of a modified file (on its removed
+lines and on the old line next to each deletion point), and drops a new hit
+when an unused old hit of the same rule has the same *key*: first in the
+same hunk, else anywhere in the file (a moved block). The key is the
+normalized `evidence`, or the normalized line text when the hit has no
+evidence; normalization strips the ends and collapses whitespace runs to one
+space. Each old hit cancels one new hit. So `evidence` is the hit's identity:
 
 - Put in it what makes the finding *this* finding: the secret value, the
   called function, the unpinned action reference. Leave out names that a
   rename would change, or a rename on the line reports old debt again.
-- Leave it `None` when any hit of the rule in the same hunk is the same
-  problem (a `debugger` statement).
+- Without evidence, any edit to the line's text (beyond whitespace) makes
+  the hit new; that suits rules where the whole line is the finding.
 - Set `introduced_only=False` when the old side does not matter (a removed
   assertion, a weakened config value compared by the rule itself), or when
   the rule compares old and new itself. `file` and `change` rules are never
@@ -169,7 +174,8 @@ renderer sanitizes it, but secrets must be marked:
 
 `codeveto-ignore: <rule-id> -- <reason>` in a comment on the line above or at
 the end of the flagged line suppresses a finding only when user config or CLI
-allows inline ignores, the comment line is unchanged, and the rule is not
+allows inline ignores, the old side had the same ignore comment at the same
+place, the flagged line is not a newly inserted one, and the rule is not
 non-waivable or in `secrets/`, `agent/`, `ci/`. Anything else next to a
 finding becomes a `proposed_ignore` and the finding stays. Rules do nothing
 for this; just keep `evidence` and lines accurate.
@@ -218,13 +224,17 @@ EXAMPLES = {
 - Keep edits unambiguous: examples are diffed with `difflib`, which can
   place an edit next to a repeated line one line away from where Git would.
 - Write `note=` for anything not obvious; the website shows examples.
+- A hit that only some Python versions can produce (`python/syntax-error`
+  reports only on the newest supported Python) takes
+  `min_python=(major, minor)`: on older interpreters the bad example expects
+  no hit of its rule.
 
 **Secrets and hidden characters are never written literally**, not in
 examples, tests or corpus files. Build them from fragments and escapes:
 
 ```python
 TOKEN = "ghp" + "_" + "0123456789abcdef" * 2 + "abcd"   # not a real token, not one string
-RLO = "‮"                                          # bidi override as an escape
+RLO = "\u202e"                                     # bidi override as an escape
 bad("src/app.py", f'API = "{TOKEN}"  # expect\n')
 bad("src/auth.py", f"if user == admin{RLO}:  # expect\n")
 ```
@@ -248,20 +258,23 @@ Before merging a rule, check each of these against its detection logic:
 - Language versions: newer syntax (Python 3.12–3.14, TypeScript `satisfies`,
   Go generics) must not trip an `error` on an older interpreter.
 - Unicode: emoji ZWJ sequences, non-Latin identifiers, CRLF, a BOM.
-- Size: huge lines (over 4,000 characters are skipped), minified code, deep
-  nesting.
+- Size: huge lines (scanned as windows: mind `at_line_start`), minified
+  code, deep nesting.
 - Severity: would a reviewer block a merge on every hit? If not, `warning`.
 - Add at least one clean corpus file that looks like the defect but is not.
 
 ## Performance limits
 
 - Per call: at most 10,000 hits are read (the rest cut off, file `partial`).
-- Per rule: 10 s of rule time per review; total: 120 s. A rule cannot be
-  interrupted mid-call, so once a budget is spent the engine stops
-  scheduling it (or everything), marks the rest `partial` and the review
-  `incomplete`. Aim for linear time in the file size.
-- Lines over 4,000 characters are not handed to line rules
-  (`changed_lines()` skips them) and make the file `partial`.
+- Per rule: 10 s of rule time per review; total: 120 s. On POSIX in the
+  main thread a call that runs past either budget is interrupted (`SIGALRM`);
+  elsewhere the engine only stops scheduling once a budget is spent. Either
+  way the rest is `partial` and the review `incomplete`. Code that holds off
+  signals (a backtracking regex runs in C) can only be stopped by the CLI's
+  watchdog at `engine.hard_deadline_s()`, so keep regexes bounded and aim
+  for linear time in the file size.
+- Lines over 4,000 characters reach line rules as overlapping 4,000-character
+  windows (`changed_lines()`); coverage stays `checked`.
 - Statements are split at 64 lines or 16,000 characters (`truncated`).
 - Cache nothing across calls; the context caches lexing, parsing and YAML.
 
