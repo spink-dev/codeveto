@@ -72,6 +72,24 @@ def test_existing_nul_is_not_reported_again() -> None:
     assert _hits(result, "hygiene/nul-in-source") == []
 
 
+def test_executable_binary_reviewed_as_text_is_one_finding() -> None:
+    # An executable shared library has a NUL on nearly every line (precision audit:
+    # one .so in a virtualenv produced 4,106 identical errors).
+    body = "".join(f"\x7fELF\x02\x01\x01\x00\x00seg{i}\x00\x00\n" for i in range(3000))
+    result = _text("lib/tool", body, flags=("nul-bytes",), new_mode="100755")
+    found = [f for f in result.findings if f.rule == "hygiene/nul-in-source"]
+    assert [(f.line, f.column) for f in found] == [(1, 8)]
+    assert found[0].message == "NUL byte in a text file (and on 2999 more changed lines)"
+
+
+def test_new_nul_lines_next_to_removed_ones_are_reported() -> None:
+    old = 'a = "x\0"\nb = 1\n'
+    new = 'a = "x\0"\nb = 2\nc = "y\0"\n'
+    assert _hits(_text("src/a.py", new, old), "hygiene/nul-in-source") == [("src/a.py", 3)]
+    moved = _text("src/a.py", 'b = 1\na = "x\0"\n', 'a = "x\0"\nb = 1\n')
+    assert _hits(moved, "hygiene/nul-in-source") == []
+
+
 @pytest.mark.parametrize(
     ("severity", "path", "mode", "flags"),
     [

@@ -203,6 +203,7 @@ def _comment_lines(ctx: FileContext) -> Iterator[tuple[CommentSpan, int, str]]:
     severity="error",
     title="NUL byte in a text file",
     scope="line",
+    introduced_only=False,
     rationale=(
         "Git and reviewers treat a NUL byte as binary content: diffs hide it, compilers and "
         "interpreters often reject it, and it can smuggle content past review."
@@ -211,17 +212,42 @@ def _comment_lines(ctx: FileContext) -> Iterator[tuple[CommentSpan, int, str]]:
     tags={"hygiene", "encoding"},
 )
 def nul_in_source(ctx: FileContext) -> Iterator[Hit]:
-    """A NUL character on a changed line of a file Git intake kept as text.
+    """The first changed line of a file Git intake kept as text that adds a NUL character.
 
     Intake keeps a file with NUL bytes as text when its name is source-like,
     it starts with a shebang or it is executable, and flags it ``nul-bytes``.
+    One finding per file, at the first such line, counting the others: an
+    executable binary reviewed as text has a NUL on nearly every line, and
+    thousands of identical findings would bury the rest of the review. A
+    changed line whose text (whitespace collapsed) a removed line of the old
+    side already had is old content moved or kept, not a new NUL.
     """
     if FLAG_NUL_BYTES not in ctx.flags and "\0" not in (ctx.new_text or ""):
         return
+    before: dict[str, int] = {}
+    for _, text in ctx.changed_lines("old"):
+        if "\0" in text:
+            key = " ".join(text.split())
+            before[key] = before.get(key, 0) + 1
+    first: tuple[int, int | None] | None = None
+    lines: set[int] = set()
     for number, text in ctx.changed_lines():
         i = text.find("\0")
-        if i >= 0:
-            yield Hit(number, column=text.column(i), evidence="NUL")
+        if i < 0 or number in lines:
+            continue
+        key = " ".join(text.split())
+        if before.get(key, 0) > 0:
+            before[key] -= 1
+            continue
+        lines.add(number)
+        if first is None:
+            first = (number, text.column(i))
+    if first is not None:
+        more = len(lines) - 1
+        message = "NUL byte in a text file" + (
+            f" (and on {more} more changed line{'s' if more > 1 else ''})" if more else ""
+        )
+        yield Hit(first[0], column=first[1], message=message, evidence="NUL")
 
 
 # --- Debug artifacts -----------------------------------------------------------------------
