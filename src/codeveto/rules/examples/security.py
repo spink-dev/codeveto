@@ -306,6 +306,22 @@ EXAMPLES = {
             "    return ctx\n",
             note="Host name checks off but certificates still verified: a warning.",
         ),
+        bad(
+            "Dockerfile",
+            "FROM debian:12\n"
+            "RUN curl -k https://downloads.example.com/tool -o /usr/local/bin/tool  # expect\n",
+            note="Dockerfile RUN commands are read like shell scripts.",
+        ),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: wget --no-check-certificate https://example.com/x.tgz  # expect\n",
+        ),
+        good(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: curl -fsSL https://example.com/x.tgz -o x.tgz\n",
+        ),
     ],
     "security/jwt-verification-disabled": [
         bad(

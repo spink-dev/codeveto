@@ -11,10 +11,14 @@ report the shapes they can tell without it.
 Scope shared by all rules:
 
 - Languages: Python, JavaScript/TypeScript (Vue/Svelte script blocks
-  included), Go, Java and Kotlin; shell only for ``world-writable`` and
-  ``tls-verification-disabled``. Markdown, YAML and other data files are not
-  read (fenced examples are documentation). Workflow ``run:`` steps and
-  Dockerfile ``RUN`` commands belong to the ``ci`` and ``docker`` packs.
+  included), Go, Java and Kotlin. Shell commands are read by
+  ``world-writable``, ``tls-verification-disabled``,
+  ``host-key-verification-disabled`` and ``model-remote-code``, in shell
+  files and in Dockerfile ``RUN`` and workflow ``run:`` scripts (one
+  finding source; the ``ci``, ``docker`` and ``shell`` packs do not report
+  these). A few configuration rules read their own files (Firebase rules,
+  Spring Boot ``application`` properties, ``package.json`` scripts).
+  Markdown is not read (fenced examples are documentation).
 - File classes: every class (SPEC 5.4), since a test helper, ``conftest.py``
   or vendored library runs as much as source does. In ``test`` and ``docs``
   files and inside in-file test regions (Go test functions) every hit is
@@ -2273,59 +2277,126 @@ def _py_http_call(call: ast.Call, imports: dict[str, str]) -> bool:
     return isinstance(call.func, ast.Attribute) and call.func.attr in _HTTP_ATTRS
 
 
+_TLS_ENV_PY = {
+    "CURL_CA_BUNDLE": ("",),
+    "REQUESTS_CA_BUNDLE": ("",),
+    "PYTHONHTTPSVERIFY": ("0",),
+    "GIT_SSL_NO_VERIFY": ("1", "true", "True", "TRUE"),
+    "NODE_TLS_REJECT_UNAUTHORIZED": ("0",),
+}
+
+
+def _py_cert_none(node: ast.AST, env: _PyEnv | None, module: dict[str, ast.expr]) -> bool:
+    """``ssl.CERT_NONE`` written as an attribute, an imported name, its value 0 or its name."""
+    for v in _py_values(node, env, module):
+        if isinstance(v, ast.Attribute) and v.attr == "CERT_NONE":
+            continue
+        if isinstance(v, ast.Name) and v.id == "CERT_NONE":
+            continue
+        if _py_str(v) in ("CERT_NONE", "none"):
+            continue
+        if isinstance(v, ast.Constant) and v.value == 0 and not isinstance(v.value, bool):
+            continue
+        return False
+    return True
+
+
+def _py_env_write(node: ast.AST, imports: dict[str, str]) -> tuple[ast.AST, str] | None:
+    """An ``os.environ`` write (item, ``update``, ``setdefault``, ``putenv``) turning TLS off."""
+    pairs: list[tuple[ast.AST | None, ast.AST | None]] = []
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        t = node.targets[0]
+        if isinstance(t, ast.Subscript) and _py_qual(t.value, imports) == "os.environ":
+            pairs.append((t.slice, node.value))
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        qual = _py_qual(node.func, imports) or ""
+        if qual in ("os.environ.setdefault", "os.putenv") and len(node.args) >= 2:
+            pairs.append((node.args[0], node.args[1]))
+        elif qual == "os.environ.update":
+            for arg in node.args[:1]:
+                if isinstance(arg, ast.Dict):
+                    pairs.extend(zip(arg.keys, arg.values, strict=True))
+            pairs.extend((ast.Constant(kw.arg), kw.value) for kw in node.keywords if kw.arg)
+    for key, value in pairs:
+        name = _py_str(key) if key is not None else None
+        if name in _TLS_ENV_PY and value is not None and _py_str(value) in _TLS_ENV_PY[name]:
+            return node, f"{name}={_py_str(value)!r}"
+    return None
+
+
+def _py_kwargs_dicts(
+    call: ast.Call, env: _PyEnv | None, module: dict[str, ast.expr]
+) -> Iterator[ast.Dict]:
+    for kw in call.keywords:
+        if kw.arg is None:
+            for v in _py_values(kw.value, env, module):
+                if isinstance(v, ast.Dict):
+                    yield v
+
+
+def _tls_python_call(
+    call: ast.Call,
+    env: _PyEnv,
+    imports: dict[str, str],
+    module: dict[str, ast.expr],
+) -> tuple[ast.AST, str] | None:
+    for kw in call.keywords:
+        if kw.arg in ("verify", "verify_ssl") and _py_is_false(kw.value, env, module):
+            if _py_http_call(call, imports):
+                return kw, f"{kw.arg}=False"
+        elif kw.arg == "ssl" and _py_is_const(kw.value, False):
+            qual = _py_qual(call.func, imports) or ""
+            if qual.startswith("aiohttp") or (
+                isinstance(call.func, ast.Attribute) and call.func.attr in _HTTP_ATTRS
+            ):
+                return kw, "ssl=False"
+        elif kw.arg == "cert_reqs" and _py_cert_none(kw.value, env, module):
+            return kw, "cert_reqs=CERT_NONE"
+    if _py_http_call(call, imports):
+        for d in _py_kwargs_dicts(call, env, module):
+            for k, v in zip(d.keys, d.values, strict=True):
+                if _py_str(k) in ("verify", "verify_ssl") and _py_is_const(v, False):
+                    return call, f"{_py_str(k)}=False"
+    return _py_env_write(call, imports)
+
+
 def _tls_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
+    module = _py_module_values(tree)
     http_module = any(v.split(".", 1)[0] in _HTTP_ROOTS for v in imports.values())
+    found: list[tuple[ast.AST, str, bool]] = []
+    for call, env in _py_scoped_calls(tree):
+        if _py_touches(f, call):
+            got = _tls_python_call(call, env, imports, module)
+            if got is not None:
+                found.append((*got, False))
     for node in ast.walk(tree):
-        if not _py_touches(f, node):
+        if isinstance(node, ast.Call) or not _py_touches(f, node):
             continue
-        found: tuple[ast.AST, str] | None = None
-        weak = False
-        if isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if kw.arg in ("verify", "verify_ssl") and _py_is_const(kw.value, False):
-                    if _py_http_call(node, imports):
-                        found = (kw, f"{kw.arg}=False")
-                elif kw.arg == "ssl" and _py_is_const(kw.value, False):
-                    qual = _py_qual(node.func, imports) or ""
-                    if qual.startswith("aiohttp") or (
-                        isinstance(node.func, ast.Attribute) and node.func.attr in _HTTP_ATTRS
-                    ):
-                        found = (kw, "ssl=False")
-                elif kw.arg == "cert_reqs":
-                    v = kw.value
-                    if (isinstance(v, ast.Attribute) and v.attr == "CERT_NONE") or _py_str(v) in (
-                        "CERT_NONE",
-                        "none",
-                    ):
-                        found = (kw, "cert_reqs=CERT_NONE")
-        elif isinstance(node, ast.Attribute) and node.attr == "_create_unverified_context":
-            found = (node, "ssl._create_unverified_context")
+        if isinstance(node, ast.Attribute) and node.attr == "_create_unverified_context":
+            found.append((node, "ssl._create_unverified_context", False))
         elif isinstance(node, ast.Assign) and len(node.targets) == 1:
             t = node.targets[0]
-            if isinstance(t, ast.Attribute):
+            env_write = _py_env_write(node, imports)
+            if env_write is not None:
+                found.append((*env_write, False))
+            elif isinstance(t, ast.Attribute):
                 if t.attr == "check_hostname" and _py_is_const(node.value, False):
-                    found = (node, "check_hostname = False")
-                    weak = True
-                elif (
-                    t.attr == "verify_mode"
-                    and isinstance(node.value, ast.Attribute)
-                    and node.value.attr == "CERT_NONE"
-                ):
-                    found = (node, "verify_mode = CERT_NONE")
-                elif t.attr == "verify" and _py_is_const(node.value, False):
+                    found.append((node, "check_hostname = False", True))
+                elif t.attr == "verify_mode" and _py_cert_none(node.value, None, module):
+                    found.append((node, "verify_mode = CERT_NONE", False))
+                elif t.attr == "verify" and _py_is_false(node.value, None, module):
                     receiver = (_py_dotted(t.value) or "").lower()
                     if http_module or any(w in receiver for w in ("session", "client", "http")):
-                        found = (node, "verify = False")
-        if found is None:
-            continue
-        at, evidence = found
+                        found.append((node, "verify = False", False))
+    for at, evidence, weak in found:
         what = "Host name verification" if weak else "TLS certificate verification"
         hit = _py_hit(f, at, f"{what} is disabled ({evidence})", evidence, weak=weak)
         if hit is not None:
             yield hit
 
 
+_RUST = frozenset({"rust"})
 _GO_OWN_VERIFY = ("VerifyPeerCertificate", "VerifyConnection")
 _TLS_PATS = (
     _Pat(
@@ -2350,13 +2421,23 @@ _TLS_PATS = (
     ),
     _Pat(
         _JS,
-        re.compile(r"\brejectUnauthorized\s*:\s*false\b|\bstrictSSL\s*:\s*false\b"),
+        re.compile(
+            r"[\"'`]?\b(?:rejectUnauthorized|strictSSL)[\"'`]?\s*:\s*(?:false\b|!1\b|!!0\b|0(?![\w.]))"
+        ),
         "TLS certificate verification is disabled",
+        view="text",
     ),
     _Pat(
         _JS,
         re.compile(
-            r"\bprocess\.env(?:\.NODE_TLS_REJECT_UNAUTHORIZED|\[\s*[\"'`]NODE_TLS_REJECT_UNAUTHORIZED[\"'`]\s*\])\s*=\s*(?:[\"'`]0[\"'`]|0\b)"
+            r"\bcheckServerIdentity\s*:\s*(?:(?:async\s+)?(?:\(\s*[\w$\s,]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:undefined\b|null\b|void\s+0\b|\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})|function\s*[\w$]{0,40}\s*\([\w$\s,]{0,80}\)\s*\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})"
+        ),
+        "Host name verification accepts every certificate name",
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bprocess\.env(?:\.NODE_TLS_REJECT_UNAUTHORIZED|\[\s*[\"'`]NODE_TLS_REJECT_UNAUTHORIZED[\"'`]\s*\])\s*=\s*(?:[\"'`]0[\"'`]|0\b)|[\"'`]?\bNODE_TLS_REJECT_UNAUTHORIZED[\"'`]?\s*:\s*(?:[\"'`]0[\"'`]|0(?![\w.]))"
         ),
         "TLS certificate verification is disabled for the whole process",
         view="text",
@@ -2397,17 +2478,53 @@ _TLS_PATS = (
         "Trust manager accepts every certificate",
         extend=400,
     ),
+    _Pat(
+        _RUST,
+        re.compile(
+            r"\.\s*danger_accept_invalid_(?:certs|hostnames)\s*\(\s*true\s*\)|\bSslVerifyMode\s*::\s*NONE\b"
+        ),
+        "TLS certificate or host name verification is disabled",
+        unless=re.compile(r"\A\s*(?:pub\s+)?use\b"),
+    ),
+    _Pat(
+        _RUST,
+        re.compile(
+            r"\.\s*dangerous\s*\(\s*\)\s*\.\s*set_certificate_verifier\s*\(|\bwith_custom_certificate_verifier\s*\("
+        ),
+        "Default certificate verification is replaced; check the custom verifier",
+        weak=True,
+    ),
 )
 
 _SHELL_TLS = re.compile(
-    r"\bhttp\.sslVerify(?:=|\s+)false\b|\bGIT_SSL_NO_VERIFY=[\"']?(?:1|true)\b|"
+    r"\bhttp\.sslVerify(?:=|\s+)[\"']?false\b|\bGIT_SSL_NO_VERIFY=[\"']?(?:1|true)\b|"
     r"\bNODE_TLS_REJECT_UNAUTHORIZED=[\"']?0\b|\bPYTHONHTTPSVERIFY=[\"']?0\b|"
-    r"--insecure-skip-tls-verify(?:=true)?(?![=\w-])|\bstrict-ssl\s+false\b|--no-check-certificate\b",
+    r"--insecure-skip-tls-verify(?:=true)?(?![=\w-])|\bstrict-ssl(?:\s+|=)[\"']?false\b|"
+    r"--no-check-certificate\b|\bNPM_CONFIG_STRICT_SSL=[\"']?false\b|"
+    r"--trusted-host(?:=|\s+)[\"']?[\w.$-]|\bglobal\.trusted-host\b|\bPIP_TRUSTED_HOST=[\"']?[\w.$-]|"
+    r"--no-verify-ssl\b|\bssl_verify\s+[\"']?(?:false|no)\b|--tls-verify=false\b|"
+    r"\bauth/disable_ssl_validation\s+[\"']?true\b",
     re.I,
 )
 _SHELL_LOCAL = re.compile(r"\blocalhost\b|\b127\.0\.0\.1\b|\[::1\]")
-_SHELL_COMMAND = re.compile(r"(?<![\w./-])(curl|chmod|mkdir|install)(?=[ \t])")
+_SHELL_COMMAND = re.compile(
+    r"(?<![\w./-])(?:\.{0,2}/(?:[\w.+-]{1,64}/){0,8})?(curl|chmod|mkdir|install|umask)(?=[ \t])"
+)
 _SHELL_END = re.compile(r"[;&|\n)`]")
+_URL_HOST = re.compile(
+    r"\b[A-Za-z][\w+.-]{0,15}://(?:[^\s/@'\"]{0,200}@)?(\[[0-9A-Fa-f:.]{2,45}\]|[^\s/:'\"?#\]]{1,253})"
+)
+_LOOPBACK = re.compile(
+    r"\A(?:localhost|[\w.-]{1,200}\.localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)\Z", re.I
+)
+
+
+def _local_only(text: str) -> bool:
+    """Does the command only talk to this machine? Judged by its URLs' hosts when it has URLs."""
+    hosts = [m.group(1) for m in _URL_HOST.finditer(text)]
+    if hosts:
+        return all(_LOOPBACK.match(h) for h in hosts)
+    return bool(_SHELL_LOCAL.search(text))
 
 
 def _shell_tokens(code: str, start: int) -> list[tuple[int, str]]:
@@ -2420,37 +2537,268 @@ def _shell_tokens(code: str, start: int) -> list[tuple[int, str]]:
 _SHELL_TOKEN = re.compile(r"\S{1,400}")
 
 
-def _tls_shell(f: _File) -> Iterator[Hit]:
-    for stmt in f.statements():
-        view = f.view(stmt)
-        if _SHELL_LOCAL.search(view.text):
-            continue
-        m = _SHELL_TLS.search(view.text)
-        if m and _code_start(view, m.start()):
-            hit = f.stmt_hit(
-                view, m.start(), "TLS certificate verification is disabled", m.group(0)
+@dataclass(slots=True)
+class _ShUnit:
+    """One shell statement: masked code, text (comments blanked) and its file lines.
+
+    ``view`` is set for a statement of the file itself (exact columns);
+    statements of embedded scripts map offsets to lines with ``line_of``.
+    """
+
+    code: str
+    text: str
+    lo: int
+    hi: int
+    line_of: Callable[[int], int]
+    view: _View | None = None
+
+    def code_start(self, index: int) -> bool:
+        if index >= len(self.code):
+            return False
+        c = self.code[index]
+        return c == self.text[index] and not c.isspace()
+
+    def words(self, start: int) -> list[tuple[int, str]]:
+        """Words of the command from ``start`` (strings kept whole and unquoted)."""
+        end = _SHELL_END.search(self.code, start)
+        stop = min(end.start() if end else len(self.code), start + 1000)
+        out: list[tuple[int, str]] = []
+        for m in _SHELL_TOKEN.finditer(self.text, start, stop):
+            word = m.group(0)
+            if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
+                word = word[1:-1]
+            out.append((m.start(), word))
+        return out
+
+
+_GH_EXPR = re.compile(r"\$\{\{[^}\n]{0,500}\}\}")
+
+
+def _sh_lexed(text: str) -> tuple[str, str, object]:
+    """Masked code and the comment-blanked text of a shell script, and its lexing."""
+    from codeveto import lexers
+
+    work = _GH_EXPR.sub(lambda m: "Q" * len(m.group(0)), text)
+    lexed = lexers.lex(work, "shell")
+    masked = lexers.mask(work, lexed)
+    _, comments = lexers.flatten(lexed)
+    chars = list(work)
+    for c in comments:
+        for i in range(c.start, min(c.end, len(chars))):
+            if chars[i] not in "\r\n":
+                chars[i] = " "
+    return masked, "".join(chars), lexed
+
+
+def _sh_units(f: _File) -> Iterator[_ShUnit]:
+    """Touched shell statements of a shell file, or of workflow ``run:`` and Dockerfile ``RUN``."""
+    if f.lang == "shell":
+        index = f.ctx.line_index
+        for stmt in f.statements():
+            view = f.view(stmt)
+            yield _ShUnit(
+                view.code,
+                view.text,
+                stmt.start_line,
+                stmt.end_line,
+                lambda i, base=stmt.start: index.position(base + i)[0],
+                view,
             )
+        return
+    from codeveto.statements import split
+
+    for e in f.ctx.embedded_scripts():
+        if e.language != "shell" or not e.text:
+            continue
+        if f.first_changed(e.start_line, e.end_line) is None:
+            continue
+        masked, text, lexed = _sh_lexed(e.text)
+        work = _GH_EXPR.sub(lambda m: "Q" * len(m.group(0)), e.text)
+        for stmt in split(work, "shell", lexed, masked):  # type: ignore[arg-type]
+            lo, hi = e.line_of(stmt.start), e.line_of(max(stmt.end - 1, stmt.start))
+            if f.first_changed(lo, hi) is None:
+                continue
+            yield _ShUnit(
+                masked[stmt.start : stmt.end],
+                text[stmt.start : stmt.end],
+                lo,
+                hi,
+                lambda i, base=stmt.start, e=e: e.line_of(base + i),
+            )
+
+
+def _sh_hit(
+    f: _File, u: _ShUnit, pos: int, message: str, evidence: str, *, weak: bool = False
+) -> Hit | None:
+    if u.view is not None:
+        return f.stmt_hit(u.view, pos, message, evidence, weak=weak)
+    line = u.line_of(pos)
+    at = f.first_changed(line, u.hi) or f.first_changed(u.lo, line - 1)
+    if at is None:
+        return None
+    if f.ctx.file_class in _CAPPED_CLASSES:
+        weak = True
+    return Hit(
+        at, message=message, evidence=_norm(evidence), severity=Severity.WARNING if weak else None
+    )
+
+
+def _text_unit(text: str, line: int) -> _ShUnit:
+    masked, view_text, _ = _sh_lexed(text)
+    return _ShUnit(masked, view_text, line, line, lambda _i: line)
+
+
+_CURLRC_WRITE = re.compile(r"(?<![\w-])(?:--)?insecure(?![\w-])|(?<![\w-])-k(?![\w-])")
+
+
+def _tls_unit(f: _File, u: _ShUnit) -> Iterator[Hit]:
+    if _local_only(u.text):
+        return
+    m = _SHELL_TLS.search(u.text)
+    while m and not u.code_start(m.start()):
+        m = _SHELL_TLS.search(u.text, m.end())
+    if m:
+        hit = _sh_hit(f, u, m.start(), "TLS certificate verification is disabled", m.group(0))
+        if hit is not None:
+            yield hit
+        return
+    if ".curlrc" in u.text and re.search(r"\b(?:echo|printf|tee)\b", u.code):
+        w = _CURLRC_WRITE.search(u.text)
+        if w:
+            hit = _sh_hit(f, u, w.start(), "curl configured to skip TLS verification", ".curlrc")
             if hit is not None:
                 yield hit
+            return
+    for c in _SHELL_COMMAND.finditer(u.code):
+        if c.group(1) != "curl":
             continue
-        for c in _SHELL_COMMAND.finditer(view.code):
-            if c.group(1) != "curl":
+        for pos, tok in _shell_tokens(u.code, c.end()):
+            if tok == "--insecure" or re.fullmatch(r"-[A-Za-z]{0,12}k[A-Za-z]{0,12}", tok):
+                hit = _sh_hit(
+                    f, u, pos, "curl skips TLS certificate verification", "curl --insecure"
+                )
+                if hit is not None:
+                    yield hit
+                return
+
+
+_DOCKER_ENV_LINE = re.compile(r"\A\s*(?:ENV|ARG)\s", re.I)
+_TLS_ENV_VALUES = {
+    "NODE_TLS_REJECT_UNAUTHORIZED": re.compile(r"0"),
+    "PYTHONHTTPSVERIFY": re.compile(r"0"),
+    "GIT_SSL_NO_VERIFY": re.compile(r"1|true", re.I),
+    "NPM_CONFIG_STRICT_SSL": re.compile(r"false", re.I),
+    "PIP_TRUSTED_HOST": re.compile(r"[\w.$-]{1,253}(?:\s{1,4}[\w.$-]{1,253}){0,8}"),
+}
+_DOCKER_TLS_ENV = re.compile(
+    r"\b(NODE_TLS_REJECT_UNAUTHORIZED|PYTHONHTTPSVERIFY|GIT_SSL_NO_VERIFY|NPM_CONFIG_STRICT_SSL|"
+    r"PIP_TRUSTED_HOST)(?:=|\s+)[\"']?([^\s\"']{1,253})",
+    re.I,
+)
+
+
+def _tls_dockerfile_env(f: _File) -> Iterator[Hit]:
+    for stmt in f.statements():
+        if not _DOCKER_ENV_LINE.match(stmt.masked):
+            continue
+        view = f.view(stmt)
+        for m in _DOCKER_TLS_ENV.finditer(view.text):
+            name = m.group(1).upper()
+            if _TLS_ENV_VALUES[name].fullmatch(m.group(2)):
+                hit = f.stmt_hit(
+                    view, m.start(), "TLS certificate verification is disabled", m.group(0)
+                )
+                if hit is not None:
+                    yield hit
+                break
+
+
+def _yaml_maps(node: object, limit: int = 20000) -> Iterator[object]:
+    from codeveto.yamlish import YamlMap, YamlSeq
+
+    stack = [node]
+    seen = 0
+    while stack and seen < limit:
+        n = stack.pop()
+        seen += 1
+        if isinstance(n, YamlMap):
+            yield n
+            stack.extend(e.value for e in n.entries if e.value is not None)
+        elif isinstance(n, YamlSeq):
+            stack.extend(i for i in n.items if i is not None)
+
+
+def _tls_workflow_env(f: _File) -> Iterator[Hit]:
+    from codeveto.yamlish import YamlMap, YamlScalar
+
+    result = f.ctx.yaml
+    if result is None:
+        return
+    for doc in result.documents:
+        for owner in _yaml_maps(doc.root):
+            env = owner.get("env") if isinstance(owner, YamlMap) else None
+            if not isinstance(env, YamlMap):
                 continue
-            for pos, tok in _shell_tokens(view.code, c.end()):
-                if tok == "--insecure" or re.fullmatch(r"-[A-Za-z]{0,12}k[A-Za-z]{0,12}", tok):
-                    hit = f.stmt_hit(
-                        view, pos, "curl skips TLS certificate verification", "curl --insecure"
+            for entry in env.entries:
+                name = entry.key_text.upper()
+                value = entry.value
+                if name not in _TLS_ENV_VALUES or not isinstance(value, YamlScalar):
+                    continue
+                if not _TLS_ENV_VALUES[name].fullmatch(value.value.strip()):
+                    continue
+                at = f.first_changed(entry.key_line, value.end_line)
+                if at is not None:
+                    yield Hit(
+                        at,
+                        message="TLS certificate verification is disabled",
+                        evidence=f"{name}={value.value.strip()}",
                     )
-                    if hit is not None:
-                        yield hit
-                    break
+
+
+_JSON_PAIR = re.compile(r"\A\s*\"((?:[^\"\\]|\\.){1,200})\"\s*:\s*\"((?:[^\"\\]|\\.){1,4000})\"")
+
+
+def _package_scripts(f: _File) -> Iterator[tuple[int, str]]:
+    """``(line, command)`` of each changed ``package.json`` script."""
+    import json
+
+    data = f.ctx.json
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return
+    values = {v for v in scripts.values() if isinstance(v, str)}
+    for number, text in f.ctx.changed_lines():
+        m = _JSON_PAIR.match(text)
+        if not m:
+            continue
+        try:
+            value = json.loads(f'"{m.group(2)}"')
+        except ValueError:
+            continue
+        if value in values:
+            yield number, value
+
+
+_CURLRC_LINE = re.compile(r"\A\s*(?:--)?insecure\b|\A\s*-k\b")
+
+
+def _tls_curlrc(f: _File) -> Iterator[Hit]:
+    for number, text in f.ctx.changed_lines():
+        if text.at_line_start and _CURLRC_LINE.match(text):
+            yield Hit(
+                number, message="curl configured to skip TLS verification", evidence="insecure"
+            )
+
+
+def _basename(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
 
 
 @rule(
     id="security/tls-verification-disabled",
     severity="error",
     title="TLS certificate verification disabled",
-    languages=_CODE | _SHELL,
+    languages=_CODE | _SHELL | _RUST | {"dockerfile", "yaml", "json", "text"},
     rationale=(
         "Without certificate and host name checks anyone on the network path can impersonate "
         "the server and read or change the traffic."
@@ -2463,26 +2811,54 @@ def tls_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
 
     Python: ``verify=False``/``verify_ssl=False`` on HTTP clients (requests,
     httpx, aiohttp, urllib3, boto3, any ``.get``/``.post``/``Session``-like
-    call), aiohttp ``ssl=False``, ``cert_reqs=CERT_NONE``,
+    call; also through a variable, a module constant or a ``**`` dict),
+    aiohttp ``ssl=False``, ``cert_reqs=CERT_NONE``,
     ``ssl._create_unverified_context``, ``check_hostname = False``,
-    ``verify_mode = CERT_NONE``, ``session.verify = False``. JS/TS:
-    ``rejectUnauthorized: false``, ``strictSSL: false``,
-    ``NODE_TLS_REJECT_UNAUTHORIZED = "0"``. Go: ``InsecureSkipVerify: true``.
+    ``verify_mode = CERT_NONE`` (or ``0``), ``session.verify = False``, and
+    ``os.environ`` writes of ``CURL_CA_BUNDLE``/``REQUESTS_CA_BUNDLE`` to
+    empty or ``PYTHONHTTPSVERIFY`` to ``0``. JS/TS: ``rejectUnauthorized:
+    false`` (quoted key, ``0`` or ``!1`` too), ``strictSSL: false``,
+    ``checkServerIdentity`` returning nothing, ``NODE_TLS_REJECT_UNAUTHORIZED
+    = "0"`` (also as an env object key). Go: ``InsecureSkipVerify: true``.
     Java/Kotlin: ``NoopHostnameVerifier``, ``ALLOW_ALL_HOSTNAME_VERIFIER``,
     ``TrustAllStrategy``, ``InsecureTrustManagerFactory``, host name
-    verifiers returning ``true``, empty ``checkServerTrusted``. Shell: ``curl
-    -k``/``--insecure``, ``wget --no-check-certificate``, ``http.sslVerify
-    false``, ``GIT_SSL_NO_VERIFY``, ``--insecure-skip-tls-verify``, npm
-    ``strict-ssl false``.
+    verifiers returning ``true``, empty ``checkServerTrusted``. Rust:
+    ``danger_accept_invalid_certs(true)``/``hostnames``,
+    ``SslVerifyMode::NONE``; a custom rustls verifier is a warning. Shell
+    (shell files, Dockerfile ``RUN``, workflow ``run:`` and ``package.json``
+    scripts): ``curl -k``/``--insecure`` (any path to curl), ``wget
+    --no-check-certificate``, ``http.sslVerify false``,
+    ``GIT_SSL_NO_VERIFY``, ``--insecure-skip-tls-verify``, npm/yarn
+    ``strict-ssl false``, pip ``--trusted-host``, ``aws --no-verify-ssl``,
+    conda ``ssl_verify false``, ``--tls-verify=false``, gcloud
+    ``disable_ssl_validation``, ``insecure`` written to ``.curlrc``.
+    Dockerfile ``ENV``/``ARG`` and workflow ``env:`` setting
+    ``NODE_TLS_REJECT_UNAUTHORIZED=0``, ``PYTHONHTTPSVERIFY=0``,
+    ``GIT_SSL_NO_VERIFY``, ``NPM_CONFIG_STRICT_SSL=false`` or
+    ``PIP_TRUSTED_HOST``; ``insecure`` in a ``.curlrc``.
 
     Ignores: ``verify=False`` on non-HTTP calls (``jwt.decode`` is the JWT
     rule's), ``ssl=False`` on database drivers (that disables TLS, not
-    verification), shell commands aimed at ``localhost``/``127.0.0.1``,
-    ``import`` lines, and ``urllib3.disable_warnings``.
+    verification), shell commands whose URLs all point at
+    ``localhost``/``127.0.0.1`` (or that only mention it when they have no
+    URL), ``import`` lines, and ``urllib3.disable_warnings``.
     """
     f = _File(ctx)
-    if f.lang == "shell":
-        yield from _tls_shell(f)
+    if f.lang in ("shell", "dockerfile") or (f.lang == "yaml" and ctx.file_class == "workflow"):
+        for u in _sh_units(f):
+            yield from _tls_unit(f, u)
+        if f.lang == "dockerfile":
+            yield from _tls_dockerfile_env(f)
+        elif f.lang == "yaml":
+            yield from _tls_workflow_env(f)
+        return
+    if f.lang in ("yaml", "json", "text"):
+        name = _basename(ctx.path)
+        if f.lang == "json" and name == "package.json":
+            for number, command in _package_scripts(f):
+                yield from _tls_unit(f, _text_unit(command, number))
+        elif f.lang == "text" and name in (".curlrc", "_curlrc"):
+            yield from _tls_curlrc(f)
         return
     if f.lang == "python":
         tree = _py_tree(f)
