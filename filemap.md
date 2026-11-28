@@ -16,6 +16,7 @@
 - `docs/PLAN.md` — task plan, ownership table, rule catalogue
 - `docs/design/home-mockup.html` — approved visual reference for the website (tokens, layout, copy)
 - `docs/design/references.md` — distilled design rules (type, colour, motion, bans)
+- `docs/RULES-GUIDE.md` — how to write a rule: decorator fields, helpers, examples, precision checklist, performance limits
 
 ## Python package
 - `pyproject.toml` — package metadata, hatchling build, extras, dev group, ruff and pytest config
@@ -29,12 +30,17 @@
 - `src/codeveto/lexers.py` — span lexers per language family: lex, StringSpan/CommentSpan/Interp/LexResult, LineIndex, mask
 - `src/codeveto/statements.py` — logical statements: Statement, split (Python AST, bracket and continuation joining, truncation)
 - `src/codeveto/yamlish.py` — bounded YAML-subset reader with line map: parse, errors, duplicates, unsupported, to_python
+- `src/codeveto/config.py` — trusted config layers, strict schema, repository-layer restrictions (catch-all and protected-path checks), merge, Policy implementation, `weakened()` (SPEC 7, 6.3)
+- `src/codeveto/engine.py` — rule engine (SPEC 5.6): Policy/DefaultPolicy, selection, anchoring, introduced-only, long-line windows, budgets with interruption, ignores, redaction, fingerprints, cap, verdict
+- `src/codeveto/redact.py` — secret redaction of snippets, messages, evidence and engine-emitted text
 - `src/codeveto/embedded.py` — scripts that masking blanks (workflow `run:`, Dockerfile RUN) with language and exact line map
 - `src/codeveto/anchor.py` — trust-anchor resolution (SPEC 7.1): explicit, remote-tracking upstream, origin-head, head, unborn; notes on local-ref anchors
 - `src/codeveto/git.py` — hardened Git intake: range, commit and staged modes, isolation repo, object hash verification, safe ref resolution, limits, kinds and flags
 - `src/codeveto/model.py` — frozen change model: Side, FileStatus, FileKind, Hunk, FileChange (+ `from_texts` difflib builder), Changeset; `git_lines`, `deletion_points`
 - `src/codeveto/worktree.py` — worktree mode: private index copy, anchor-only ignore rules, descriptor-relative O_NOFOLLOW reads, private blobs and tree, staged-only content check, `ignored-locally` flag
-- `src/codeveto/rules/__init__.py` — rules package (pack auto-discovery arrives in A3b)
+- `src/codeveto/rules/__init__.py` — pack auto-discovery with rollback: `load_rules`, `pack_names`, `PackError`
+- `src/codeveto/rules/<pack>.py` — rule packs (now: hygiene, python, tests reference rules); one file per pack
+- `src/codeveto/rules/examples/` — rule examples as data, `EXAMPLES` dict per pack keyed by rule ID; `load_examples`, `example_changeset`
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
 - `src/codeveto/data/` — package data shipped in the wheel
 - `tests/test_cli_smoke.py` — CLI smoke tests
@@ -43,6 +49,10 @@
 - `tests/data/lexers/*.json` — golden lexer outputs, compared exactly on 3.11 and 3.14
 - `tests/rules/test_file_context_text.py` — FileContext text helper tests
 - `tests/test_anchor.py`, `tests/test_worktree.py` — anchor sources and notes; worktree change kinds, ignore matrix vs Git, special files, races, hostile config, limits, untouched index
+- `tests/test_config.py` — config precedence, schema errors, every SPEC 7.2/6.3 may/may-not, anchor-only reading, in-repo user config refusal, `weakened()` table
+- `tests/test_engine.py`, `tests/test_engine_review.py`, `tests/test_redact.py`, `tests/test_image_flags.py` — engine behaviour, adversarial reproductions, redaction, image magic flags
+- `tests/rules/test_examples.py`, `tests/rules/test_corpus.py`, `tests/rules/test_reference_rules.py`, `tests/rules/test_regex_bounds.py` — example harness, corpus runner, reference rule edge cases, nested-quantifier check
+- `tests/corpus/` — clean seed sets per language and defect cases per pack; manifest format in `tests/corpus/README.md` (excluded from pytest collection)
 - `tests/gitrepo.py` — builds real fixture Git repos with isolated config, fixed identity and dates
 - `tests/conftest.py` — `git_repo` and `make_git_repo` fixtures
 - `tests/test_git.py` — Git intake tests: legacy protections, hostile repos and forged objects, statuses and kinds, limits, staged mode
