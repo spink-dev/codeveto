@@ -770,6 +770,33 @@ EXAMPLES = {
             '    return create_sql_agent(llm, db=db, agent_type="tool-calling")\n',
         ),
     ],
+    "security/weak-cipher": [
+        bad(
+            "app/crypto.py",
+            "from Crypto.Cipher import AES\n\n\ndef seal(key, data):\n"
+            "    return AES.new(key, AES.MODE_ECB).encrypt(data)  # expect\n",
+        ),
+        bad(
+            "src/main/java/com/acme/Crypto.java",
+            "class Crypto {\n"
+            '  Cipher cipher() throws Exception { return Cipher.getInstance("AES"); }  // expect\n'
+            "}\n",
+            note="Bare AES means AES/ECB/PKCS5Padding.",
+        ),
+        good(
+            "app/crypto.py",
+            "from Crypto.Cipher import AES\n\n\ndef seal(key, nonce, data):\n"
+            "    return AES.new(key, AES.MODE_GCM, nonce=nonce).encrypt_and_digest(data)\n",
+        ),
+        good(
+            "src/main/java/com/acme/Crypto.java",
+            "class Crypto {\n"
+            "  Cipher cipher() throws Exception {\n"
+            '    return Cipher.getInstance("AES/GCM/NoPadding");\n'
+            "  }\n"
+            "}\n",
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",

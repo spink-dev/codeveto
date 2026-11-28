@@ -5199,6 +5199,93 @@ def llm_code_execution(ctx: FileContext) -> Iterator[Hit]:
                 yield hit
 
 
+# --- security/weak-cipher ------------------------------------------------------------------------
+
+_WEAK_CIPHER_PATS = (
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bMODE_ECB\b|\bmodes\s*\.\s*ECB\s*\(|(?<![\w.])(?:DES|DES3|ARC4|ARC2|Blowfish|CAST)\s*\.\s*new\s*\(|\balgorithms\s*\.\s*(?:TripleDES|ARC4|Blowfish|IDEA|CAST5|SEED)\s*\("
+        ),
+        "Broken cipher or ECB mode",
+        check=_not_import,
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bcreate(?:Cipher|Decipher)\s*\("),
+        "createCipher derives the key with MD5 and uses no IV",
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bcreate(?:Cipher|Decipher)iv\s*\(\s*[\"'`](?i:(?:des|rc2|rc4|bf|blowfish|cast|cast5|idea|seed)\b[\w-]{0,20}|[\w-]{1,30}-ecb\b)"
+        ),
+        "Broken cipher or ECB mode",
+        view="text",
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bmode\s*:\s*CryptoJS\s*\.\s*mode\s*\.\s*ECB\b|\bCryptoJS\s*\.\s*(?:DES|TripleDES|RC4|RC4Drop)\s*\.\s*(?:en|de)crypt\s*\("
+        ),
+        "Broken cipher or ECB mode",
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\bdes\s*\.\s*New(?:TripleDES)?Cipher\s*\(|\brc4\s*\.\s*NewCipher\s*\(|\bblowfish\s*\.\s*NewCipher(?:WithSalt)?\s*\("
+        ),
+        "Broken cipher",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bCipher\s*\.\s*getInstance\s*\(\s*\"(?:(?i:des|desede|tripledes|rc2|rc4|arcfour|blowfish)(?:/[^\"]{0,40})?|[^\"/]{1,40}/ECB/[^\"]{0,40}|AES)\""
+        ),
+        "Broken cipher or ECB mode",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\bnew\s+NullCipher\s*\(|(?<![\w.])NullCipher\s*\(\s*\)"),
+        "NullCipher does not encrypt",
+        check=_not_import,
+    ),
+)
+
+
+@rule(
+    id="security/weak-cipher",
+    severity="warning",
+    title="Broken cipher or ECB mode",
+    languages=_CODE,
+    rationale=(
+        "DES, 3DES, RC2, RC4 and Blowfish are broken or too weak, and ECB mode encrypts equal "
+        "blocks to equal ciphertext, so the data's structure shows through."
+    ),
+    hint="Use an authenticated mode of AES (GCM) or ChaCha20-Poly1305 with a fresh nonce.",
+    tags={"security", "crypto", "cwe-327"},
+)
+def weak_cipher(ctx: FileContext) -> Iterator[Hit]:
+    """Broken ciphers and ECB mode.
+
+    Python: PyCryptodome ``MODE_ECB``, ``DES``/``DES3``/``ARC4``/``ARC2``/
+    ``Blowfish``/``CAST`` ``.new``; cryptography ``modes.ECB`` and
+    ``algorithms.TripleDES``/``ARC4``/``Blowfish``/``IDEA``/``CAST5``/
+    ``SEED``. JS/TS: ``crypto.createCipher``/``createDecipher``,
+    ``createCipheriv`` with a DES, RC2, RC4, Blowfish or ``-ecb`` algorithm,
+    CryptoJS ECB mode and ``DES``/``TripleDES``/``RC4``. Go:
+    ``des.NewCipher``/``NewTripleDESCipher``, ``rc4.NewCipher``,
+    ``blowfish.NewCipher``. Java/Kotlin: ``Cipher.getInstance`` with DES,
+    DESede, RC2, RC4, Blowfish, an ``/ECB/`` transformation or bare ``"AES"``
+    (the provider default is ECB); ``NullCipher``.
+
+    Ignores: algorithm names held in variables, AES in other modes, and
+    ``import`` lines.
+    """
+    yield from _scan(_File(ctx), _WEAK_CIPHER_PATS)
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------
