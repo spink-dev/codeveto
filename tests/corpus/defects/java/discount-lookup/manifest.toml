@@ -1,0 +1,26 @@
+description = "A staff-code shortcut compares strings with ==, file loading swallows IOException and exits the JVM, a parse error is only printed, and the key class loses its hashCode"
+
+[[files]]
+path = "src/main/java/com/example/pricing/Discounts.java"
+old = "Discounts.old.java.txt"
+new = "Discounts.new.java.txt"
+
+[[hits]]
+rule = "java/string-reference-equality"
+line = 20
+
+[[hits]]
+rule = "java/empty-catch"
+line = 32
+
+[[hits]]
+rule = "java/system-exit"
+line = 35
+
+[[hits]]
+rule = "java/print-stack-trace"
+line = 43
+
+[[hits]]
+rule = "java/equals-without-hashcode"
+line = 58
