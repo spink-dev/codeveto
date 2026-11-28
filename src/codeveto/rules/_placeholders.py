@@ -105,6 +105,9 @@ DEFAULT_WORDS = frozenset(
 
 _UNLEET = str.maketrans("@0$3", "aose")
 
+# Characters of a password or token, without code syntax (brackets, quotes, ; and ,).
+_MATERIAL = re.compile(r"[A-Za-z0-9+/=_.~!@#$%^&*:?-]{1,512}")
+
 _FORMAT_SPEC = re.compile(r"%[-+ #0]{0,3}[0-9]{0,3}[sdvqrx]")
 
 
@@ -132,8 +135,8 @@ def is_placeholder(value: str) -> bool:
     # left around them is random material ("k9{Q2x}Lm7Zr4", "k9Q2x%40s7Zr4": a password).
     for pattern in (_BRACE_GROUP, _FORMAT_SPEC):
         rest = _without(pattern, stripped)
-        if rest is not None and not looks_random(rest, minimum=8):
-            return True
+        if rest is not None and not (_MATERIAL.fullmatch(rest) and looks_random(rest, minimum=8)):
+            return True  # what is left is code or words, not key material
     core = stripped.strip("-_.*#=")
     return len(set(core)) <= 2
 

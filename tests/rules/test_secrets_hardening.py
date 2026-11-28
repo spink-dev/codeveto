@@ -359,6 +359,7 @@ def test_unencoded_at_redacts_the_whole_password() -> None:
         ("P@ssw0rd123", True),
         ("s3cr3t", True),
         ("Postgres2024!", False),
+        ("+NA);dA=DA({urlList:[cA]}),XA=", True),
     ],
 )
 def test_is_placeholder(value: str, placeholder: bool) -> None:
