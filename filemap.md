@@ -2,7 +2,9 @@
 
 ## Project
 - `CLAUDE.md` — agent instructions: commands and conventions
-- `README.md` — project overview and install (stub until E1)
+- `README.md` — overview, install, quick start, CI and agent use, trust model, AI review, configuration
+- `CONTRIBUTING.md` — development setup, checks, commit style, adding rules, site data, dogfood
+- `SECURITY.md` — supported versions, private vulnerability reporting, scope, threat model summary
 - `CHANGELOG.md` — Keep a Changelog; orchestrator-owned
 - `RELEASING.md` — how to cut a release and the one-time PyPI, GitHub and Vercel setup
 - `LICENSE` — MIT
