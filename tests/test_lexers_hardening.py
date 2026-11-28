@@ -276,3 +276,29 @@ def test_ruby_regex_right_after_def_parameters() -> None:
     exact("ruby", "def self.h(a, b = 2) /#/ =~ s; system(cmd); end\n", "system(cmd)")
     text = "x = f(a) / 2 # c\n"
     assert mask(text, lex(text, "ruby")) == "x = f(a) / 2 #  \n"
+
+
+# --- A lone CR inside single-line literals ------------------------------------------------
+
+
+@pytest.mark.parametrize("language", ["c", "cpp", "objc"])
+def test_c_literal_ends_at_a_lone_cr(language: str) -> None:
+    # clang reads "#endif" on its own line and runs system(): the quote in
+    # the #if 0 prose does not open a character literal across the CR.
+    text = "#if 0\nit's\r#endif\rsystem(cmd); //'\n"
+    exact(language, text, "system(cmd)")
+    visible(language, 'x = "a\r"; system(cmd); //"\n', "system(cmd)")
+
+
+def test_c_backslash_before_a_lone_cr_still_continues_a_literal() -> None:
+    text = 'char *s = "a\\\rb"; x();\n'
+    assert mask(text, lex(text, "c")) == 'char *s = "  \r "; x();\n'
+
+
+@pytest.mark.parametrize("brk", ["\r", "\x85", "\u2028", "\u2029"])
+def test_csharp_disabled_section_ends_after_any_newline(brk: str) -> None:
+    # Roslyn ends the #if false section at "#endif" after any new-line
+    # character: the call after it is code.
+    visible("csharp", f"#if false\nit's{brk}#endif{brk}Start(evil); //'\n", "Start(evil)")
+    unsure("csharp", f"#if false\nit's{brk}#endif{brk}Start(evil); //'\n")
+    unsure("csharp", f"#if false\n/* x{brk}#endif{brk}Start(evil); // */\n")

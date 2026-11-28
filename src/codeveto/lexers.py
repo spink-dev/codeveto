@@ -282,14 +282,16 @@ def _scan_quoted(
     escapes: bool,
     multiline: bool,
     limit: int | None = None,
+    breaks: str = "",
 ) -> tuple[int, int, bool]:
     """Scan a simple quoted body starting after the opening quote.
 
     Returns ``(content_end, end, terminated)``; nothing past ``limit``.
+    ``breaks`` are characters besides LF that end a single-line body.
     """
     text = lx.text
     end = lx.end if limit is None else limit
-    rx = _rx(quote + ("\\" if escapes else "") + ("" if multiline else "\n"))
+    rx = _rx(quote + ("\\" if escapes else "") + ("" if multiline else "\n" + breaks))
     i = pos
     while True:
         m = rx.search(text, i, end)
@@ -303,6 +305,8 @@ def _scan_quoted(
         if c == "\n":
             e = lx.trim_cr(pos, j)
             return e, e, False
+        if c != quote[0]:
+            return j, j, False  # a line break in ``breaks``
         return j, j + len(quote), True
 
 
@@ -1336,7 +1340,12 @@ _PP_NUMBER_REST = re.compile(
 _PP_NAME = re.compile(r"[ \t]*([A-Za-z_]+)")
 _HEADER_DIRECTIVES = frozenset({"include", "include_next", "import"})
 _CS_MESSAGE_DIRECTIVES = frozenset({"region", "endregion", "error", "warning"})
-_CS_CONDITIONAL = re.compile(r"^[ \t]*#[ \t]*(if|elif|else|endif)(?![A-Za-z0-9_])", re.MULTILINE)
+# A directive starts a line: after LF, or after a CR, NEL, LS or PS (Roslyn).
+_CS_CONDITIONAL = re.compile(
+    "(?:^|(?<=[\r\x85\u2028\u2029]))[ \t]*#[ \t]*(if|elif|else|endif)(?![A-Za-z0-9_])",
+    re.MULTILINE,
+)
+_CS_NEWLINE = re.compile("[\n\r\x85\u2028\u2029]")
 _HASH_RUN = re.compile(r"#+")
 _QUOTE_RUN = re.compile(r'"+')
 _OPEN_RUN = re.compile(r"\{+")
@@ -1728,9 +1737,12 @@ class _CxLexer(_CLexer):
         return close + 1
 
     def _scan_line(self, pos: int, quote: str) -> tuple[int, int, bool]:
-        """A single-line string body: a backslash cannot continue it on the next line."""
+        """A single-line string body: a backslash cannot continue it on the next line.
+
+        Any line break of the language ends it (C# also takes CR, NEL, LS and PS).
+        """
         text, end = self.text, self.end
-        rx = _rx(quote + "\\\n")
+        rx = _rx(quote + "\\\n" + self.breaks)
         i = pos
         while True:
             m = rx.search(text, i, end)
@@ -1739,11 +1751,14 @@ class _CxLexer(_CLexer):
             j = m.start()
             c = text[j]
             if c == "\\":
-                i = j + 1 if text[j + 1 : j + 2] in ("\n", "\r") else j + 2
+                nxt = text[j + 1 : j + 2]
+                i = j + 1 if nxt and nxt in "\n\r" + self.breaks else j + 2
                 continue
             if c == "\n":
                 e = self.trim_cr(pos, j)
                 return e, e, False
+            if c != quote:
+                return j, j, False  # another line break
             return j, j + len(quote), True
 
     def _unterminated_line(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
@@ -1887,7 +1902,7 @@ class _CxLexer(_CLexer):
                 if self.plain_c:
                     # ISO C reads a name and an ordinary string here.
                     _c, plain_end, _ok = _scan_quoted(
-                        self, pos + 1, '"', escapes=True, multiline=False
+                        self, pos + 1, '"', escapes=True, multiline=False, breaks="\r"
                     )
                     if plain_end != e:
                         self.issue(s, "raw string: C without GNU extensions reads a plain string")
@@ -1896,7 +1911,8 @@ class _CxLexer(_CLexer):
         start = s if word in _C_PREFIXES else pos
         if start == pos and self.lang == "objc" and pos > self.start and text[pos - 1] == "@":
             start = pos - 1
-        cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=False)
+        # A lone CR ends a line for C compilers, inside a literal too.
+        cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=False, breaks="\r")
         if not ok:
             self.issue(start, "unterminated string")
         return self._emit(fr, StringSpan("plain", start, e, pos + 1, cend))
@@ -1912,7 +1928,7 @@ class _CxLexer(_CLexer):
             m = _PP_NUMBER_REST.match(text, pos, end)
             return pos + 1 if m is None else max(m.end(), pos + 1)
         start = tok if kind == "ident" and text[tok:pos] in _C_PREFIXES else pos
-        cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False)
+        cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False, breaks="\r")
         if ok:
             return self._emit(fr, StringSpan("char", start, e, pos + 1, cend))
         # GCC and Clang read a ' without a closing quote on its line as one
@@ -2093,12 +2109,12 @@ class _CxLexer(_CLexer):
         """
         text = self.text
         for span in self.out:
-            nl = text.find("\n", span.start, span.end)
-            if nl < 0:
+            nl = _CS_NEWLINE.search(text, span.start, span.end)
+            if nl is None:
                 continue
             depth = 0
             crossed: re.Match[str] | None = None
-            for m in _CS_CONDITIONAL.finditer(text, nl + 1, span.end):
+            for m in _CS_CONDITIONAL.finditer(text, nl.end(), span.end):
                 name = m.group(1)
                 if name == "if":
                     depth += 1
