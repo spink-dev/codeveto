@@ -1,0 +1,10 @@
+description = "execFile with an argument list is replaced by exec with a template command line"
+
+[[files]]
+path = "src/images/thumbs.js"
+old = "thumbs.old.js.txt"
+new = "thumbs.new.js.txt"
+
+[[hits]]
+rule = "security/shell-injection"
+line = 5

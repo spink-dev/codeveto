@@ -1,0 +1,14 @@
+description = "A parameterised lookup becomes an f-string, and a sort column is concatenated into SQL"
+
+[[files]]
+path = "app/orders/queries.py"
+old = "orders.old.py.txt"
+new = "orders.new.py.txt"
+
+[[hits]]
+rule = "security/sql-interpolation"
+line = 6
+
+[[hits]]
+rule = "security/sql-interpolation"
+line = 14

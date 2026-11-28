@@ -1,0 +1,13 @@
+description = "Passwords hashed with MD5 and reset tokens drawn from java.util.Random; the checksum is fine"
+
+[[files]]
+path = "src/main/java/com/acme/auth/Passwords.java"
+new = "Passwords.new.java.txt"
+
+[[hits]]
+rule = "security/weak-hash"
+line = 13
+
+[[hits]]
+rule = "security/insecure-random"
+line = 18

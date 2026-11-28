@@ -1,0 +1,14 @@
+description = "A provisioning script opens the upload directory and the socket to every user"
+
+[[files]]
+path = "scripts/setup.sh"
+old = "setup.old.sh.txt"
+new = "setup.new.sh.txt"
+
+[[hits]]
+rule = "security/world-writable"
+line = 6
+
+[[hits]]
+rule = "security/world-writable"
+line = 8

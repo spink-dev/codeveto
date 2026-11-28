@@ -1,0 +1,15 @@
+const { exec, execFile } = require("node:child_process");
+
+function thumbnail(file, size) {
+  return new Promise((resolve, reject) => {
+    exec(`convert ${file} -resize ${size}x${size} thumb.png`, (err) =>
+      err ? reject(err) : resolve("thumb.png"),
+    );
+  });
+}
+
+function identify(file) {
+  execFile("identify", [file]);
+}
+
+module.exports = { thumbnail, identify };

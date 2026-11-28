@@ -1,0 +1,10 @@
+description = "The billing client stops verifying the server certificate"
+
+[[files]]
+path = "internal/billing/client.go"
+old = "client.old.go.txt"
+new = "client.new.go.txt"
+
+[[hits]]
+rule = "security/tls-verification-disabled"
+line = 16

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+mkdir -p /srv/app/uploads /srv/app/run
+chown app:app /srv/app/uploads /srv/app/run
+chmod 750 /srv/app/uploads
+chmod 755 /srv/app/run
