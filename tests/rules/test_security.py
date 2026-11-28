@@ -392,3 +392,16 @@ def test_kotlin_csrf_dsl_across_block_statements() -> None:
 def test_debug_true_inside_a_function_is_silent() -> None:
     text = "def configure(app):\n    DEBUG = True\n    return DEBUG\n"
     assert _found("app/settings.py", text) == []
+
+
+def test_sql_clause_fragment_is_a_warning_and_a_value_is_an_error() -> None:
+    text = (
+        "def f(cur, where, name):\n"
+        '    cur.execute("DELETE FROM carts " + where)\n'
+        '    cur.execute("DELETE FROM carts WHERE owner = \'" + name + "\'")\n'
+        '    cur.execute(_BASE_UPDATE + " WHERE id = ANY(%s)", (name,))\n'
+    )
+    assert _severities("app/store.py", text) == [
+        ("sql-interpolation", 2, "warning"),
+        ("sql-interpolation", 3, "error"),
+    ]
