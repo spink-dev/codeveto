@@ -160,7 +160,7 @@ class PythonOracle(Oracle):
 
     @staticmethod
     def _one(text: str) -> list[Token] | None:
-        if text.startswith("﻿"):
+        if text.startswith("\ufeff"):
             return None
         try:
             with warnings.catch_warnings():

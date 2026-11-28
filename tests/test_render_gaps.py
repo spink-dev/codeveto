@@ -114,7 +114,7 @@ def test_text_lines_fit_a_narrow_terminal(width: int) -> None:
 
 def test_json_text_fast_path_and_escapes() -> None:
     assert safe.json_text('{"a": "b"}') == '{"a": "b"}'
-    assert safe.json_text('{"a": "‮\U000e0041"}') == '{"a": "\\u202e\\udb40\\udc41"}'
+    assert safe.json_text('{"a": "\u202e\U000e0041"}') == '{"a": "\\u202e\\udb40\\udc41"}'
 
 
 def test_redaction_ignores_empty_secrets_and_merges_overlaps() -> None:
