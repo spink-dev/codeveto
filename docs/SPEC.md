@@ -122,7 +122,7 @@ def sql_interpolation(ctx: FileContext) -> Iterator[Hit]: ...
 - `Severity` orders by rank (`note < warning < error`) and only against other `Severity` values (anything else raises `TypeError`); it still equals its string value.
 - Examples live in `rules/examples/<pack>.py` as data: `Example(files={path: Change(old=None|str, new=None|str, old_path=None, mode=None, binary=False, size=None)}, expect=[(path, line|None, side)], kind="bad"|"good")`, with `bad=`/`good=` shorthands for a single added file and inline `# expect` / `// expect` markers (stripped before running). Secrets and hidden Unicode are built from fragments and `\u` escapes, never written literally; known dummy values (for example `AKIAIOSFODNN7EXAMPLE`) are recognised by the secrets pack as canaries and downgraded to `note`.
 - Generic tests: every rule has ≥ 2 bad and ≥ 2 good examples; each bad example produces exactly the expected locations for that rule; each good example produces no hit of that rule; a cross-pack test asserts good examples produce no `error` from any rule.
-- Packs are auto-discovered from `rules/*.py`; adding a pack never edits a shared file. Rules are deterministic, side-effect free, bounded: regexes run on single lines or bounded statements; lines over 4,000 characters are not regex-scanned (coverage `partial`); a test rejects nested unbounded quantifiers in rule regexes; per-rule time budget with a total rule-time budget (exceeding it → `incomplete`).
+- Packs are auto-discovered from `rules/*.py`; adding a pack never edits a shared file. Rules are deterministic, side-effect free, bounded: regexes run on single lines or bounded statements; lines over 4,000 characters are scanned as overlapping 4,000-character windows (256-character overlap, hits mapped back to the real column), so minified and SVG changes stay reviewable; a test rejects nested unbounded quantifiers in rule regexes; per-rule time budget with a total rule-time budget (exceeding it → `incomplete`).
 
 ### 5.4 Languages and file classes (`languages.py`)
 
@@ -172,7 +172,7 @@ Output spans: `StringSpan(kind: plain|raw|template|fstring|tstring|heredoc, star
 | `vetoed` | 1 | At least one blocking finding (takes precedence over `incomplete`) |
 | `incomplete` | 2 | Coverage missing (limits, skipped/partial files, invalid config, required AI pass failed, usage error, internal error) and nothing blocked |
 
-`partial` or `skipped` coverage of any changed file forces `incomplete` unless the reason is listed as benign in the report schema (deleted file, pure rename, image binary). `fail_on`: `error` (default) | `warning` | `note` | `never`; `--strict` = `--fail-on warning`.
+`partial` or `skipped` coverage of any changed file forces `incomplete` unless the reason is listed as benign in the report schema (deleted file, pure rename, image binary: identified by magic bytes, never with an executable mode or a mode change). `fail_on`: `error` (default) | `warning` | `note` | `never`; `--strict` = `--fail-on warning`.
 
 ## 6. Rules
 
@@ -212,7 +212,7 @@ Overlap ownership: `ci/` owns workflow `run:` blocks; `shell/` owns `.sh` files 
 
 Python, JavaScript and TypeScript (incl. JSX/TSX, Vue/Svelte script blocks), Go, Rust, Java/Kotlin (security pack), shell, Dockerfile, SQL, YAML, JSON/JSONC, TOML, Markdown and plain text.
 
-`python/syntax-error` fires only when the new side fails to parse and either the old side parsed under the same interpreter or the interpreter is the newest supported (3.14); otherwise coverage is `partial` ("run on Python 3.14 to parse this file"). After `ast.parse`, `compile(..., dont_inherit=True)` as legacy did.
+`python/syntax-error` fires only when the new side fails to parse on the newest supported Python (3.15, a tracked constant checked against the package classifiers) or a newer one; on an older interpreter a failure only makes coverage `partial` ("run on Python 3.15 to parse this file"), because the change may use newer syntax. After `ast.parse`, `compile(..., dont_inherit=True)` as legacy did.
 
 ## 7. Configuration and trust model
 
@@ -398,7 +398,7 @@ jobs:
 ```
 
 - The job definition comes from the base branch (`pull_request_target`), so the change cannot edit its own gate. The action never checks out, installs or executes anything from the PR head: it fetches `refs/pull/<n>/head` into a private ref and verifies it equals `pull_request.head.sha`, and reviews base..head from Git objects. Config comes from the base.
-- Install: `actions/setup-python@<sha>` with Python 3.14 and `update-environment: false`; venv in `$RUNNER_TEMP`; `python -I -m pip install --isolated --no-input --only-binary=:all: --require-hashes -r <requirements with hashes shipped in the action at its tag>`; cwd outside the workspace; invoke `"$VENV/bin/python" -I -m codeveto`. All inputs pass through `env:`, never `${{ }}` inside `run:`. `version` defaults to the action's own `__version__` (test enforced). Input `package` (default `pypi`; `path:<dir>` used only by the dogfood workflow with a base-revision build).
+- Install: `actions/setup-python@<sha>` with Python 3.15 and `update-environment: false`; venv in `$RUNNER_TEMP`; `python -I -m pip install --isolated --no-input --only-binary=:all: --require-hashes -r <requirements with hashes shipped in the action at its tag>`; cwd outside the workspace; invoke `"$VENV/bin/python" -I -m codeveto`. All inputs pass through `env:`, never `${{ }}` inside `run:`. `version` defaults to the action's own `__version__` (test enforced). Input `package` (default `pypi`; `path:<dir>` used only by the dogfood workflow with a base-revision build).
 - Inputs: `fail-on`, `ai` (`none|claude|openai`), `ai-model`, `ai-base-url`, `anthropic-api-key`, `openai-api-key`, `ai-on-forks` (default false), `comment` (default true), `sarif` (default false), `github-token`.
 - Steps: review (`set +e`, exit code to an output) → publish (`if: always()`, errors become job-summary warnings) → final step `exit <code>`; no report → "CodeVeto did not complete", exit 2.
 - Events: `pull_request_target` (merge-base base..head, comments), `merge_group` (`base_sha..head_sha`, direct, no comments), `push` (`before..after`, direct; zero `before` → merge base with the default branch; `deleted` → exit 0; unreachable `before` → `incomplete`); anything else exits 2 "unsupported event". Shallow repository → `incomplete` with the fix.
