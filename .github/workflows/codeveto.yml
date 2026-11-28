@@ -1,0 +1,22 @@
+name: codeveto
+# Dogfood gate: this repository reviews its own pull requests with the action as it
+# is on the base branch. Under pull_request_target the checkout below is the base
+# revision, so `uses: ./` is the base's action.yml and src/: a pull request cannot
+# change the gate it is judged by. (No merge_group trigger: there the checkout is the
+# queue's merge commit, and `./` would be the pull request's own action.)
+on:
+  pull_request_target:
+permissions: {}
+concurrency:   # block style: ${{ }} is not valid inside a { } flow mapping
+  group: codeveto-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  review:
+    name: codeveto / review
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, base branch only
+        with: { fetch-depth: 0, persist-credentials: false, submodules: false, lfs: false }
+      - uses: ./
+        with: { fail-on: error }

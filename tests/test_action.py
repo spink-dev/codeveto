@@ -395,3 +395,29 @@ def test_deleted_branch_push_exits_0(forge: Forge) -> None:
     result, _ = _simulate(forge, event, "push")
     assert "review" in result.skipped
     assert result.final == 0
+
+
+# --- this repository's dogfood workflow -----------------------------------------------
+
+
+def test_dogfood_workflow_uses_the_base_revisions_action() -> None:
+    path = ROOT / ".github" / "workflows" / "codeveto.yml"
+    data = load(path)
+    assert list(data["on"]) == ["pull_request_target"]
+    assert data["permissions"] == {}
+    job = data["jobs"]["review"]
+    assert job["name"] == "codeveto / review"
+    assert job["permissions"] == {"contents": "read", "pull-requests": "write"}
+    checkout, gate = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert "ref" not in checkout["with"]  # the base revision, never the head
+    assert checkout["with"]["persist-credentials"] == "false"
+    assert checkout["with"]["fetch-depth"] == "0"
+    assert gate == {"uses": "./", "with": {"fail-on": "error"}}
+    assert all(pinned(u) for u in uses_lines(path))
+
+
+def test_every_workflow_in_this_repository_is_pinned() -> None:
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        uses = uses_lines(path)
+        assert all(pinned(u) for u in uses), (path.name, uses)
