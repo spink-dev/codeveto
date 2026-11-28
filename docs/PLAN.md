@@ -107,4 +107,4 @@ C1 tests use a fake provider and recorded fixtures (no network in CI) and follow
 | # | Task | Tier |
 | --- | --- | --- |
 | E1 | README, CONTRIBUTING, SECURITY, CHANGELOG 0.1.0 (done) | Light |
-| E2 | End-to-end verification and visual review | orchestrator |
+| E2 | End-to-end verification and visual review (done: wheel install and every command, JSON/SARIF schemas, MCP, hooks, init, twine check, site pages in both themes and on mobile, self-review, CI green on Linux 3.11–3.15, macOS and Windows) | orchestrator |
