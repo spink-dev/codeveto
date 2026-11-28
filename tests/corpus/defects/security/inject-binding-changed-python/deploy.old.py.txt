@@ -1,0 +1,9 @@
+"""Deployment helpers."""
+
+import subprocess
+
+
+def deploy(target):
+    """Deploy the current build."""
+    cmd = "make deploy"
+    subprocess.run(cmd, shell=True, check=True)

@@ -37,7 +37,7 @@ EXAMPLES = {
         bad(
             "src/main/kotlin/com/acme/UserDao.kt",
             "fun find(jdbc: JdbcTemplate, name: String) =\n"
-            '    jdbc.query<User>("SELECT * FROM users WHERE name = \'$name\'", mapper)  // expect\n',
+            "    jdbc.query<User>(\"SELECT * FROM users WHERE name = '$name'\", mapper)  // expect\n",
             note="A Kotlin generic call with a string template.",
         ),
         bad(
@@ -98,6 +98,27 @@ EXAMPLES = {
             note="Only a table name is interpolated: reported as a warning, since such names "
             "usually come from configuration.",
         ),
+        bad(
+            "app/orders.py",
+            "QUERY = \"SELECT * FROM orders WHERE customer = '{name}'\"\n\n\n"
+            "async def find(conn, name):\n"
+            "    return await conn.fetch(QUERY.format(name=name))  # expect\n",
+            note="An asyncpg query whose template is a module constant filled by .format().",
+        ),
+        bad(
+            "src/repo.ts",
+            "export function byName(repo: Repository<User>, name: string) {\n"
+            "  return repo.createQueryBuilder('u').where(`u.name = '${name}'`).getMany();  // expect\n"
+            "}\n",
+            note="A TypeORM condition fragment with the value compared inline.",
+        ),
+        good(
+            "src/repo.ts",
+            "export function byId(qb: SelectQueryBuilder<User>, alias: string, id: string) {\n"
+            "  return qb.where(`${alias}.id = :id`, { id });\n"
+            "}\n",
+            note="Only a name is interpolated; the value is a bound parameter.",
+        ),
     ],
     "security/shell-injection": [
         bad(
@@ -154,6 +175,42 @@ EXAMPLES = {
             "    return os.popen(cmd).read()\n",
             note="The variable only ever holds a literal.",
         ),
+        bad(
+            "src/run.js",
+            'const { spawn } = require("node:child_process");\n\n'
+            "function run(cmd) {\n"
+            '  spawn("sh", ["-c", cmd], { stdio: "inherit" });  // expect\n'
+            "}\n",
+            note="The shell and its -c flag can sit in the argument array.",
+        ),
+        bad(
+            "src/du.ts",
+            'import { exec } from "node:child_process";\n'
+            'import { promisify } from "node:util";\n\n'
+            "const run = promisify(exec);\n\n"
+            "export async function size(dir: string) {\n"
+            "  return run(`du -sh ${dir}`);  // expect\n"
+            "}\n",
+            note="A promisified exec under any name is still a shell.",
+        ),
+        bad(
+            "app/deploy.py",
+            "import subprocess\n\n\ndef run(target):\n"
+            '    cmd = "make deploy TARGET=" + target  # expect\n'
+            "    subprocess.run(cmd, shell=True)\n",
+            old="import subprocess\n\n\ndef run(target):\n"
+            '    cmd = "make deploy"\n'
+            "    subprocess.run(cmd, shell=True)\n",
+            note="Only the command's assignment changed: reported there, naming the sink's line.",
+        ),
+        good(
+            "src/run.js",
+            'const { spawn } = require("node:child_process");\n\n'
+            "function run(cmd, args) {\n"
+            '  spawn(cmd, args, { shell: false, stdio: "inherit" });\n'
+            "}\n",
+            note="An argument list with the shell turned off.",
+        ),
     ],
     "security/eval": [
         bad(
@@ -188,6 +245,23 @@ EXAMPLES = {
             "  }\n"
             "}\n",
             note="A method named eval is a definition, not a call.",
+        ),
+        bad(
+            "src/poll.js",
+            "export function poll(name) {\n"
+            "  setTimeout(`refresh('${name}')`, 1000);  // expect\n"
+            "}\n",
+            note="A string handed to setTimeout is evaluated as code.",
+        ),
+        bad(
+            "app/rules.py",
+            "import builtins\n\n\ndef apply(rule):\n    return builtins.eval(rule)  # expect\n",
+            note="The builtin reached as an attribute.",
+        ),
+        good(
+            "src/poll.js",
+            "export function poll(name) {\n  setTimeout(() => refresh(name), 1000);\n}\n",
+            note="A function, not a string, is scheduled.",
         ),
     ],
     "security/unsafe-deserialization": [
@@ -326,6 +400,18 @@ EXAMPLES = {
             '    return jwt.get_unverified_header(token)["kid"]\n',
             note="Reading the key ID before verifying is the intended use.",
         ),
+        bad(
+            "app/auth.py",
+            'import jwt\n\nOPTIONS = {"verify_signature": False}\n\n\ndef claims(token):\n'
+            "    return jwt.decode(token, options=OPTIONS)  # expect\n",
+            note="The options come from a module constant.",
+        ),
+        good(
+            "src/auth.js",
+            'const jwt = require("jsonwebtoken");\n\n'
+            'const options = { algorithms: ["RS256"] };\n\n'
+            "function check(token, key) {\n  return jwt.verify(token, key, options);\n}\n",
+        ),
     ],
     "security/archive-extraction": [
         bad(
@@ -377,6 +463,27 @@ EXAMPLES = {
         good(
             "src/render.js",
             "export function show(el, html) {\n  el.innerHTML = DOMPurify.sanitize(html);\n}\n",
+        ),
+        bad(
+            "src/search.js",
+            "app.get('/search', (req, res) => {\n"
+            "  res.send(`<h1>Results for ${req.query.q}</h1>`);  // expect\n"
+            "});\n",
+            note="A response body built as markup around a request value.",
+        ),
+        bad(
+            "src/Comment.jsx",
+            "export function Comment({ body }) {\n"
+            "  const markup = { __html: body };\n"
+            "  return <div dangerouslySetInnerHTML={markup} />;  // expect\n"
+            "}\n",
+        ),
+        good(
+            "src/search.js",
+            "app.get('/search', (req, res) => {\n"
+            "  res.render('results', { q: req.query.q });\n"
+            "});\n",
+            note="The template engine escapes the value.",
         ),
     ],
     "security/autoescape-disabled": [
@@ -437,6 +544,11 @@ EXAMPLES = {
         bad(
             "src/session.js",
             "app.use(session({ secret: config.secret, cookie: { secure: false } }));  // expect\n",
+        ),
+        bad(
+            "src/login.js",
+            "res.cookie('sid', id, { 'httpOnly': false });  // expect\n",
+            note="Quoted option keys count too.",
         ),
         good("app/settings.py", "SESSION_COOKIE_SECURE = True\nSESSION_COOKIE_HTTPONLY = True\n"),
         good(
@@ -591,6 +703,15 @@ EXAMPLES = {
             "app.get('/files', (req, res) => {\n"
             "  fs.createReadStream(path.join(ROOT, req.query.name)).pipe(res);  // expect\n"
             "});\n",
+        ),
+        bad(
+            "src/files.ts",
+            "import { readFile } from 'node:fs/promises';\n\n"
+            "app.get('/files', async (req, res) => {\n"
+            "  const { name } = req.query;\n"
+            "  res.send(await readFile(`uploads/${name}`));  // expect\n"
+            "});\n",
+            note="A destructured request value reaching an fs function imported by name.",
         ),
         good(
             "app/files.py",
