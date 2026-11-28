@@ -21,7 +21,7 @@ inputs:
     required: false
     default: ""
   ai-base-url:
-    description: OpenAI-compatible endpoint for ai openai; empty for the default.
+    description: Model API base URL for ai claude or openai (https; http only for loopback); empty for the provider's default.
     required: false
     default: ""
   anthropic-api-key:
