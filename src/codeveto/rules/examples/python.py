@@ -1,6 +1,10 @@
 """Examples for the python pack."""
 
 from codeveto.rules.base import bad, good
+from codeveto.rules.python import NEWEST_PYTHON as NEWEST
+
+# Only the newest supported Python reports parse failures (SPEC 6.5); on older
+# interpreters these bad examples make coverage partial and report nothing.
 
 EXAMPLES = {
     "python/syntax-error": [
@@ -9,6 +13,7 @@ EXAMPLES = {
             "def area(width, height):\n    return (width * height  # expect\n",
             old="def area(width, height):\n    return width * height\n",
             note="An unclosed parenthesis on a changed line.",
+            min_python=NEWEST,
         ),
         bad(
             "src/flags.py",
@@ -16,12 +21,14 @@ EXAMPLES = {
             old="def enabled(flag):\n    if flag:\n        return True\n    return False\n",
             note="Deleting the only statement of a block breaks the file; the hit sits at the "
             "deletion point.",
+            min_python=NEWEST,
         ),
         bad(
             "src/setup_hooks.py",
             "def install():\n    pass\nreturn True  # expect\n",
             old="def install():\n    return True\n",
             note="The parser accepts this, the compiler rejects 'return' outside a function.",
+            min_python=NEWEST,
         ),
         good(
             "src/geometry.py",
@@ -44,7 +51,7 @@ EXAMPLES = {
             "src/vectors.py",
             "type Vector = list[float]\n\n\ndef first[T](items: list[T]) -> T:\n"
             "    return items[0]\n",
-            note="Python 3.12 syntax: on older interpreters coverage is partial, never a hit.",
+            note="Python 3.12 syntax: older interpreters only make coverage partial.",
         ),
     ],
 }

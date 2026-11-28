@@ -37,6 +37,7 @@ alone, whatever language they hold.
 
 ```toml
 description = "What the case shows"         # required
+min_python = [3, 15]                         # optional: older Pythons expect no [[hits]]
 
 [[files]]                                    # one or more
 path = "src/app/models.py"                   # logical review path (required)

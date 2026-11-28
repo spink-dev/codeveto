@@ -5,10 +5,13 @@ with at least two bad and two good examples. Each example is reviewed once,
 as a changeset, by the full engine with every rule enabled; a bad example must
 produce exactly its expected locations for its rule, a good example no hit of
 its rule and no ``error`` from any rule, and no example may make a rule fail.
+A bad example with ``min_python`` newer than the running interpreter expects no
+hit of its rule there (the rule may only report on that Python or a newer one).
 """
 
 from __future__ import annotations
 
+import sys
 from functools import cache
 
 import pytest
@@ -67,6 +70,8 @@ def test_example(rule_id: str, index: int) -> None:
     got = sorted((f.path, f.line or 0, f.side.value) for f in result.findings if f.rule == rule_id)
     if example.kind == "bad":
         want = sorted((path, line or 0, side.value) for path, line, side in example.expect)
+        if example.min_python is not None and sys.version_info[:2] < example.min_python:
+            want = []
         assert got == want, f"{rule_id} bad example {index}: {example.note}"
     else:
         assert not got, f"{rule_id} good example {index} produced hits: {example.note}"

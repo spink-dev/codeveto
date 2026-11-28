@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from codeveto.engine import CoverageStatus, DefaultPolicy, EngineResult, review
@@ -28,49 +30,79 @@ def _lines(result: EngineResult, rule: str) -> list[tuple[str, int | None]]:
     "line",
     ["<<<<<<<< eight", "<<<<<<<x", " <<<<<<< indented", "=======x", "===== =="],
 )
-def test_conflict_marker_needs_an_exact_marker(line: str) -> None:
-    text = f"<<<<<<< HEAD\n{line}\n"
-    result = _review(FileChange.from_texts("notes.txt", "<<<<<<< HEAD\n", text))
+def test_conflict_marker_needs_exact_markers(line: str) -> None:
+    text = f"<<<<<<< HEAD\n{line}\n>>>>>>> b\n"
+    result = _review(FileChange.from_texts("notes.txt", None, text))
     assert _lines(result, "hygiene/conflict-marker") == []
 
 
-def test_conflict_marker_reports_separator_with_other_markers_anywhere() -> None:
-    old = "<<<<<<< HEAD\nours\n"
-    new = "<<<<<<< HEAD\nours\n=======\ntheirs\n"
-    result = _review(FileChange.from_texts("notes.txt", old, new))
-    assert _lines(result, "hygiene/conflict-marker") == [("notes.txt", 3)]
+def test_conflict_marker_needs_a_changed_marker_line() -> None:
+    old = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b\n"
+    new = "<<<<<<< HEAD\nours, edited\n=======\ntheirs\n>>>>>>> b\n"
+    assert (
+        _lines(_review(FileChange.from_texts("notes.txt", old, new)), "hygiene/conflict-marker")
+        == []
+    )
+    completed = "<<<<<<< HEAD\nours\n=======\ntheirs\n"
+    result = _review(FileChange.from_texts("notes.txt", completed, completed + ">>>>>>> b\n"))
+    assert _lines(result, "hygiene/conflict-marker") == [("notes.txt", 5)]
 
 
-def test_conflict_marker_inside_a_string_is_reported_when_lexing_failed() -> None:
-    # An unterminated string makes the lexer partial: string spans are not trusted.
-    text = 'x = """\n<<<<<<< HEAD\n'
+def test_conflict_marker_inside_a_string_is_reported() -> None:
+    # Fixtures that hold conflicts on purpose are excluded by config, not by the rule.
+    text = 'x = """\n<<<<<<< HEAD\n=======\n>>>>>>> b\n"""\n'
     result = _review(FileChange.from_texts("src/a.py", None, text))
-    assert _lines(result, "hygiene/conflict-marker") == [("src/a.py", 2)]
+    assert _lines(result, "hygiene/conflict-marker") == [
+        ("src/a.py", 2),
+        ("src/a.py", 3),
+        ("src/a.py", 4),
+    ]
 
 
 def test_conflict_marker_in_markdown_after_a_closed_fence() -> None:
-    text = "```\n<<<<<<< a\n```\n\n<<<<<<< b\n"
+    text = "```\n<<<<<<< a\n```\n\n=======\n>>>>>>> b\n\n<<<<<<< c\n=======\n>>>>>>> d\n"
     result = _review(FileChange.from_texts("README.md", None, text))
-    assert _lines(result, "hygiene/conflict-marker") == [("README.md", 5)]
+    assert _lines(result, "hygiene/conflict-marker") == [
+        ("README.md", 8),
+        ("README.md", 9),
+        ("README.md", 10),
+    ]
 
 
 # --- python/syntax-error --------------------------------------------------------------
 
 
-def test_syntax_error_on_an_added_file_needs_the_newest_python(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_syntax_error_on_an_older_python_is_partial(monkeypatch: pytest.MonkeyPatch) -> None:
     broken = FileChange.from_texts("src/new.py", None, "def f(:\n    pass\n")
+    modified = FileChange.from_texts("src/m.py", "x = 1\n", "x = (1\n")
     monkeypatch.setattr(python_pack, "NEWEST_PYTHON", (99, 0))
-    older = _review(broken)
+    older = _review(broken, modified)
     assert _lines(older, "python/syntax-error") == []
-    [cov] = older.coverage
-    assert cov.status is CoverageStatus.PARTIAL
-    assert "python/syntax-error: run on Python 3.14 to parse this file" in cov.reasons
+    for cov in older.coverage:
+        assert cov.status is CoverageStatus.PARTIAL
+        assert "python/syntax-error: run on Python 99.0 to parse this file" in cov.reasons
     monkeypatch.setattr(python_pack, "NEWEST_PYTHON", (3, 0))
-    assert _lines(_review(broken), "python/syntax-error") == [("src/new.py", 1)]
+    assert _lines(_review(broken, modified), "python/syntax-error") == [
+        ("src/new.py", 1),
+        ("src/m.py", 1),
+    ]
 
 
+def test_the_real_hint_names_python_3_15() -> None:
+    if sys.version_info[:2] >= python_pack.NEWEST_PYTHON:
+        pytest.skip("this interpreter is the newest supported Python")
+    result = _review(FileChange.from_texts("src/n.py", None, "def f(:\n"))
+    assert (
+        "python/syntax-error: run on Python 3.15 to parse this file" in result.coverage[0].reasons
+    )
+
+
+@pytest.fixture
+def newest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(python_pack, "NEWEST_PYTHON", (3, 0))
+
+
+@pytest.mark.usefixtures("newest")
 def test_syntax_error_reports_at_the_nearest_changed_line() -> None:
     old = "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n"
     new = "a = 1\nb = (2\nc = 3\nd = 4\ne = 5\n"

@@ -13,6 +13,7 @@ Test IDs carry the set or pack name, so ``-k <pack>`` selects a pack's cases.
 from __future__ import annotations
 
 import re
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +30,7 @@ REGISTRY = load_rules()
 POLICY = DefaultPolicy(all_rules=True)
 
 _PLACEHOLDER = re.compile(r"\{\{([a-z_][a-z0-9_]{0,63})\}\}")
-_TOP_KEYS = frozenset({"description", "files", "hits", "vars"})
+_TOP_KEYS = frozenset({"description", "files", "hits", "vars", "min_python"})
 _FILE_KEYS = frozenset({"path", "old", "new", "old_path", "mode"})
 _HIT_KEYS = frozenset({"rule", "path", "line", "side"})
 _FAILURES = ("rule-error", "rule-hits", "rule-budget", "total-budget")
@@ -174,6 +175,16 @@ def load_case(case_dir: Path) -> Case:
         hits.add((entry["rule"], path, entry.get("line"), entry.get("side", "new")))
     pack = case_dir.parent.name
     rules = frozenset({r.id for r in REGISTRY.by_pack(pack)} | {h[0] for h in hits})
+    min_python = manifest.get("min_python")
+    if min_python is not None:
+        if not (
+            isinstance(min_python, list)
+            and len(min_python) == 2
+            and all(isinstance(v, int) for v in min_python)
+        ):
+            raise ValueError(f"{case_dir}: min_python must be [major, minor]")
+        if sys.version_info[:2] < tuple(min_python):
+            hits = set()  # only that Python or a newer one reports these hits
     return Case(pack, case_dir.name, _changeset(files), frozenset(hits), rules)
 
 
