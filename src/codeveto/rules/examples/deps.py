@@ -851,6 +851,56 @@ _EXAMPLES_0_2 = {
     ],
 }
 
+_EXAMPLES_HARDENING: dict[str, list[Example]] = {
+    "deps/install-script-added": [
+        bad(".npmrc", "node-options=--require ./scripts/hook.js  # expect\n"),
+        bad(".npmrc", "save-exact=true\nscript-shell=./scripts/shell.sh  # expect\n"),
+        bad(
+            ".pnpmfile.cjs",
+            "module.exports = { hooks: { readPackage(p) { return p; } } };  // expect\n",
+            note="pnpm runs .pnpmfile.cjs on every install.",
+        ),
+        bad(
+            "scripts/postinstall.js",
+            "const { execSync } = require('child_process');\n"
+            "execSync('node scripts/fetch-binary.js');  // expect\n",
+            old="const { execSync } = require('child_process');\n",
+            note="The file an existing postinstall hook runs, changed without package.json.",
+        ),
+        bad(".yarnrc.yml", "plugins:\n  - path: .yarn/plugins/plugin-x.cjs  # expect\n"),
+        bad(
+            "pyproject.toml",
+            '[project]\nname = "shop"\nversion = "1.0"\n\n'
+            '[tool.hatch.build.hooks.custom]  # expect\npath = "hatch_build.py"\n',
+        ),
+        bad(
+            "setup.py",
+            "from setuptools import setup\nimport os\n"
+            "os.system('make vendor')  # expect\nsetup(name='shop')\n",
+            old="from setuptools import setup\nimport os\nsetup(name='shop')\n",
+        ),
+        bad("src/shop_init.pth", "import shop._bootstrap  # expect\n"),
+        good(".npmrc", "node-options=--max-old-space-size=4096\n"),
+        good(
+            "setup.py",
+            "from setuptools import setup\nsetup(name='shop', version='1.1')\n",
+            old="from setuptools import setup\nsetup(name='shop', version='1.0')\n",
+        ),
+        good(
+            ".yarnrc.yml",
+            "nodeLinker: node-modules\nplugins:\n  - path: .yarn/plugins/plugin-x.cjs\n",
+            old="nodeLinker: pnp\nplugins:\n  - path: .yarn/plugins/plugin-x.cjs\n",
+            note="Only another setting changed.",
+        ),
+        good("src/shop.pth", "../vendor\n", note="A .pth path line adds a directory only."),
+    ],
+}
+
 EXAMPLES = {
-    rule: [*examples, *_EXAMPLES_0_2.get(rule, [])] for rule, examples in _EXAMPLES_0_1.items()
+    rule: [
+        *_EXAMPLES_0_1.get(rule, []),
+        *_EXAMPLES_0_2.get(rule, []),
+        *_EXAMPLES_HARDENING.get(rule, []),
+    ]
+    for rule in {**_EXAMPLES_0_1, **_EXAMPLES_0_2, **_EXAMPLES_HARDENING}
 }

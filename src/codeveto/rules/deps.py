@@ -2329,6 +2329,146 @@ def _norm_space(text: str) -> str:
     return " ".join(_strip_hash_comment(text).split())
 
 
+# Files a package manager runs as code on install: pnpm's hook file, hatch and
+# pdm-backend build hooks, and scripts named after an npm install hook (the usual
+# target of a "postinstall": "node scripts/postinstall.js" that a change can edit
+# without touching package.json).
+_HOOK_CODE_FILES = frozenset(
+    {".pnpmfile.cjs", ".pnpmfile.mjs", ".pnpmfile.js", "hatch_build.py", "pdm_build.py"}
+)
+_HOOK_NAMED = re.compile(r"(?:pre|post)install\.(?:c?js|mjs|ts|sh|py)")
+# .npmrc keys that run code: node-options with a preload, the shell lifecycle
+# scripts run in, a pnpm hook file, npm 6 onload-script.
+_NPMRC_EXEC = re.compile(
+    r"\s{0,10}(node-options|script-shell|pnpmfile|global-pnpmfile|onload-script)"
+    r"\s{0,10}=\s{0,10}(\S.{0,4000})"
+)
+_NODE_PRELOAD = re.compile(
+    r"(?:^|\s|[\"'])(?:-r|--require|--import|--loader|--experimental-loader)\b"
+)
+_YARN_PATH = re.compile(
+    r"\s{0,10}(yarn-path|yarnPath)\s{0,10}[\s:=]\s{0,10}[\"']?([^\"'\s]{1,2000})"
+)
+# setup.py runs on every install from source: report what makes it run more than setup().
+_SETUP_EXEC = re.compile(
+    r"\b(?:os\.system|os\.popen|subprocess\.\w{1,20}|exec|eval|urlopen|urlretrieve|cmdclass)\s{0,5}[(=]"
+)
+_PTH_IMPORT = re.compile(r"import[\s;]")
+
+
+def _changed_line(f: FileContext) -> int | None:
+    if f.added_lines:
+        return min(f.added_lines)
+    points = [n for n in f.deletion_points if 1 <= n <= len(f.lines)]
+    return min(points) if points else None
+
+
+def _new_lines(ctx: FileContext, pattern: re.Pattern[str]) -> Iterator[tuple[int, re.Match[str]]]:
+    """Lines matching ``pattern`` (at their start, comments removed) that the old side lacks."""
+    old = {_norm_space(line) for line in ctx.old_lines}
+    for number, line in enumerate(ctx.lines, start=1):
+        m = pattern.match(_strip_hash_comment(line))
+        if m is not None and _norm_space(line) not in old:
+            yield number, m
+
+
+def _yarn_plugins(result: yamlish.YamlResult | None) -> dict[str, int]:
+    """``{path or spec: line}`` of ``.yarnrc.yml`` ``plugins`` and ``yarnPath``."""
+    out: dict[str, int] = {}
+    for document in result.documents if result is not None else ():
+        root = document.root
+        if not isinstance(root, YamlMap):
+            continue
+        path = root.get("yarnPath")
+        if isinstance(path, YamlScalar) and path.value.strip():
+            out.setdefault("yarnPath " + path.value.strip(), path.start_line)
+        plugins = root.get("plugins")
+        for item in plugins.items if isinstance(plugins, YamlSeq) else ():
+            if isinstance(item, YamlMap):
+                item = item.get("path") or item.get("spec")
+            if isinstance(item, YamlScalar) and item.value.strip():
+                out.setdefault("plugin " + item.value.strip(), item.start_line)
+    return out
+
+
+def _hatch_hooks(data: object) -> dict[tuple[str, ...], object]:
+    """pyproject build hooks: hatch ``build.hooks`` (also per target) and setuptools
+    ``cmdclass``, keyed by their table path."""
+    tool = _dict(_dict(data).get("tool"))
+    build = _dict(_dict(tool.get("hatch")).get("build"))
+    out: dict[tuple[str, ...], object] = {}
+    for name, value in _dict(build.get("hooks")).items():
+        out["tool", "hatch", "build", "hooks", name] = value
+    for target, body in _dict(build.get("targets")).items():
+        for name, value in _dict(_dict(body).get("hooks")).items():
+            out["tool", "hatch", "build", "targets", target, "hooks", name] = value
+    for name, value in _dict(_dict(tool.get("setuptools")).get("cmdclass")).items():
+        out["tool", "setuptools", "cmdclass", name] = value
+    return out
+
+
+def _install_code_hits(ctx: FileContext) -> Iterator[Hit]:
+    """Install-time code outside package.json scripts (see install_script_added)."""
+    name = _base(ctx.path)
+    status = ctx.change.status
+    if status is FileStatus.DELETED or ctx.new_text is None:
+        return
+    if name in _HOOK_CODE_FILES or _HOOK_NAMED.fullmatch(name):
+        line = _changed_line(ctx)
+        if line is not None or status is FileStatus.ADDED:
+            yield Hit(line, message=f"{name} runs on install and was added or changed")
+        return
+    if name == "setup.py":
+        if status is FileStatus.ADDED:
+            yield Hit(None, message="setup.py added; it runs on every install from source")
+            return
+        old = {_norm_space(line) for line in ctx.old_lines}
+        for number, line in enumerate(ctx.lines, start=1):
+            m = _SETUP_EXEC.search(_strip_hash_comment(line))
+            if m is not None and _norm_space(line) not in old:
+                yield Hit(
+                    number,
+                    column=m.start() + 1,
+                    message="setup.py now runs a command or custom step on install",
+                )
+        return
+    if name.endswith(".pth") and len(name) > len(".pth"):
+        for number, m in _new_lines(ctx, _PTH_IMPORT):
+            yield Hit(
+                number,
+                column=m.start() + 1,
+                message=f"{name} import line runs at every interpreter start once installed",
+            )
+        return
+    if name == ".npmrc":
+        for number, m in _new_lines(ctx, _NPMRC_EXEC):
+            if m.group(1) != "node-options" or _NODE_PRELOAD.search(m.group(2)):
+                yield Hit(
+                    number,
+                    column=m.start(1) + 1,
+                    message=f".npmrc {m.group(1)} runs code on every install",
+                )
+        return
+    if name == ".yarnrc":
+        for number, m in _new_lines(ctx, _YARN_PATH):
+            yield Hit(number, column=m.start(1) + 1, message="yarn-path runs another Yarn")
+        return
+    if name == ".yarnrc.yml":
+        before = _yarn_plugins(ctx.old_yaml)
+        for key, line in _yarn_plugins(ctx.yaml).items():
+            if key not in before:
+                yield Hit(line, message=f"Yarn {key} added or changed; it runs on every install")
+        return
+    if name == "pyproject.toml":
+        new, old = _hatch_hooks(ctx.toml), _hatch_hooks(ctx.old_toml)
+        index = TomlLines(ctx.lines)
+        for path, value in new.items():
+            if old.get(path) != value:
+                line = index.locate(path[:-1], path[-1])
+                if line is not None:
+                    yield Hit(line, message=f"{'.'.join(path)} build hook added or changed")
+
+
 @rule(
     id="deps/install-script-added",
     severity="warning",
@@ -2352,7 +2492,18 @@ def install_script_added(ctx: FileContext) -> Iterator[Hit]:
     ``extensions`` assignment (RubyGems runs each ``extconf.rb`` or
     ``Rakefile`` it names when the gem is installed), compared line by line
     with the old side.
+
+    Install-time code outside lifecycle scripts too: an added or changed
+    ``.pnpmfile.cjs``, ``hatch_build.py``, ``pdm_build.py`` or a script named
+    ``preinstall.*``/``postinstall.*`` (what an existing hook usually runs);
+    ``.npmrc`` ``node-options`` with ``--require``/``--import``/``--loader``,
+    ``script-shell``, ``pnpmfile`` and ``onload-script``; ``.yarnrc``
+    ``yarn-path`` and ``.yarnrc.yml`` ``yarnPath`` and ``plugins``; pyproject
+    hatch build hooks and setuptools ``cmdclass``; an added ``setup.py`` and
+    new ``os.system``/``subprocess``/``exec``/``eval``/download/``cmdclass``
+    lines in one; new ``import`` lines in a ``*.pth`` file.
     """
+    yield from _install_code_hits(ctx)
     name = _base(ctx.path)
     if name in _BUILD_FILES and ctx.change.status is FileStatus.ADDED:
         yield Hit(None, message=f"{name} added; it runs at build or install time")
