@@ -1,0 +1,643 @@
+[
+  {
+    "id": "kotlin/empty-catch",
+    "pack": "kotlin",
+    "severity": "warning",
+    "title": "Empty catch block",
+    "rationale": "An empty catch block swallows the exception, including ones nobody anticipated, so the failure disappears without a trace. A block with a comment, or a catch parameter named for a deliberate ignore (ignored, expected, tolerated, unused), states the intent and is not reported; nor is test code.",
+    "hint": "Handle, log or rethrow the exception, or name the parameter `ignored` with a comment.",
+    "languages": [
+      "kotlin"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "error-handling",
+      "kotlin"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A typo in the configuration silently becomes the default port.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/settings/Settings.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.settings", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "fun readPort(raw: String): Int {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    var port = 8080", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    try {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        port = raw.toInt()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    } catch (e: NumberFormatException) {", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    return port", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/files/Cleanup.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.files", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.io.File", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "fun cleanup(dir: File) {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    try { dir.deleteRecursively() } catch (t: Throwable) {}", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A catch with a value, and a parameter named ignored.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/settings/Settings.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.settings", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "fun readPort(raw: String): Int =", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    try {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        raw.toInt()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    } catch (e: NumberFormatException) {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        8080", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "fun closeQuietly(c: AutoCloseable) {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    try {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        c.close()", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    } catch (ignored: Exception) {", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A comment records the decision.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/files/Cleanup.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.files", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.io.File", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "fun cleanup(dir: File) {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    try {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        dir.deleteRecursively()", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    } catch (e: SecurityException) {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        // best effort: the OS cleans the temp dir on reboot", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "kotlin/global-scope",
+    "pack": "kotlin",
+    "severity": "warning",
+    "title": "Coroutine started in GlobalScope",
+    "rationale": "GlobalScope is not bound to any job: coroutines launched there are not cancelled with the screen, request or component that started them, keep running (and holding what they captured) after it is gone, and their failures reach no structured parent. kotlinx.coroutines marks it a delicate API for that reason. Test files, test-support modules and benchmarks are not reported.",
+    "hint": "Launch in a scope tied to the work's lifetime (viewModelScope, an injected CoroutineScope, coroutineScope { }).",
+    "languages": [
+      "kotlin"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "coroutines",
+      "kotlin",
+      "resources"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The sync keeps running after logout and its failure reaches no parent.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/sync/SyncTrigger.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.sync", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import kotlinx.coroutines.GlobalScope", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import kotlinx.coroutines.launch", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "class SyncTrigger(private val api: Api) {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    fun onLogin() {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        GlobalScope.launch { api.sync() }", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/cache/Prefetch.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.cache", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "fun prefetch(keys: List<String>, load: suspend (String) -> Unit) =", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    keys.map { kotlinx.coroutines.GlobalScope.async { load(it) } }", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/sync/SyncViewModel.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.sync", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import androidx.lifecycle.ViewModel", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import androidx.lifecycle.viewModelScope", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "import kotlinx.coroutines.launch", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "class SyncViewModel(private val api: Api) : ViewModel() {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    // Not GlobalScope.launch: the sync stops with the screen.", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    fun onLogin() {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        viewModelScope.launch { api.sync() }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An injected scope; the string only mentions GlobalScope.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/sync/Worker.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.sync", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import kotlinx.coroutines.CoroutineScope", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import kotlinx.coroutines.launch", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "class Worker(private val scope: CoroutineScope) {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    private val name = \"GlobalScope.launch is banned here\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    fun start(job: suspend () -> Unit) = scope.launch { job() }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "kotlin/not-null-assertion",
+    "pack": "kotlin",
+    "severity": "note",
+    "title": "Not-null assertion (!!)",
+    "rationale": "x!! turns a nullable value into a NullPointerException at run time, undoing the null safety the type system gave. Each new !! is a claim that the value can never be null that the compiler cannot check. Test files and test-support modules are not reported.",
+    "hint": "Handle null explicitly (?.let, ?:, requireNotNull(x) { \"why\" }) or make the type non-null.",
+    "languages": [
+      "kotlin"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "kotlin",
+      "null-safety"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/user/Greeting.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.user", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "fun greet(user: User?): String = \"Hello, \" + user!!.name", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A !! inside a string template is code.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/user/Lookup.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.user", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "fun email(users: Map<String, User>, id: String): String {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return \"${users[id]!!.email}\"", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Safe call and elvis; !! in a string and a double negation are not assertions.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/user/Greeting.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.user", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "fun greet(user: User?): String {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    val name = user?.name ?: \"stranger\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    val loud = !!(name.isNotEmpty())", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    return if (loud) \"Hello, $name!!\" else \"Hello\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test code is not reported.",
+        "files": [
+          {
+            "path": "app/src/test/kotlin/com/example/user/GreetingTest.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.user", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class GreetingTest {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    fun greetsByName() {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        val user = findUser(\"ada\")!!", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        check(greet(user) == \"Hello, ada\")", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "kotlin/run-blocking",
+    "pack": "kotlin",
+    "severity": "warning",
+    "title": "runBlocking outside main and tests",
+    "rationale": "runBlocking blocks the calling thread until its coroutines finish. Called from a coroutine it can deadlock the dispatcher; on Android's main thread it freezes the UI; in a server it pins a request thread. It is meant for main functions, tests and benchmarks, which are not reported.",
+    "hint": "Make the caller a suspend function, or launch in a scope instead of blocking.",
+    "languages": [
+      "kotlin"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "coroutines",
+      "kotlin",
+      "performance"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Called from the UI thread, this freezes the app for the whole request.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/profile/ProfileRepository.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.profile", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import kotlinx.coroutines.runBlocking", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "class ProfileRepository(private val api: ProfileApi) {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    fun current(): Profile = runBlocking { api.fetchProfile() }", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "server/src/main/kotlin/com/example/http/Handler.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.http", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class Handler(private val service: Service) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    fun handle(request: Request): Response {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        val body = runBlocking(Dispatchers.IO) {", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "            service.load(request.id)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        return Response(body)", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Entry points may block.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/cli/Main.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.cli", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import kotlinx.coroutines.launch", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import kotlinx.coroutines.runBlocking", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "fun main() = runBlocking {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    launch { println(\"working\") }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "object Tool {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    @JvmStatic", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    fun main(args: Array<String>) {", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        runBlocking { run(args) }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test code is not reported.",
+        "files": [
+          {
+            "path": "app/src/test/kotlin/com/example/profile/ProfileRepositoryTest.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.profile", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import kotlinx.coroutines.runBlocking", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "class ProfileRepositoryTest {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    fun loadsProfile() = runBlocking {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        check(FakeApi().fetchProfile().name.isNotEmpty())", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "kotlin/todo-call",
+    "pack": "kotlin",
+    "severity": "error",
+    "title": "TODO() call in source",
+    "rationale": "Kotlin's TODO() compiles and type-checks anywhere, then throws NotImplementedError when the code runs: an unfinished branch that ships looks complete to the compiler and fails in production. A bare TODO() or a stub reason (\"Not yet implemented\", the IDE default) is an error; a TODO with another reason (\"unreachable\", \"unsupported on this platform\") is usually a deliberate throw and reported as a warning. Test files, test source sets, test-support modules and benchmarks are not reported; a TODO comment is not a call.",
+    "hint": "Implement the branch, or throw a specific exception (UnsupportedOperationException).",
+    "languages": [
+      "kotlin"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "correctness",
+      "kotlin"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Compiles, then throws NotImplementedError when the refund is requested.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/billing/InvoiceService.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.billing", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class InvoiceService(private val repo: InvoiceRepository) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    fun refund(id: InvoiceId): Refund = TODO()", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The IDE's stub text is an unfinished branch.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/ui/TopicScreen.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.ui", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "fun render(state: TopicUiState): String = when (state) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    TopicUiState.Loading -> \"loading\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    is TopicUiState.Ready -> state.title", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    TopicUiState.Error -> TODO(\"Not yet implemented\")", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A TODO with another reason is reported as a warning: usually a deliberate throw.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/platform/Clipboard.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.platform", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "actual fun copy(text: String): Unit = TODO(\"clipboard is unsupported on this target\")", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A TODO comment and a string are not calls.",
+        "files": [
+          {
+            "path": "app/src/main/kotlin/com/example/billing/InvoiceService.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.billing", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class InvoiceService(private val repo: InvoiceRepository) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    // TODO(billing): support partial refunds", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    fun refund(id: InvoiceId): Refund =", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        throw UnsupportedOperationException(\"refunds are handled by support\")", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    val help = \"call TODO() later\"", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test code is not reported.",
+        "files": [
+          {
+            "path": "app/src/test/kotlin/com/example/billing/FakeInvoiceRepository.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.billing", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class FakeInvoiceRepository : InvoiceRepository {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    override fun find(id: InvoiceId): Invoice? = null", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    override fun save(invoice: Invoice): Unit = TODO()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

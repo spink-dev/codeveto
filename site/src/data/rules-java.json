@@ -1,0 +1,723 @@
+[
+  {
+    "id": "java/empty-catch",
+    "pack": "java",
+    "severity": "warning",
+    "title": "Empty catch block",
+    "rationale": "An empty catch block swallows the exception, including ones nobody anticipated, so the failure disappears without a trace. A block with a comment, or a catch parameter named ignored, ignore, expected or _ (the IDE convention for a deliberate ignore), states the intent and is not reported; nor are test files.",
+    "hint": "Handle, log or rethrow the exception, or name the parameter `ignored` with a comment.",
+    "languages": [
+      "java"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "error-handling",
+      "java"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A missing or unreadable file silently becomes an empty configuration.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/io/Config.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.io;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.io.IOException;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import java.nio.file.Files;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "import java.nio.file.Path;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "import java.util.Properties;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "final class Config {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    static Properties load(Path path) {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        Properties props = new Properties();", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        try (var in = Files.newInputStream(path)) {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "            props.load(in);", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        } catch (IOException e) {", "hit": true},
+              {"op": "+", "old": null, "new": 14, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "        return props;", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/java/com/example/jobs/Worker.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.jobs;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Worker {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    void run(Runnable task) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        try { task.run(); } catch (RuntimeException | Error e) {}", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A parameter named ignored, or a comment, records the decision.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/io/Closer.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.io;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.io.Closeable;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import java.io.IOException;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "final class Closer {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    static void closeQuietly(Closeable c) {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        try {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "            c.close();", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        } catch (IOException ignored) {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    static int parse(String s, int fallback) {", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "        try {", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "            return Integer.parseInt(s);", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "        } catch (NumberFormatException e) {", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "            // not a number: use the fallback", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "        return fallback;", "hit": false},
+              {"op": "+", "old": null, "new": 21, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 22, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test files are not reported.",
+        "files": [
+          {
+            "path": "src/test/java/com/example/io/ConfigTest.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.io;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import static org.junit.jupiter.api.Assertions.fail;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "class ConfigTest {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    void rejectsNull() {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        try {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "            Config.load(null);", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "            fail(\"expected an exception\");", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        } catch (NullPointerException e) {}", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "java/equals-without-hashcode",
+    "pack": "java",
+    "severity": "warning",
+    "title": "equals overridden without hashCode",
+    "rationale": "Objects that are equal must have equal hash codes. A class that overrides equals(Object) but keeps Object.hashCode() breaks HashMap, HashSet and every other hash-based collection: equal keys land in different buckets and lookups miss. Reported on the class when it declares equals(Object) with a body and no hashCode(). Not reported: an equals that only returns super.equals(...) (an override for documentation), subclasses of a Set, List, Map or other collection (whose contract defines hashCode), test code. Any other hashCode inherited from a superclass that already matches equals is fine and can be waived.",
+    "hint": "Override hashCode() alongside equals(), using the same fields (Objects.hash(...)).",
+    "languages": [
+      "java"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "correctness",
+      "java"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Two equal Money values land in different HashMap buckets.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/model/Money.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.model;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.math.BigDecimal;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "public final class Money {", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    private final BigDecimal amount;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    private final String currency;", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    public Money(BigDecimal amount, String currency) {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        this.amount = amount;", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        this.currency = currency;", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    @Override", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    public boolean equals(Object o) {", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        return o instanceof Money m && amount.equals(m.amount) && currency.equals(m.currency);", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The nested class needs its own hashCode; the outer one does not count.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/model/Order.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.model;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "public final class Order {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    private final long id;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    public Order(long id) {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        this.id = id;", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    @Override", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    public boolean equals(Object o) {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        return o instanceof Order other && id == other.id;", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    @Override", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "    public int hashCode() {", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "        return Long.hashCode(id);", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "    public static final class Line {", "hit": true},
+              {"op": "+", "old": null, "new": 21, "text": "        private final String sku;", "hit": false},
+              {"op": "+", "old": null, "new": 22, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 23, "text": "        public Line(String sku) {", "hit": false},
+              {"op": "+", "old": null, "new": 24, "text": "            this.sku = sku;", "hit": false},
+              {"op": "+", "old": null, "new": 25, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 26, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 27, "text": "        @Override", "hit": false},
+              {"op": "+", "old": null, "new": 28, "text": "        public boolean equals(@Nullable Object o) {", "hit": false},
+              {"op": "+", "old": null, "new": 29, "text": "            return o instanceof Line l && sku.equals(l.sku);", "hit": false},
+              {"op": "+", "old": null, "new": 30, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 31, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 32, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/java/com/example/model/Money.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.model;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.math.BigDecimal;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import java.util.Objects;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "public final class Money {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    private final BigDecimal amount;", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    private final String currency;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    public Money(BigDecimal amount, String currency) {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        this.amount = amount;", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        this.currency = currency;", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    @Override", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "    public boolean equals(Object o) {", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "        return o instanceof Money m && amount.equals(m.amount) && currency.equals(m.currency);", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "    @Override", "hit": false},
+              {"op": "+", "old": null, "new": 21, "text": "    public int hashCode() {", "hit": false},
+              {"op": "+", "old": null, "new": 22, "text": "        return Objects.hash(amount, currency);", "hit": false},
+              {"op": "+", "old": null, "new": 23, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 24, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An abstract equals declaration has no body to pair.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/model/Shape.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.model;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "public interface Shape {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    double area();", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    /** Shapes compare by area. */", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    @Override", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    boolean equals(Object other);", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    default boolean sameSize(Shape other) {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        return Double.compare(area(), other.area()) == 0;", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "java/print-stack-trace",
+    "pack": "java",
+    "severity": "note",
+    "title": "printStackTrace() in source",
+    "rationale": "printStackTrace() writes to the process's stderr, bypassing the logging setup: no level, no context, often lost in production and sometimes shown to users. It is usually a placeholder left in a catch block. printStackTrace(writer) to a chosen stream and test files are not reported.",
+    "hint": "Log the exception through the project's logger, or rethrow it.",
+    "languages": [
+      "java"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "error-handling",
+      "hygiene",
+      "java"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/java/com/example/web/Handler.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.web;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Handler {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    void handle(Request r) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        try {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "            r.process();", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        } catch (Exception e) {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "            e.printStackTrace();", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/java/com/example/web/Startup.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.web;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Startup {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    void start() {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        new Thread(() -> {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "            try { warmUp(); } catch (InterruptedException ex) { ex.printStackTrace(); }", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "        }).start();", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Logged, and a trace to a chosen writer.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/web/Handler.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.web;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.io.PrintWriter;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import java.util.logging.Level;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "import java.util.logging.Logger;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "final class Handler {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    private static final Logger LOG = Logger.getLogger(Handler.class.getName());", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    void handle(Request r, PrintWriter debug) {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        try {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "            r.process();", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        } catch (Exception e) {", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "            LOG.log(Level.WARNING, \"request failed\", e);", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "            e.printStackTrace(debug);", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test files are not reported.",
+        "files": [
+          {
+            "path": "src/test/java/com/example/web/HandlerTest.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.web;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class HandlerTest {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    void debugFailure(Exception e) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        e.printStackTrace();", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "java/string-reference-equality",
+    "pack": "java",
+    "severity": "error",
+    "title": "String compared with == or !=",
+    "rationale": "In Java, == and != on strings compare object identity, not content. A comparison with a string literal is true only when both sides happen to be the same interned instance, so it works in a quick test and fails on strings read from input, built at run time or deserialized. There is no case where == against a literal is the intended content check.",
+    "hint": "Use \"literal\".equals(value) or Objects.equals(value, \"literal\").",
+    "languages": [
+      "java"
+    ],
+    "classes": [
+      "source",
+      "test"
+    ],
+    "tags": [
+      "correctness",
+      "java"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Works for a literal role and fails for one read from a request or database.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/auth/RoleCheck.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.auth;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class RoleCheck {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    static boolean isAdmin(String role) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        return role == \"admin\";", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The literal on the left is the same identity comparison.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/cli/Args.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.cli;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Args {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    static boolean verbose(String[] args) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        return args.length > 0 && \"-v\" != args[0] ? false : args.length > 0;", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Content comparison.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/auth/RoleCheck.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.auth;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import java.util.Objects;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "final class RoleCheck {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    static boolean isAdmin(String role) {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        return \"admin\".equals(role) || Objects.equals(role, \"root\");", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Mentions in comments and strings, char literals and a null check.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/text/Quotes.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.text;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Quotes {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    // Never write: if (s == \"x\")", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    static final String HINT = \"compare with == \\\"x\\\" is wrong\";", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    static boolean isQuote(char c) {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        return c == '\"' || c == '\\'';", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    static boolean isMissing(String s) {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        return s == null;", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "java/system-exit",
+    "pack": "java",
+    "severity": "note",
+    "title": "System.exit outside main",
+    "rationale": "System.exit and Runtime.halt stop the whole JVM, skipping the caller's error handling, finally blocks of other threads and, in a server or library, every other user of the process. Code outside main should throw or return a status and let the entry point decide. Calls inside a main method and test files are not reported.",
+    "hint": "Throw an exception or return an exit code to main.",
+    "languages": [
+      "java"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "java",
+      "robustness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A library call that kills the JVM instead of throwing.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/config/Settings.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.config;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Settings {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    static Settings load(String path) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        if (path == null) {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "            System.err.println(\"no settings file\");", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "            System.exit(1);", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        return new Settings();", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/java/com/example/server/Shutdown.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.server;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Shutdown {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    void abort() {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        Runtime.getRuntime().halt(2);", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The entry point decides the exit status.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/cli/Main.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.cli;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "public final class Main {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    public static void main(String[] args) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        int status = new Main().run(args);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        if (status != 0) {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "            System.exit(status);", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    int run(String[] args) {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        return args.length == 0 ? 2 : 0;", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Mentions in a string and a comment.",
+        "files": [
+          {
+            "path": "src/main/java/com/example/cli/Usage.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package com.example.cli;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Usage {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    static final String TEXT = \"Exits via System.exit(2) on bad arguments\";", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    // Do not call System.exit(1) here; main does.", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    static int fail() {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        return 2;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

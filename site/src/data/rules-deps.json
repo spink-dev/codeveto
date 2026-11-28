@@ -1,0 +1,3834 @@
+[
+  {
+    "id": "deps/dependabot-code-execution",
+    "pack": "deps",
+    "severity": "warning",
+    "title": "Dependabot may run code from dependency manifests",
+    "rationale": "insecure-external-code-execution: allow lets Dependabot execute code in manifests (setup.py, gemspecs, mix.exs) while it updates them, with access to the registry credentials configured for the update.",
+    "hint": "Remove the option (it defaults to deny) or limit the update's registries.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "ci",
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".github/dependabot.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "version: 2", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "updates:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  - package-ecosystem: pip", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    directory: /", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    schedule:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      interval: weekly", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    insecure-external-code-execution: allow", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".github/dependabot.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "version: 2", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "updates:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  - package-ecosystem: pip", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    directory: /", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    schedule:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      interval: weekly", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    insecure-external-code-execution: \"allow\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".github/dependabot.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "version: 2", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "updates:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  - package-ecosystem: pip", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    directory: /", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    schedule:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      interval: weekly", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    insecure-external-code-execution: deny", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".github/dependabot.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "version: 2", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "updates:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  - package-ecosystem: pip", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    directory: /", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    schedule:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      interval: weekly", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/insecure-registry",
+    "pack": "deps",
+    "severity": "warning",
+    "title": "Packages fetched without TLS or host verification",
+    "rationale": "Plain http registries, disabled certificate checks and trusted hosts let anyone on the network path replace packages during install.",
+    "hint": "Use https registries and keep TLS verification on.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain",
+      "tls"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "strict-ssl=false", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pip.conf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[global]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "index-url = https://pypi.org/simple", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "trusted-host = pypi.org", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "requirements.txt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "--index-url http://pypi.internal.example.com/simple", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "requests==2.32.3", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "strict-ssl=true", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "registry=https://registry.npmjs.org/", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A local registry (Verdaccio) for tests.",
+        "files": [
+          {
+            "path": ".yarnrc.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "npmRegistryServer: \"http://localhost:4873\"", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "enableStrictSsl: true", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "build.gradle",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "repositories {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    mavenCentral()", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    maven {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        url 'http://repo.example.net/maven2'", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "        allowInsecureProtocol = true", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "composer.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"require\": {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"monolog/monolog\": \"^3.8\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  \"config\": {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    \"secure-http\": false", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "nuget.config",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<configuration>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  <packageSources>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    <add key=\"legacy\" value=\"http://nuget.example.net/v3/index.json\" allowInsecureConnections=\"true\" />", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  </packageSources>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "</configuration>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The CocoaPods trunk over https.",
+        "files": [
+          {
+            "path": "Podfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "source 'https://cdn.cocoapods.org/'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "platform :ios, '15.0'", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "target 'Shop' do", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  use_frameworks!", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  pod 'Alamofire', '~> 5.10'", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A hosted package from an https server (a warning of registry-override).",
+        "files": [
+          {
+            "path": "pubspec.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "name: shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "environment:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  sdk: ^3.5.0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  http: ^1.2.2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  shop_core:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    hosted: https://pub.example.com", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    version: ^2.1.0", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "dev_dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  test: ^1.25.8", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "pre-commit clones the hook repository and runs its code.",
+        "files": [
+          {
+            "path": ".pre-commit-config.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "repos:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  - repo: http://github.com/psf/black", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    rev: 24.10.0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    hooks:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "      - id: black", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".pre-commit-config.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "repos:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  - repo: git://example.org/hooks", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    rev: 24.10.0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    hooks:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "      - id: black", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".github/workflows/ci.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "on: push", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  build:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    runs-on: ubuntu-24.04", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    env:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      GOSUMDB: 'off'", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    steps:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      - run: go build ./...", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".pre-commit-config.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "repos:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  - repo: https://github.com/psf/black", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    rev: 24.10.0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    hooks:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "      - id: black", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".pre-commit-config.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "repos:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  - repo: local", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    hooks:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      - id: lint", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        name: lint", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        entry: make lint", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        language: system", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/install-script-added",
+    "pack": "deps",
+    "severity": "warning",
+    "title": "Install-time script added or changed",
+    "rationale": "Install hooks run automatically on every machine and CI job that installs the project, before any review of what they do.",
+    "hint": "Review the script as code that runs on install; prefer an explicit build step.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": "-", "old": 5, "new": null, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest run\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    \"postinstall\": \"node scripts/setup.js\"", "hit": true},
+              {"op": " ", "old": 6, "new": 7, "text": "  },", "hit": false},
+              {"op": " ", "old": 7, "new": 8, "text": "  \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 9, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 9, "new": 10, "text": "  }", "hit": false},
+              {"op": " ", "old": 10, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Cargo runs build.rs on every build.",
+        "files": [
+          {
+            "path": "build.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "fn main() {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    println!(\"cargo:rerun-if-changed=x\");", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "composer.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"require\": {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"monolog/monolog\": \"^3.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  \"scripts\": {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    \"post-install-cmd\": \"php bin/setup.php\"", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Only non-install scripts changed.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": "-", "old": 5, "new": null, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest run --coverage\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  },", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  }", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The hook existed unchanged.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    \"test\": \"vitest run\",", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "    \"prepare\": \"husky\"", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  },", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "-", "old": 9, "new": null, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    \"lodash\": \"^4.17.22\"", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "  }", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "RubyGems compiles native extensions on gem install.",
+        "files": [
+          {
+            "path": "fastjson.gemspec",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Gem::Specification.new do |spec|", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  spec.name = \"fastjson\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  spec.version = \"1.2.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  spec.summary = \"Fast JSON parsing\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  spec.files = Dir[\"lib/**/*.rb\", \"ext/**/*.{c,h,rb}\"]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  spec.extensions = [\"ext/fastjson/extconf.rb\"]", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "fastjson.gemspec",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "Gem::Specification.new do |spec|", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  spec.name = \"fastjson\"", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  spec.version = \"1.2.0\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  spec.summary = \"Fast JSON parsing\"", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  spec.files = Dir[\"lib/**/*.rb\", \"ext/**/*.{c,h,rb}\"]", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  spec.extensions = [\"ext/fastjson/extconf.rb\"]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  spec.extensions << \"ext/fastjson_simd/extconf.rb\"", "hit": true},
+              {"op": " ", "old": 7, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "fastjson.gemspec",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Gem::Specification.new do |spec|", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  spec.name = \"fastjson\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  spec.version = \"1.2.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  spec.summary = \"Fast JSON parsing\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  spec.files = Dir[\"lib/**/*.rb\", \"ext/**/*.{c,h,rb}\"]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  spec.add_dependency \"bigdecimal\", \"~> 3.1\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A version bump; the extension was already there.",
+        "files": [
+          {
+            "path": "fastjson.gemspec",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "Gem::Specification.new do |spec|", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  spec.name = \"fastjson\"", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "  spec.version = \"1.2.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  spec.version = \"1.2.1\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  spec.summary = \"Fast JSON parsing\"", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  spec.files = Dir[\"lib/**/*.rb\", \"ext/**/*.{c,h,rb}\"]", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  spec.extensions = [\"ext/fastjson/extconf.rb\"]", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "node-options=--require ./scripts/hook.js", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "save-exact=true", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "script-shell=./scripts/shell.sh", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "pnpm runs .pnpmfile.cjs on every install.",
+        "files": [
+          {
+            "path": ".pnpmfile.cjs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module.exports = { hooks: { readPackage(p) { return p; } } };", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The file an existing postinstall hook runs, changed without package.json.",
+        "files": [
+          {
+            "path": "scripts/postinstall.js",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "const { execSync } = require('child_process');", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "execSync('node scripts/fetch-binary.js');", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".yarnrc.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "plugins:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  - path: .yarn/plugins/plugin-x.cjs", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pyproject.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[project]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "[tool.hatch.build.hooks.custom]", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "path = \"hatch_build.py\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "setup.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "from setuptools import setup", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "import os", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "os.system('make vendor')", "hit": true},
+              {"op": " ", "old": 3, "new": 4, "text": "setup(name='shop')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/shop_init.pth",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import shop._bootstrap", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "node-options=--max-old-space-size=4096", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "setup.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "from setuptools import setup", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "setup(name='shop', version='1.0')", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "setup(name='shop', version='1.1')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Only another setting changed.",
+        "files": [
+          {
+            "path": ".yarnrc.yml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "nodeLinker: pnp", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "nodeLinker: node-modules", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "plugins:", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  - path: .yarn/plugins/plugin-x.cjs", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A .pth path line adds a directory only.",
+        "files": [
+          {
+            "path": "src/shop.pth",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "../vendor", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/lockfile-mismatch",
+    "pack": "deps",
+    "severity": "warning",
+    "title": "Manifest and lockfile changed apart",
+    "rationale": "A dependency change without the lockfile change installs something nobody reviewed (or fails a frozen install); a lockfile change without a manifest change alters installed code where reviewers seldom look.",
+    "hint": "Change dependencies through the package manager and commit manifest and lockfile together.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A new dependency without the lockfile.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  },", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "-", "old": 8, "new": null, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"lodash\": \"^4.17.21\",", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    \"zod\": \"^3.24.0\"", "hit": false},
+              {"op": " ", "old": 9, "new": 10, "text": "  }", "hit": false},
+              {"op": " ", "old": 10, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A lockfile change with no manifest change.",
+        "files": [
+          {
+            "path": "Cargo.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "version = 4", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "[[package]]", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "name = \"serde\"", "hit": false},
+              {"op": "-", "old": 5, "new": null, "text": "version = \"1.0.219\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "version = \"1.0.220\"", "hit": true},
+              {"op": " ", "old": 6, "new": 6, "text": "source = \"sparse+https://index.crates.io/\"", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "checksum = \"5f0e2c6ed6606019b4e29e69dbaba95b11854410e5347d525002456dbbb786b6\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  },", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "-", "old": 8, "new": null, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"lodash\": \"^4.17.22\"", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  }", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "}", "hit": false}
+            ]
+          },
+          {
+            "path": "package-lock.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"lockfileVersion\": 3,", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  \"requires\": true,", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  \"packages\": {", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    \"\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "      \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "      \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "      \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "        \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      }", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "    },", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "    \"node_modules/lodash\": {", "hit": false},
+              {"op": "-", "old": 15, "new": null, "text": "      \"version\": \"4.17.21\",", "hit": false},
+              {"op": "-", "old": 16, "new": null, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\",", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      \"version\": \"4.17.22\",", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.22.tgz\",", "hit": false},
+              {"op": " ", "old": 17, "new": 17, "text": "      \"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==\"", "hit": false},
+              {"op": " ", "old": 18, "new": 18, "text": "    }", "hit": false},
+              {"op": " ", "old": 19, "new": 19, "text": "  }", "hit": false},
+              {"op": " ", "old": 20, "new": 20, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A script edit is no dependency change; requirements files are their own lock.",
+        "files": [
+          {
+            "path": "web/package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": "-", "old": 5, "new": null, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  },", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  }", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "}", "hit": false}
+            ]
+          },
+          {
+            "path": "requirements.txt",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "requests==2.32.3", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "requests==2.32.4", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "CocoaPods projects commit Podfile.lock.",
+        "files": [
+          {
+            "path": "ios/Podfile",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "platform :ios, '15.0'", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "target 'Shop' do", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  use_frameworks!", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  pod 'Alamofire', '~> 5.10'", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  pod 'Kingfisher', '~> 8.1'", "hit": true},
+              {"op": " ", "old": 6, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A lockfile-only update, with no mix.exs change.",
+        "files": [
+          {
+            "path": "mix.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "%{", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "  \"jason\": {:hex, :jason, \"1.4.3\", \"b7d5f1c3\", [:mix], [{:decimal, \"~> 1.0 or ~> 2.0\", [hex: :decimal, repo: \"hexpm\", optional: true]}], \"hexpm\", \"c5eb0cab91f094599f94d55bc63409236a8ec69a21a67814529e8d5f6cc90b3b\"},", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"jason\": {:hex, :jason, \"1.4.4\", \"b7d5f1c3\", [:mix], [{:decimal, \"~> 1.0 or ~> 2.0\", [hex: :decimal, repo: \"hexpm\", optional: true]}], \"hexpm\", \"c5eb0cab91f094599f94d55bc63409236a8ec69a21a67814529e8d5f6cc90b3b\"},", "hit": true},
+              {"op": " ", "old": 3, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Gradle dependency locking is opt-in; nothing in the change shows a lockfile.",
+        "files": [
+          {
+            "path": "build.gradle.kts",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "plugins {", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    kotlin(\"jvm\") version \"2.1.0\"", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "}", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "repositories {", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "    mavenCentral()", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "}", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "dependencies {", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "    implementation(\"com.squareup.okhttp3:okhttp:4.12.0\")", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    implementation(\"io.ktor:ktor-client-core:3.0.3\")", "hit": false},
+              {"op": " ", "old": 11, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "pubspec.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "name: shop", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "environment:", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  sdk: ^3.5.0", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "dependencies:", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  http: ^1.2.2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  intl: ^0.20.1", "hit": false},
+              {"op": " ", "old": 7, "new": 8, "text": "", "hit": false},
+              {"op": " ", "old": 8, "new": 9, "text": "dev_dependencies:", "hit": false},
+              {"op": " ", "old": 9, "new": 10, "text": "  test: ^1.25.8", "hit": false}
+            ]
+          },
+          {
+            "path": "pubspec.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "packages:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  http:", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    dependency: \"direct main\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "    description:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "      name: http", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "      sha256: b9c29a161230ee03d3ccf545097fccd9b87a5264228c5d348202e0f0c28f9010", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "      url: \"https://pub.dev\"", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "    source: hosted", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "    version: \"1.2.2\"", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "sdks:", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "  dart: \">=3.5.0 <4.0.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  intl:", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    dependency: \"direct main\"", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    description:", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      name: intl", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "      url: \"https://pub.dev\"", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "    source: hosted", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "    version: \"0.20.1\"", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/lockfile-source-changed",
+    "pack": "deps",
+    "severity": "error",
+    "title": "Locked package now comes from another source",
+    "rationale": "Lockfile diffs are rarely read. Changing where an already-locked package is downloaded from (another registry host or Git repository), or its go.sum checksum, swaps its code without any visible version change.",
+    "hint": "Regenerate the lockfile from the manifest with the official registry and compare.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Same version, now from another host.",
+        "files": [
+          {
+            "path": "package-lock.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"lockfileVersion\": 3,", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  \"requires\": true,", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  \"packages\": {", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    \"\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "      \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "      \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "      \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "        \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      }", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "    },", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "    \"node_modules/lodash\": {", "hit": false},
+              {"op": " ", "old": 15, "new": 15, "text": "      \"version\": \"4.17.21\",", "hit": false},
+              {"op": "-", "old": 16, "new": null, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\",", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "      \"resolved\": \"https://registry.npm-mirror.example.net/lodash/-/lodash-4.17.21.tgz\",", "hit": true},
+              {"op": " ", "old": 17, "new": 17, "text": "      \"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==\"", "hit": false},
+              {"op": " ", "old": 18, "new": 18, "text": "    }", "hit": false},
+              {"op": " ", "old": 19, "new": 19, "text": "  }", "hit": false},
+              {"op": " ", "old": 20, "new": 20, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "go.sum records checksums: a changed hash for the same version.",
+        "files": [
+          {
+            "path": "go.sum",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "golang.org/x/text v0.21.0 h1:4IBbMaMmOPCJ8SecivzSH54+73PCFmPWxNTLm+vZkEQ=", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "golang.org/x/text v0.21.0 h1:ZmZaGJn4l2sHqXpUfUvGkhuhOGLwHlTxM0kkB/ZRUpE=", "hit": true},
+              {"op": " ", "old": 2, "new": 2, "text": "golang.org/x/text v0.21.0/go.mod h1:4IBbMaMmOPCJ8SecivzSH54+73PCFmPWxNTLm+vZkEQ=", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Cargo.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "version = 4", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "[[package]]", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "name = \"serde\"", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "version = \"1.0.219\"", "hit": false},
+              {"op": "-", "old": 6, "new": null, "text": "source = \"registry+https://github.com/rust-lang/crates.io-index\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "source = \"git+https://github.com/example-fork/serde?branch=main#0123abc\"", "hit": true},
+              {"op": " ", "old": 7, "new": 7, "text": "checksum = \"5f0e2c6ed6606019b4e29e69dbaba95b11854410e5347d525002456dbbb786b6\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A version bump from the same registry.",
+        "files": [
+          {
+            "path": "package-lock.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"lockfileVersion\": 3,", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  \"requires\": true,", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  \"packages\": {", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    \"\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "      \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "      \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "      \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "        \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      }", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "    },", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "    \"node_modules/lodash\": {", "hit": false},
+              {"op": "-", "old": 15, "new": null, "text": "      \"version\": \"4.17.21\",", "hit": false},
+              {"op": "-", "old": 16, "new": null, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\",", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      \"version\": \"4.17.22\",", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.22.tgz\",", "hit": false},
+              {"op": " ", "old": 17, "new": 17, "text": "      \"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==\"", "hit": false},
+              {"op": " ", "old": 18, "new": 18, "text": "    }", "hit": false},
+              {"op": " ", "old": 19, "new": 19, "text": "  }", "hit": false},
+              {"op": " ", "old": 20, "new": 20, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The crates.io Git and sparse indexes are the same registry.",
+        "files": [
+          {
+            "path": "Cargo.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "version = 4", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "[[package]]", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "name = \"serde\"", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "version = \"1.0.219\"", "hit": false},
+              {"op": "-", "old": 6, "new": null, "text": "source = \"registry+https://github.com/rust-lang/crates.io-index\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "source = \"sparse+https://index.crates.io/\"", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "checksum = \"5f0e2c6ed6606019b4e29e69dbaba95b11854410e5347d525002456dbbb786b6\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Package.resolved",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"pins\" : [", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    {", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "      \"identity\" : \"swift-log\",", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "      \"kind\" : \"remoteSourceControl\",", "hit": false},
+              {"op": "-", "old": 6, "new": null, "text": "      \"location\" : \"https://github.com/apple/swift-log.git\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      \"location\" : \"https://github.com/example-fork/swift-log.git\",", "hit": true},
+              {"op": " ", "old": 7, "new": 7, "text": "      \"state\" : {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "        \"revision\" : \"96a2f8a0fa41e9e09af4585e2724c4e825410b91\",", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "        \"version\" : \"1.6.2\"", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "      }", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "    }", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "  ],", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "  \"version\" : 2", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pubspec.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "packages:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  http:", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    dependency: \"direct main\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "    description:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "      name: http", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "      sha256: b9c29a161230ee03d3ccf545097fccd9b87a5264228c5d348202e0f0c28f9010", "hit": false},
+              {"op": "-", "old": 7, "new": null, "text": "      url: \"https://pub.dev\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "      url: \"https://pub.example-mirror.net\"", "hit": true},
+              {"op": " ", "old": 8, "new": 8, "text": "    source: hosted", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "    version: \"1.2.2\"", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "sdks:", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "  dart: \">=3.5.0 <4.0.0\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The registry's checksum of the same provider version changed.",
+        "files": [
+          {
+            "path": ".terraform.lock.hcl",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "provider \"registry.terraform.io/hashicorp/aws\" {", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  version     = \"5.82.2\"", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  constraints = \"~> 5.0\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  hashes = [", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    \"h1:ce6Dw2y4PpuqAPtnQ0dO270dRTmwEARqnfffrE1VYJ8=\",", "hit": false},
+              {"op": "-", "old": 6, "new": null, "text": "    \"zh:0f2f2bd0eff00d3bd1e8be2e1cf9fd8ba9d5a1e6b2c3e4f5a6b7c8d9e0f1a2b3\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    \"zh:9f2f2bd0eff00d3bd1e8be2e1cf9fd8ba9d5a1e6b2c3e4f5a6b7c8d9e0f1a2b3\",", "hit": true},
+              {"op": " ", "old": 7, "new": 7, "text": "  ]", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "pub.dartlang.org is the old name of pub.dev.",
+        "files": [
+          {
+            "path": "pubspec.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "packages:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  http:", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    dependency: \"direct main\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "    description:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "      name: http", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "      sha256: b9c29a161230ee03d3ccf545097fccd9b87a5264228c5d348202e0f0c28f9010", "hit": false},
+              {"op": "-", "old": 7, "new": null, "text": "      url: \"https://pub.dartlang.org\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "      url: \"https://pub.dev\"", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "    source: hosted", "hit": false},
+              {"op": "-", "old": 9, "new": null, "text": "    version: \"1.2.2\"", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    version: \"1.2.3\"", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "sdks:", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "  dart: \">=3.5.0 <4.0.0\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "terraform init on another platform adds its h1: checksum.",
+        "files": [
+          {
+            "path": ".terraform.lock.hcl",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "provider \"registry.terraform.io/hashicorp/aws\" {", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  version     = \"5.82.2\"", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  constraints = \"~> 5.0\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  hashes = [", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    \"h1:ce6Dw2y4PpuqAPtnQ0dO270dRTmwEARqnfffrE1VYJ8=\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    \"h1:Mr1Od4GhPJUkD1vT9NV1xVtB+K4ymmMUp+V0X4Rw1jw=\",", "hit": false},
+              {"op": " ", "old": 6, "new": 7, "text": "    \"zh:0f2f2bd0eff00d3bd1e8be2e1cf9fd8ba9d5a1e6b2c3e4f5a6b7c8d9e0f1a2b3\",", "hit": false},
+              {"op": " ", "old": 7, "new": 8, "text": "  ]", "hit": false},
+              {"op": " ", "old": 8, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Same registry host, another package's tarball under lodash's name.",
+        "files": [
+          {
+            "path": "package-lock.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"lockfileVersion\": 3,", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  \"requires\": true,", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  \"packages\": {", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    \"\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "      \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "      \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "      \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "        \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      }", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "    },", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "    \"node_modules/lodash\": {", "hit": false},
+              {"op": " ", "old": 15, "new": 15, "text": "      \"version\": \"4.17.21\",", "hit": false},
+              {"op": "-", "old": 16, "new": null, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\",", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "      \"resolved\": \"https://registry.npmjs.org/evil-lodash/-/evil-lodash-4.17.21.tgz\",", "hit": true},
+              {"op": " ", "old": 17, "new": 17, "text": "      \"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==\"", "hit": false},
+              {"op": " ", "old": 18, "new": 18, "text": "    }", "hit": false},
+              {"op": " ", "old": 19, "new": 19, "text": "  }", "hit": false},
+              {"op": " ", "old": 20, "new": 20, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The tarball of another version than the entry records.",
+        "files": [
+          {
+            "path": "yarn.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "# yarn lockfile v1", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "lodash@^4.17.21:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  version \"4.17.21\"", "hit": false},
+              {"op": "-", "old": 6, "new": null, "text": "  resolved \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  resolved \"https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz\"", "hit": true},
+              {"op": " ", "old": 7, "new": 7, "text": "  integrity sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A new hash for the same version and tarball.",
+        "files": [
+          {
+            "path": "yarn.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "# yarn lockfile v1", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "lodash@^4.17.21:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  version \"4.17.21\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  resolved \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\"", "hit": false},
+              {"op": "-", "old": 7, "new": null, "text": "  integrity sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  integrity sha512-AAAAAAAAlecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A version bump brings a new tarball and hash.",
+        "files": [
+          {
+            "path": "package-lock.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"lockfileVersion\": 3,", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  \"requires\": true,", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  \"packages\": {", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    \"\": {", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "      \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "      \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "      \"dependencies\": {", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "        \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      }", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "    },", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "    \"node_modules/lodash\": {", "hit": false},
+              {"op": "-", "old": 15, "new": null, "text": "      \"version\": \"4.17.21\",", "hit": false},
+              {"op": "-", "old": 16, "new": null, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\",", "hit": false},
+              {"op": "-", "old": 17, "new": null, "text": "      \"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==\"", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      \"version\": \"4.17.22\",", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.22.tgz\",", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "      \"integrity\": \"sha512-BBBBBBBBlecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==\"", "hit": false},
+              {"op": " ", "old": 18, "new": 18, "text": "    }", "hit": false},
+              {"op": " ", "old": 19, "new": 19, "text": "  }", "hit": false},
+              {"op": " ", "old": 20, "new": 20, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An old sha1 hash upgraded to sha512 is no change of content.",
+        "files": [
+          {
+            "path": "yarn.lock",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "# yarn lockfile v1", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "lodash@^4.17.21:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  version \"4.17.21\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  resolved \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\"", "hit": false},
+              {"op": "-", "old": 7, "new": null, "text": "  integrity sha1-4j8/nML6kXMtUjiBxVaaSu5QGsY=", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  integrity sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17Lh==", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/new-dependency",
+    "pack": "deps",
+    "severity": "note",
+    "title": "New dependency",
+    "rationale": "Every new dependency brings its maintainers, its own dependencies and its install-time code into the project.",
+    "hint": "Check that the package is the intended one (spelling, owner) and is maintained.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  },", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "-", "old": 8, "new": null, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"lodash\": \"^4.17.21\",", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    \"zod\": \"^3.24.0\"", "hit": true},
+              {"op": " ", "old": 9, "new": 10, "text": "  }", "hit": false},
+              {"op": " ", "old": 10, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "go.mod",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "module example.com/shop", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "go 1.24", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "require (", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "    github.com/google/uuid v1.6.0", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    golang.org/x/text v0.21.0", "hit": true},
+              {"op": " ", "old": 7, "new": 8, "text": ")", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A version bump is not a new dependency.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  },", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "-", "old": 8, "new": null, "text": "    \"lodash\": \"^4.17.21\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"lodash\": \"^4.17.22\"", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  }", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Reordering is not adding.",
+        "files": [
+          {
+            "path": "requirements.txt",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "httpx==0.28.1", "hit": false},
+              {"op": " ", "old": 1, "new": 2, "text": "requests==2.32.3", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "httpx==0.28.1", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pom.xml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  <modelVersion>4.0.0</modelVersion>", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  <groupId>com.example</groupId>", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  <artifactId>shop</artifactId>", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  <version>1.4.0</version>", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  <properties>", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "    <slf4j.version>2.0.16</slf4j.version>", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  </properties>", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "  <dependencies>", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "    <dependency>", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      <groupId>org.slf4j</groupId>", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "      <artifactId>slf4j-api</artifactId>", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "      <version>${slf4j.version}</version>", "hit": false},
+              {"op": " ", "old": 15, "new": 15, "text": "    </dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "    <dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "      <groupId>com.fasterxml.jackson.core</groupId>", "hit": true},
+              {"op": "+", "old": null, "new": 18, "text": "      <artifactId>jackson-databind</artifactId>", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "      <version>2.18.2</version>", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "    </dependency>", "hit": false},
+              {"op": " ", "old": 16, "new": 21, "text": "  </dependencies>", "hit": false},
+              {"op": " ", "old": 17, "new": 22, "text": "</project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "build.gradle.kts",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "plugins {", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    kotlin(\"jvm\") version \"2.1.0\"", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "}", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "repositories {", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "    mavenCentral()", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "}", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "dependencies {", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "    implementation(\"com.squareup.okhttp3:okhttp:4.12.0\")", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    implementation(\"io.ktor:ktor-client-core:3.0.3\")", "hit": true},
+              {"op": " ", "old": 11, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An override forces one version on every package that depends on it.",
+        "files": [
+          {
+            "path": "pubspec.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "name: shop", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "environment:", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  sdk: ^3.5.0", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "dependencies:", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  http: ^1.2.2", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "dev_dependencies:", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  test: ^1.25.8", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "dependency_overrides:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  http: 1.1.0", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A version bump through a property.",
+        "files": [
+          {
+            "path": "pom.xml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  <modelVersion>4.0.0</modelVersion>", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  <groupId>com.example</groupId>", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  <artifactId>shop</artifactId>", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  <version>1.4.0</version>", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  <properties>", "hit": false},
+              {"op": "-", "old": 8, "new": null, "text": "    <slf4j.version>2.0.16</slf4j.version>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <slf4j.version>2.0.17</slf4j.version>", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  </properties>", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "  <dependencies>", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "    <dependency>", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      <groupId>org.slf4j</groupId>", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "      <artifactId>slf4j-api</artifactId>", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "      <version>${slf4j.version}</version>", "hit": false},
+              {"op": " ", "old": 15, "new": 15, "text": "    </dependency>", "hit": false},
+              {"op": " ", "old": 16, "new": 16, "text": "  </dependencies>", "hit": false},
+              {"op": " ", "old": 17, "new": 17, "text": "</project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A local package is the project's own code.",
+        "files": [
+          {
+            "path": "Package.swift",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "// swift-tools-version:5.9", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "import PackageDescription", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "let package = Package(", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    name: \"Shop\",", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "    dependencies: [", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "        .package(url: \"https://github.com/apple/swift-log.git\", from: \"1.6.0\"),", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        .package(path: \"../ShopCore\"),", "hit": false},
+              {"op": " ", "old": 8, "new": 9, "text": "    ],", "hit": false},
+              {"op": " ", "old": 9, "new": 10, "text": "    targets: [", "hit": false},
+              {"op": " ", "old": 10, "new": 11, "text": "        .target(name: \"Shop\"),", "hit": false},
+              {"op": " ", "old": 11, "new": 12, "text": "    ]", "hit": false},
+              {"op": " ", "old": 12, "new": 13, "text": ")", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "mix.exs",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "defmodule Shop.MixProject do", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  use Mix.Project", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  def project do", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    [app: :shop, version: \"0.1.0\", deps: deps()]", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  end", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "  defp deps do", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "    [", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "      {:jason, \"~> 1.4\"},", "hit": false},
+              {"op": "-", "old": 11, "new": null, "text": "      {:plug, \"~> 1.16\"},", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "      {:plug, \"~> 1.17\"},", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "    ]", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "  end", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/registry-override",
+    "pack": "deps",
+    "severity": "error",
+    "title": "Package registry redirected",
+    "rationale": "Pointing installs at another registry or index (or adding an extra index, which enables dependency confusion) decides where every dependency's code comes from; one line can swap the whole supply chain. A registry that only serves packages naming it (an npm scope, an explicit index) cannot shadow public packages and is a warning.",
+    "hint": "Confirm the registry is the organization's own; prefer scoped or explicit per-package indexes over replacing or extending the default.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "registry=https://npm.packages.example.net/", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An extra index enables dependency confusion.",
+        "files": [
+          {
+            "path": "requirements.txt",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "--extra-index-url https://pkgs.example.net/simple", "hit": true},
+              {"op": " ", "old": 1, "new": 2, "text": "requests==2.32.3", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pyproject.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[project]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "[[tool.uv.index]]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "name = \"internal\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "url = \"https://pypi.internal.example.com/simple\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "replace-with is an error; the replacement source it names is a warning.",
+        "files": [
+          {
+            "path": ".cargo/config.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[source.crates-io]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "replace-with = \"mirror\"", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "[source.mirror]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "registry = \"sparse+https://crates.example.org/index/\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A scoped registry serves only @acme packages: a warning.",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "@acme:registry=https://npm.pkg.github.com/", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An explicit uv index is used only by packages that name it: a warning.",
+        "files": [
+          {
+            "path": "pyproject.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[project]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "[[tool.uv.index]]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "name = \"torch\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "url = \"https://download.pytorch.org/whl/cpu\"", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "explicit = true", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The public default, and an auth line for it.",
+        "files": [
+          {
+            "path": ".npmrc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "registry=https://registry.npmjs.org/", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "//registry.npmjs.org/:_authToken=${NPM_TOKEN}", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "save-exact=true", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A value from the environment is not judged.",
+        "files": [
+          {
+            "path": "pip.conf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[global]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "index-url = ${PIP_INDEX_URL}", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "timeout = 60", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Maven asks a pom's repositories before Maven Central.",
+        "files": [
+          {
+            "path": "pom.xml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  <modelVersion>4.0.0</modelVersion>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  <groupId>com.example</groupId>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  <artifactId>shop</artifactId>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  <version>1.4.0</version>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  <properties>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <slf4j.version>2.0.16</slf4j.version>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  </properties>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  <dependencies>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    <dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      <groupId>org.slf4j</groupId>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "      <artifactId>slf4j-api</artifactId>", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "      <version>${slf4j.version}</version>", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    </dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "  </dependencies>", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "  <repositories>", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "    <repository>", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "      <id>mirror</id>", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "      <url>https://maven.example-mirror.net/releases</url>", "hit": true},
+              {"op": "+", "old": null, "new": 21, "text": "    </repository>", "hit": false},
+              {"op": "+", "old": null, "new": 22, "text": "  </repositories>", "hit": false},
+              {"op": "+", "old": null, "new": 23, "text": "</project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Gradle asks repositories in order: this one comes before Central.",
+        "files": [
+          {
+            "path": "settings.gradle.kts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "dependencyResolutionManagement {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    repositories {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        maven { url = uri(\"https://repo.example-mirror.net/maven2\") }", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "        mavenCentral()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Without packageSourceMapping every source serves every package.",
+        "files": [
+          {
+            "path": "nuget.config",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<configuration>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  <packageSources>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <add key=\"contoso\" value=\"https://pkgs.contoso.example/nuget/v3/index.json\" />", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "  </packageSources>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "</configuration>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "composer.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"require\": {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"monolog/monolog\": \"^3.8\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  \"repositories\": [", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "      \"type\": \"composer\",", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      \"url\": \"https://packages.example-mirror.net\"", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  ]", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "mavenLocal() is a note: builds resolve from whatever the local cache holds.",
+        "files": [
+          {
+            "path": "build.gradle.kts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "plugins {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    kotlin(\"jvm\") version \"2.1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "repositories {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    mavenLocal()", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    mavenCentral()", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "dependencies {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    implementation(\"com.squareup.okhttp3:okhttp:4.12.0\")", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Publishing repositories are where artifacts go, not where installs come from.",
+        "files": [
+          {
+            "path": "build.gradle.kts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "plugins {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    kotlin(\"jvm\") version \"2.1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "repositories {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    google()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    mavenCentral()", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "dependencies {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    implementation(\"com.squareup.okhttp3:okhttp:4.12.0\")", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "publishing {", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    repositories {", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        maven { url = uri(\"https://nexus.example.com/releases\") }", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Clearing inherited sources and naming nuget.org only.",
+        "files": [
+          {
+            "path": "nuget.config",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"utf-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<configuration>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  <packageSources>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    <clear />", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  </packageSources>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "</configuration>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "bunfig.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[install]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "registry = \"https://npm.example-mirror.net/\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".github/workflows/ci.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "on: push", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  test:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    runs-on: ubuntu-24.04", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    env:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      PIP_INDEX_URL: https://pypi.example-mirror.net/simple", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    steps:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      - run: pip install -r requirements.txt", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An extra index lets a same-named package from it win (dependency confusion).",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM python:3.12-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN pip install --extra-index-url https://pypi.example.net/simple tool", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "scripts/setup.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "npm config set registry https://npm.example.net/", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "environment.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "name: shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "channels:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  - https://conda.example.net/main", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  - numpy", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "bunfig.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[install]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "registry = \"https://registry.npmjs.org/\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM python:3.12-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN pip install --index-url https://pypi.org/simple requests", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A value from the environment is not judged.",
+        "files": [
+          {
+            "path": "scripts/setup.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export PIP_INDEX_URL=\"$CI_PACKAGE_INDEX\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "pip install -r requirements.txt", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "environment.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "name: shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "channels:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  - conda-forge", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  - numpy", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/submodule-changed",
+    "pack": "deps",
+    "severity": "warning",
+    "title": "Submodule added, removed or moved to another commit",
+    "rationale": "A submodule pointer change pulls in another commit of an external repository; the diff shows only two hashes, none of the code.",
+    "hint": "Review the submodule's own history between the two commits.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "vendor/protocol",
+            "old_path": null,
+            "status": "modified",
+            "kind": "submodule",
+            "old_mode": "160000",
+            "new_mode": "160000",
+            "file_hit": true,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A submodule added.",
+        "files": [
+          {
+            "path": "vendor/schemas",
+            "old_path": null,
+            "status": "added",
+            "kind": "submodule",
+            "old_mode": null,
+            "new_mode": "160000",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "hit": false}
+            ]
+          },
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[submodule \"vendor/schemas\"]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    path = vendor/schemas", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = https://github.com/example/schemas.git", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    branch = main", "hit": false},
+              {"op": " ", "old": 3, "new": 4, "text": "    url = https://github.com/example/protocol.git", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "vendor/protocol/README.md",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Protocol", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "Vendored copy.", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/submodule-url-changed",
+    "pack": "deps",
+    "severity": "error",
+    "title": "Submodule now points at another repository",
+    "rationale": "Changing a submodule's URL swaps the repository its code is fetched from; the commit pointer may look unchanged while the code behind it now comes from someone else.",
+    "hint": "Confirm the new repository is the intended, trusted source.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    url = https://github.com/example/protocol.git", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = https://github.com/someone-else/protocol.git", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Same path, another host.",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    url = git@github.com:example/protocol.git", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = git@git.example.net:example/protocol.git", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "HTTPS to SSH for the same repository.",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    url = https://github.com/example/protocol", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = git@github.com:example/protocol.git", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A new submodule is deps/submodule-changed.",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    path = vendor/protocol", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    url = https://github.com/example/protocol.git", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "[submodule \"vendor/schemas\"]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    path = vendor/schemas", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    url = https://github.com/example/schemas.git", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Renamed and moved in one change, and now from another owner.",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    url = https://github.com/acme/protocol.git", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "[submodule \"third_party/proto\"]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    path = third_party/proto", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = https://github.com/example-fork/protocol.git", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    url = https://github.com/acme/protocol.git", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "[submodule \"libs/protocol\"]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    path = libs/protocol", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = git@git.example.net:acme/protocol.git", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Renamed and moved; the same repository over SSH.",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    url = https://github.com/acme/protocol.git", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "[submodule \"third_party/proto\"]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    path = third_party/proto", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = git@github.com:acme/protocol.git", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "One submodule removed and another added (deps/submodule-changed).",
+        "files": [
+          {
+            "path": ".gitmodules",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "[submodule \"vendor/protocol\"]", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    path = vendor/protocol", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    url = https://github.com/acme/protocol.git", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "[submodule \"vendor/schema\"]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    path = vendor/schema", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    url = https://github.com/acme/schema.git", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/unpinned-version",
+    "pack": "deps",
+    "severity": "note",
+    "title": "Dependency without a version bound",
+    "rationale": "A dependency that accepts any version (or any newer one) installs whatever is published next, including a compromised or breaking release, wherever no lockfile applies.",
+    "hint": "Give the dependency an upper bound or an exact version, or rely on a lockfile.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"lodash\": \"*\",", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    \"react\": \"latest\"", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "requirements.txt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "requests", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "flask>=3.0", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "httpx==0.28.1", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"lodash\": \"^4.17.21\",", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    \"react\": \"19.1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "requirements.txt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "requests>=2.31,<3", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "httpx==0.28.1", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "-r base.txt", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A Maven range with no upper bound, through a property.",
+        "files": [
+          {
+            "path": "pom.xml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  <modelVersion>4.0.0</modelVersion>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  <groupId>com.example</groupId>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  <artifactId>shop</artifactId>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  <version>1.4.0</version>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  <properties>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <slf4j.version>[2.0,)</slf4j.version>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  </properties>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  <dependencies>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    <dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      <groupId>org.slf4j</groupId>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "      <artifactId>slf4j-api</artifactId>", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "      <version>${slf4j.version}</version>", "hit": true},
+              {"op": "+", "old": null, "new": 15, "text": "    </dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "  </dependencies>", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "</project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Only the property changed: the finding is on its line.",
+        "files": [
+          {
+            "path": "pom.xml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  <modelVersion>4.0.0</modelVersion>", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  <groupId>com.example</groupId>", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  <artifactId>shop</artifactId>", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  <version>1.4.0</version>", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  <properties>", "hit": false},
+              {"op": "-", "old": 8, "new": null, "text": "    <slf4j.version>2.0.16</slf4j.version>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <slf4j.version>LATEST</slf4j.version>", "hit": true},
+              {"op": " ", "old": 9, "new": 9, "text": "  </properties>", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "  <dependencies>", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "    <dependency>", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "      <groupId>org.slf4j</groupId>", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "      <artifactId>slf4j-api</artifactId>", "hit": false},
+              {"op": " ", "old": 14, "new": 14, "text": "      <version>${slf4j.version}</version>", "hit": false},
+              {"op": " ", "old": 15, "new": 15, "text": "    </dependency>", "hit": false},
+              {"op": " ", "old": 16, "new": 16, "text": "  </dependencies>", "hit": false},
+              {"op": " ", "old": 17, "new": 17, "text": "</project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "build.gradle.kts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "plugins {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    kotlin(\"jvm\") version \"2.1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "repositories {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    mavenCentral()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "dependencies {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    implementation(\"com.squareup.okhttp3:okhttp:4.+\")", "hit": true},
+              {"op": "+", "old": null, "new": 11, "text": "    implementation(\"com.google.guava:guava:latest.release\")", "hit": true},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Shop.csproj",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<Project Sdk=\"Microsoft.NET.Sdk\">", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  <PropertyGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    <TargetFramework>net8.0</TargetFramework>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  </PropertyGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  <ItemGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <PackageReference Include=\"Serilog\" Version=\"4.*\" />", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "  </ItemGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "</Project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pubspec.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "name: shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "environment:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  sdk: ^3.5.0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  http: ^1.2.2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  path: any", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "dev_dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  test: ^1.25.8", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A provider without a version constraint.",
+        "files": [
+          {
+            "path": "versions.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "terraform {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  required_providers {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    aws = {", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "      source = \"hashicorp/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "pom.xml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  <modelVersion>4.0.0</modelVersion>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  <groupId>com.example</groupId>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  <artifactId>shop</artifactId>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  <version>1.4.0</version>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  <properties>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <slf4j.version>2.0.16</slf4j.version>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  </properties>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  <dependencies>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    <dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      <groupId>org.slf4j</groupId>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "      <artifactId>slf4j-api</artifactId>", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "      <version>${slf4j.version}</version>", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    </dependency>", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "  </dependencies>", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "</project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Shop.csproj",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<Project Sdk=\"Microsoft.NET.Sdk\">", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  <PropertyGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    <TargetFramework>net8.0</TargetFramework>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  </PropertyGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  <ItemGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <PackageReference Include=\"Serilog\" Version=\"4.2.0\" />", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  </ItemGroup>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "</Project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "versions.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "terraform {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  required_providers {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    aws = {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      source  = \"hashicorp/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "      version = \"~> 5.82\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "deps/url-dependency",
+    "pack": "deps",
+    "severity": "warning",
+    "title": "Dependency installed from a URL or Git repository",
+    "rationale": "A Git or URL dependency bypasses the registry: no immutable version, no registry malware scanning, and the content can change at the source unless pinned to a commit or checksum.",
+    "hint": "Use a published registry version, or pin the Git dependency to a full commit hash.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "deps",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"left-pad\": \"github:example/left-pad#main\"", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "requirements.txt",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "requests==2.32.3", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "git+https://github.com/example/toolkit.git@v1.2#egg=toolkit", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Cargo.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[package]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"0.1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "[dependencies]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "serde = \"1\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "toolkit = { git = \"https://github.com/example/toolkit\" }", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"version\": \"1.0.0\",", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"scripts\": {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest run\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    \"lodash\": \"^4.17.21\",", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    \"ui\": \"workspace:*\"", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Workspace and local sources are not URL dependencies.",
+        "files": [
+          {
+            "path": "pyproject.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[project]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "dependencies = [", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  \"httpx>=0.27\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  \"shop-core\",", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "]", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "[tool.uv.sources]", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "shop-core = { workspace = true }", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Package.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// swift-tools-version:5.9", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "import PackageDescription", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "let package = Package(", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    name: \"Shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    dependencies: [", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        .package(url: \"https://github.com/apple/swift-log.git\", from: \"1.6.0\"),", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        .package(url: \"https://github.com/example/swift-toolkit.git\", branch: \"main\"),", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    ],", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    targets: [", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        .target(name: \"Shop\"),", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    ]", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": ")", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Podfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "platform :ios, '15.0'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "target 'Shop' do", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  use_frameworks!", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  pod 'Alamofire', '~> 5.10'", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  pod 'Toolkit', :git => 'https://github.com/example/Toolkit.git', :branch => 'main'", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pubspec.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "name: shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "environment:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  sdk: ^3.5.0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  http: ^1.2.2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  toolkit:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    git:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      url: https://github.com/example/toolkit.git", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "dev_dependencies:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  test: ^1.25.8", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "mix.exs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.MixProject do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use Mix.Project", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def project do", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    [app: :shop, version: \"0.1.0\", deps: deps()]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  defp deps do", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    [", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      {:jason, \"~> 1.4\"},", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "      {:toolkit, github: \"example/toolkit\"},", "hit": true},
+              {"op": "+", "old": null, "new": 12, "text": "    ]", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A Terraform Git module without ?ref= follows the default branch.",
+        "files": [
+          {
+            "path": "infra/main.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"vpc\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source = \"git::https://github.com/example/terraform-aws-vpc.git\"", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  name   = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  cidr   = \"10.0.0.0/16\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "SwiftPM resolves versions from Git tags; exact versions and revisions are pins.",
+        "files": [
+          {
+            "path": "Package.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// swift-tools-version:5.9", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "import PackageDescription", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "let package = Package(", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    name: \"Shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    dependencies: [", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        .package(url: \"https://github.com/apple/swift-log.git\", from: \"1.6.0\"),", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        .package(url: \"https://github.com/apple/swift-nio.git\",", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "                 exact: \"2.79.0\"),", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        .package(url: \"https://github.com/example/swift-toolkit.git\",", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "                 revision: \"4f4b4f4c9a6dc5a1b1d7c0e5e2a8f7d6c3b2a190\"),", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    ],", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    targets: [", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "        .target(name: \"Shop\"),", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    ]", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": ")", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "Podfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "platform :ios, '15.0'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "target 'Shop' do", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  use_frameworks!", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  pod 'Alamofire', '~> 5.10'", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  pod 'Toolkit', :git => 'https://github.com/example/Toolkit.git', :tag => '2.3.1'", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "mix.exs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.MixProject do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use Mix.Project", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def project do", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    [app: :shop, version: \"0.1.0\", deps: deps()]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  defp deps do", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    [", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      {:jason, \"~> 1.4\"},", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "      {:toolkit, git: \"https://github.com/example/toolkit.git\", tag: \"v0.4.2\"},", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    ]", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "infra/main.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"vpc\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source = \"git::https://github.com/example/terraform-aws-vpc.git?ref=v5.17.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  name   = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  cidr   = \"10.0.0.0/16\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An override replaces lodash everywhere in the tree.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"overrides\": {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"lodash\": \"github:example-fork/lodash\"", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An npm alias to a Git source.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"dependencies\": {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"left-pad\": \"npm:left-pad@git+https://example.net/lp.git\"", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Cargo.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[package]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"0.1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "[patch.crates-io]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "serde = { git = \"https://github.com/example-fork/serde\" }", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "requirements/base.in",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "git+https://github.com/example/requests.git", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The requirement is on a continuation line.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM python:3.12-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN pip install --no-cache-dir \\", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    git+https://github.com/example/tool.git", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"overrides\": {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"lodash\": \"4.17.21\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "requirements/base.in",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "requests>=2.32", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "scripts/setup.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "pip install -r requirements.txt -c constraints.txt", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

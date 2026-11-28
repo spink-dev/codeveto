@@ -1,0 +1,660 @@
+[
+  {
+    "id": "php/debug-output",
+    "pack": "php",
+    "severity": "warning",
+    "title": "Debug output left in the code",
+    "rationale": "`var_dump`, `print_r` and the Laravel/Symfony `dd()` and `dump()` helpers write variables straight into the response (or stop the request, for `dd`). Left in, they break output, leak internal state and halt pages. `print_r($x, true)` returns a string instead of printing and is not reported; neither are methods such as `$collection->dump()`.",
+    "hint": "Remove it, or log the value through the application's logger.",
+    "languages": [
+      "php"
+    ],
+    "classes": null,
+    "tags": [
+      "hygiene",
+      "php"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "dd() stops the request and dumps the model.",
+        "files": [
+          {
+            "path": "app/Http/Controllers/OrderController.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "public function store(Request $request)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    $order = Order::create($request->validated());", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    dd($order);", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "public/checkout.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "var_dump($cart);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "print_r($_SESSION);", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "print_r returning a string, a collection method, a comment and a string.",
+        "files": [
+          {
+            "path": "app/Services/Payments.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$this->logger->debug('payment', ['payload' => print_r($payload, true)]);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$orders->dump();", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "// var_dump($payload);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "$hint = 'call dd($x) to inspect';", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "dd() and dump*() methods delegate to the helpers on purpose.",
+        "files": [
+          {
+            "path": "src/Support/Dumpable.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "trait Dumpable", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    public function dd(...$args): never", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        dd($this, ...$args);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    public function dumpRawSql(): static", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        dump($this->toRawSql());", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        return $this;", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "php/error-suppression",
+    "pack": "php",
+    "severity": "note",
+    "title": "Errors of a call silenced with @",
+    "rationale": "The `@` operator hides every warning and notice the call raises, so a failure (a missing file, a refused connection) goes unnoticed until something later breaks. It is sometimes the only way to probe a function that warns instead of returning an error, such as `@file_get_contents` on an optional file; then check the return value. `@trigger_error(..., E_USER_DEPRECATED)` is the Symfony deprecation idiom (the notice is meant for error handlers that log silenced errors) and is not reported.",
+    "hint": "Check the condition first, or check the return value and handle the failure.",
+    "languages": [
+      "php"
+    ],
+    "classes": null,
+    "tags": [
+      "php",
+      "robustness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Cache/FileStore.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$data = @file_get_contents($path);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "@unlink($path);", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A method call in a template's code region.",
+        "files": [
+          {
+            "path": "templates/footer.phtml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<footer>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  <?= @$this->escape($site->title()) ?>", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "</footer>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Check first; the Symfony deprecation idiom is not reported.",
+        "files": [
+          {
+            "path": "src/Cache/FileStore.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "if (is_file($path)) {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    $data = file_get_contents($path);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "@trigger_error('FileStore::get() is deprecated.', E_USER_DEPRECATED);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An @ in markup, a docblock tag and a string.",
+        "files": [
+          {
+            "path": "templates/contact.phtml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<p>Write to team@example.com or @support(soon)</p>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "/** @param string $to @see mail() */", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "$mail = 'help@example.com';", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "?>", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "php/extract-superglobal",
+    "pack": "php",
+    "severity": "error",
+    "title": "extract() of request input",
+    "rationale": "`extract($_GET)`, `extract($_POST)` and friends turn every request parameter into a local variable, so a client can set or overwrite any variable in scope (`$isAdmin`, `$path`, `$query`). `EXTR_SKIP` still lets them create variables the code later assumes are unset. It is the register_globals hole by hand.",
+    "hint": "Read the parameters you need by name and validate them.",
+    "languages": [
+      "php"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-621",
+      "php",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "?isAdmin=1 now sets $isAdmin.",
+        "files": [
+          {
+            "path": "public/search.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "extract($_GET);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "$results = $repository->search($q, (int) $page);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "EXTR_SKIP does not help: the client still creates variables.",
+        "files": [
+          {
+            "path": "src/Controller/legacy.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "function handle(array $defaults): void", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    extract(array_merge($defaults, $_POST), EXTR_SKIP);", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    render($template, compact('title', 'body'));", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Read the parameters by name.",
+        "files": [
+          {
+            "path": "public/search.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$q = (string) filter_input(INPUT_GET, 'q');", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$page = max(1, (int) ($_GET['page'] ?? 1));", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "$results = $repository->search($q, $page);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Template variables from the application, not the request.",
+        "files": [
+          {
+            "path": "src/View/Renderer.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "final class Renderer", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    public function render(string $file, array $vars): string", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        extract($vars, EXTR_SKIP);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        ob_start();", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        include $file;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        return (string) ob_get_clean();", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "php/include-from-input",
+    "pack": "php",
+    "severity": "error",
+    "title": "include or require of a path built from request input",
+    "rationale": "`include`, `require` and their `_once` forms run the file they are given as PHP. A path that contains `$_GET`, `$_POST`, `$_REQUEST`, `$_COOKIE`, `$_FILES` or a client-controlled `$_SERVER` entry (`REQUEST_URI`, `PATH_INFO`, `HTTP_*`...) lets the client pick the file: local file inclusion, or remote code execution through uploads, logs or `allow_url_include`. A superglobal used only in an `isset()` or `empty()` test is not reported.",
+    "hint": "Map the input to a fixed list of files (a match or an allow-list array).",
+    "languages": [
+      "php"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-98",
+      "php",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "?page=../../uploads/shell picks any file on disk.",
+        "files": [
+          {
+            "path": "public/index.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$page = $_GET['page'] ?? 'home';", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "include 'pages/' . $_GET['page'] . '.php';", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Interpolated into the path inside a template.",
+        "files": [
+          {
+            "path": "public/view.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<p>Header</p>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<?php require_once \"templates/{$_REQUEST['tpl']}.phtml\"; ?>", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "<p>Footer</p>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An allow-list lookup, and a superglobal used only in isset().",
+        "files": [
+          {
+            "path": "public/index.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$pages = ['home' => 'home.php', 'about' => 'about.php'];", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$page = $pages[$_GET['page'] ?? 'home'] ?? 'home.php';", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "include __DIR__ . '/pages/' . $page;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "require isset($_GET['debug']) ? 'debug.php' : 'quiet.php';", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "DOCUMENT_ROOT is server config; a comment and a method named include.",
+        "files": [
+          {
+            "path": "public/bootstrap.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "require_once $_SERVER['DOCUMENT_ROOT'] . '/../vendor/autoload.php';", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "// include $_GET['page'];", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "$this->include($_GET['x']);", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "php/preg-replace-eval",
+    "pack": "php",
+    "severity": "error",
+    "title": "preg_replace with the /e modifier",
+    "rationale": "The `/e` modifier makes `preg_replace` evaluate the replacement as PHP code after substituting the matched text, so input that reaches the subject runs as code. It was deprecated in PHP 5.5 and removed in PHP 7, where the call fails and returns null. There is no safe use.",
+    "hint": "Use preg_replace_callback with a closure that builds the replacement.",
+    "languages": [
+      "php"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-95",
+      "php",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The replacement runs as PHP with the matched text pasted in.",
+        "files": [
+          {
+            "path": "lib/markup.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "function bbcode(string $text): string", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return preg_replace('/<b>(.*?)<\\/b>/e', 'ucfirst(\"$1\")', $text);", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An array of patterns: one with e is enough. The bare array is not a call.",
+        "files": [
+          {
+            "path": "lib/slug.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$patterns = ['/\\s+/', '#%([0-9a-f]{2})#ie'];", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$slug = preg_replace(", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    ['/\\s+/', '#%([0-9a-f]{2})#ie'],", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    ['-', 'chr(hexdec(\"$1\"))'],", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    $title", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": ");", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The fix: preg_replace_callback with a closure.",
+        "files": [
+          {
+            "path": "lib/markup.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "function bbcode(string $text): string", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return preg_replace_callback(", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        '/<b>(.*?)<\\/b>/',", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        fn (array $m): string => '<b>' . strtoupper($m[1]) . '</b>',", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        $text", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    );", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Modifiers without e, a brace delimiter, the construct in a comment or string.",
+        "files": [
+          {
+            "path": "lib/clean.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "// Never use preg_replace('/x/e', ...): the /e modifier evaluates code.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$clean = preg_replace('/[^a-z0-9]+/i', '-', $slug);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "$name = preg_replace('{\\s+}u', ' ', $name);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "$help = \"preg_replace('/(.)/e', ...)\";", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "php/removed-mysql-api",
+    "pack": "php",
+    "severity": "error",
+    "title": "Call of the removed mysql_* extension",
+    "rationale": "The `mysql` extension (`mysql_connect`, `mysql_query`, ...) was deprecated in PHP 5.5 and removed in PHP 7.0: on any supported PHP the call is a fatal undefined-function error. It also has no prepared statements, so code written for it usually builds SQL by concatenation. Methods and functions of your own named `mysql_*` are not reported.",
+    "hint": "Use PDO or mysqli with prepared statements.",
+    "languages": [
+      "php"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "php",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "includes/db.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$link = mysql_connect($host, $user, $password);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "mysql_select_db($name, $link);", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Fatal on PHP 7+, and the API has no prepared statements.",
+        "files": [
+          {
+            "path": "admin/users.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$result = \\mysql_query(\"SELECT * FROM users WHERE id = $id\");", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "while ($row = mysql_fetch_assoc($result)) {", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    echo $row['name'];", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "mysqli is the supported extension.",
+        "files": [
+          {
+            "path": "includes/db.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$link = mysqli_connect($host, $user, $password, $name);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$stmt = mysqli_prepare($link, 'SELECT name FROM users WHERE id = ?');", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "mysqli_stmt_bind_param($stmt, 'i', $id);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A declaration, a method, a comment and a string.",
+        "files": [
+          {
+            "path": "src/Legacy/Shim.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "// mysql_query() was removed in PHP 7; this shim maps it to PDO.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "function mysql_escape(string $s): string { return addslashes($s); }", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "$db->mysql_query($sql);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "$ok = function_exists('mysql_connect');", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

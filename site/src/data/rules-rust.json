@@ -1,0 +1,790 @@
+[
+  {
+    "id": "rust/allow-attribute",
+    "pack": "rust",
+    "severity": "note",
+    "title": "Lint silenced with #[allow(...)]",
+    "rationale": "`#[allow(...)]` and `#![allow(...)]` turn off compiler or clippy lints for an item or a whole module; worth a look to see that the lint is wrong here, not inconvenient. An allow of naming lints only (non_snake_case, non_camel_case_types, non_upper_case_globals) is not reported: FFI bindings use it to keep C's names, and it was 90% of the hits in the Cargo registry.",
+    "hint": "Fix the lint, or use #[expect(...)] with a reason so it is revisited.",
+    "languages": [
+      "rust"
+    ],
+    "classes": null,
+    "tags": [
+      "hygiene",
+      "rust"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A crate-wide allow hides every unused item.",
+        "files": [
+          {
+            "path": "src/lib.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#![allow(dead_code)]", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "pub mod api;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/api.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#[allow(clippy::too_many_arguments)]", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "pub fn create(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "#[expect] warns once the lint no longer fires, so it is not reported.",
+        "files": [
+          {
+            "path": "src/api.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#[expect(clippy::too_many_arguments, reason = \"mirrors the C API\")]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "pub fn create(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/lib.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#![deny(missing_docs)]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "//! Use `#[allow(...)]` sparingly.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "pub mod api;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "FFI bindings allow naming lints to keep C's names.",
+        "files": [
+          {
+            "path": "src/ffi.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#[allow(non_camel_case_types)]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "pub type c_int = i32;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "#[allow(non_snake_case, non_upper_case_globals)]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "pub struct stat { pub st_mode: u32 }", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rust/dbg-macro",
+    "pack": "rust",
+    "severity": "error",
+    "title": "dbg!() left in the code",
+    "rationale": "`dbg!` is a debugging aid: it prints file, line and value to stderr in every build, release included, and `clippy::dbg_macro` exists to keep it out of committed code.",
+    "hint": "Remove it, or log the value through the crate's logger.",
+    "languages": [
+      "rust"
+    ],
+    "classes": null,
+    "tags": [
+      "hygiene",
+      "rust"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/parse.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn parse(input: &str) -> Vec<Token> {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    let tokens = dbg!(lex(input));", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    tokens", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "dbg! is a leftover in tests too.",
+        "files": [
+          {
+            "path": "src/lib.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#[cfg(test)]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "mod tests {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    #[test]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    fn adds() {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        dbg!(super::add(1, 2));", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/parse.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn parse(input: &str) -> Vec<Token> {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    let tokens = lex(input);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    log::debug!(\"tokens: {tokens:?}\");", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    tokens", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Inside a string or a comment it is only text.",
+        "files": [
+          {
+            "path": "src/help.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub const HINT: &str = \"use dbg!(value) to inspect a value\";", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "// dbg!(x) was removed", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rust/panic",
+    "pack": "rust",
+    "severity": "warning",
+    "title": "panic!() outside tests",
+    "rationale": "`panic!` aborts the thread (or the process with panic = \"abort\"); library code returns `Result` instead. Tests, `#[cfg(test)]` code, `build.rs`, `examples/` and `benches/` are not reported.",
+    "hint": "Return an error, or document why the state is impossible.",
+    "languages": [
+      "rust"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "robustness",
+      "rust"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/pool.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn get(&self, id: usize) -> &Conn {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    match self.conns.get(id) {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        Some(c) => c,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        None => panic!(\"no connection {id}\"),", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/codec.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "fn decode(b: u8) -> Kind {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    if b > 3 {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        panic![\"bad kind byte\"];", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    KINDS[b as usize]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/pool.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn get(&self, id: usize) -> Result<&Conn, PoolError> {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    self.conns.get(id).ok_or(PoolError::Missing(id))", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "#[cfg(test)]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "mod tests {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    #[test]", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    #[should_panic]", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    fn missing() {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        panic!(\"expected\");", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Examples are small programs; panicking on bad input is fine there.",
+        "files": [
+          {
+            "path": "examples/demo.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "fn main() {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    let arg = std::env::args().nth(1).unwrap_or_else(|| panic!(\"usage: demo FILE\"));", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    println!(\"{arg}\");", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rust/todo-macro",
+    "pack": "rust",
+    "severity": "error",
+    "title": "todo!() or unimplemented!() in non-test code",
+    "rationale": "`todo!()` and `unimplemented!()` compile and then panic when reached, so an unfinished path ships as a crash. Test files and `#[cfg(test)]` code are not reported. `unimplemented!()` is a warning: libraries also use it on purpose for trait methods a type cannot support, while `todo!()` always marks unfinished work.",
+    "hint": "Implement the path, or return an error the caller can handle.",
+    "languages": [
+      "rust"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "correctness",
+      "rust"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The CSV branch compiles and panics the first time a user picks it.",
+        "files": [
+          {
+            "path": "src/export.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn export(format: Format) -> Result<Vec<u8>, Error> {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    match format {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        Format::Json => to_json(),", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        Format::Csv => todo!(),", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/storage/s3.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "impl Backend for S3 {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    fn delete(&self, key: &str) -> io::Result<()> {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        unimplemented!(\"delete {key}\")", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Doc comments and #[cfg(test)] code are not reported.",
+        "files": [
+          {
+            "path": "src/export.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "/// Exports data. Formats still to do: `todo!()` is never used here.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "pub fn export(format: Format) -> Result<Vec<u8>, Error> {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    match format {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        Format::Json => to_json(),", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        Format::Csv => Err(Error::Unsupported(\"csv\")),", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "#[cfg(test)]", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "mod tests {", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    #[test]", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    fn csv() {", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        todo!()", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Integration tests under tests/ are test files.",
+        "files": [
+          {
+            "path": "tests/export.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#[test]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "fn exports_csv() {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    todo!(\"write once CSV lands\")", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rust/transmute",
+    "pack": "rust",
+    "severity": "warning",
+    "title": "mem::transmute",
+    "rationale": "`transmute` reinterprets bits as another type with no checks; a size, alignment or validity mistake is undefined behaviour. Safe conversions (`from_ne_bytes`, `as`, `bytemuck`) cover most uses.",
+    "hint": "Use a safe conversion, or document the layout guarantee being relied on.",
+    "languages": [
+      "rust"
+    ],
+    "classes": null,
+    "tags": [
+      "memory-safety",
+      "rust",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/bits.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn to_bits(x: f32) -> u32 {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    unsafe { std::mem::transmute(x) }", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Turbofish form; a pointer cast to a reference with an invented lifetime.",
+        "files": [
+          {
+            "path": "src/handle.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn from_raw(p: *const u8) -> &'static Header {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    unsafe { mem::transmute::<*const u8, &Header>(p) }", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/bits.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn to_bits(x: f32) -> u32 {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    x.to_bits()", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Comments and names that only contain the word are not calls.",
+        "files": [
+          {
+            "path": "src/docs.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "/// Never use `mem::transmute(x)` for this; see to_bits.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "pub fn transmuted_count(xs: &[Item]) -> usize {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    xs.iter().filter(|x| x.transmuted).count()", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rust/unsafe-block",
+    "pack": "rust",
+    "severity": "warning",
+    "title": "New unsafe block",
+    "rationale": "Inside `unsafe { ... }` the compiler no longer checks memory safety; each block needs a reviewer to check the invariants it relies on (ideally written down in a `// SAFETY:` comment).",
+    "hint": "Prefer a safe API; otherwise document the invariant in a // SAFETY: comment.",
+    "languages": [
+      "rust"
+    ],
+    "classes": null,
+    "tags": [
+      "memory-safety",
+      "rust",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/ffi.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn pid() -> i32 {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    unsafe { libc::getpid() }", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A SAFETY comment helps the reviewer but every new block still needs one.",
+        "files": [
+          {
+            "path": "src/buf.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn first(v: &[u8]) -> u8 {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    // SAFETY: callers check that v is not empty.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    let b = unsafe {", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "        *v.get_unchecked(0)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    };", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    b", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/buf.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn first(v: &[u8]) -> Option<u8> {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    v.first().copied()", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Declarations (unsafe fn, unsafe impl) are not blocks.",
+        "files": [
+          {
+            "path": "src/ffi.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "/// Calls into C; see `unsafe { }` rules in CONTRIBUTING.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "pub unsafe fn raw_pid() -> i32;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "unsafe impl Send for Handle {}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rust/unwrap",
+    "pack": "rust",
+    "severity": "warning",
+    "title": ".unwrap() outside tests",
+    "rationale": "`.unwrap()` panics on `None` or `Err` without saying why. Tests, `#[cfg(test)]` code, build scripts (`build.rs`), `examples/` and `benches/` are not reported; `.expect(\"why\")` documents the invariant and is not reported either.",
+    "hint": "Propagate with ?, handle the case, or use .expect(\"reason it cannot fail\").",
+    "languages": [
+      "rust"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "robustness",
+      "rust"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/config.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn load(path: &Path) -> Config {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    let text = fs::read_to_string(path).unwrap();", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    toml::from_str(&text).unwrap()", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A chained call on its own line.",
+        "files": [
+          {
+            "path": "src/server.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn bind(addr: &str) -> TcpListener {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    TcpListener::bind(addr)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        .map_err(Error::from)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        .unwrap()", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "unwrap_or, expect and test code are not reported.",
+        "files": [
+          {
+            "path": "src/config.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "pub fn load(path: &Path) -> Result<Config, Error> {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    let text = fs::read_to_string(path)?;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    let port = env::var(\"PORT\").ok().and_then(|p| p.parse().ok()).unwrap_or(80);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    let cfg = toml::from_str(&text).expect(\"config validated at startup\");", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    Ok(cfg.with_port(port))", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "#[cfg(test)]", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "mod tests {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    #[test]", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    fn loads() {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        super::load(Path::new(\"x.toml\")).unwrap();", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A build script fails the build visibly; unwrap is the idiom there.",
+        "files": [
+          {
+            "path": "build.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "fn main() {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    let out = std::env::var(\"OUT_DIR\").unwrap();", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    println!(\"cargo:rerun-if-changed={out}\");", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

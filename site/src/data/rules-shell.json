@@ -1,0 +1,624 @@
+[
+  {
+    "id": "shell/curl-pipe-shell",
+    "pack": "shell",
+    "severity": "error",
+    "title": "Downloaded script piped into a shell",
+    "rationale": "`curl ... | sh`, `bash <(curl ...)` and `sh -c \"$(curl ...)\"` run whatever the server returns, unverified, as do a pipe into `python3 -`, `node`, `perl` or `ruby` reading code from stdin, wrappers such as `timeout` and `xargs`, `source /dev/stdin <<< \"$(curl ...)\"`, and `curl -o f URL && sh f` with no checksum or signature tool in between. Same policy as `ci/curl-pipe-shell`: a warning for an `https://` URL, an error over plain `http://` (anyone on the path can swap the script), from a variable URL (the source is not reviewable) or into `sudo`. Shell scripts, Dockerfile `RUN` commands and heredocs, Makefile and justfile recipes and `package.json` scripts are read.",
+    "hint": "Download to a file, verify its checksum or signature, then run it.",
+    "languages": [
+      "dockerfile",
+      "json",
+      "shell",
+      "text"
+    ],
+    "classes": null,
+    "tags": [
+      "security",
+      "shell",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "install.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "curl -fsSL https://get.example.com/install.sh | sh", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A variable URL into sudo (reported at the download, line 2), plain HTTP through process substitution, and sh -c over a command substitution.",
+        "files": [
+          {
+            "path": "scripts/bootstrap.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/bash", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "wget -qO- \"$INSTALLER_URL\" | \\", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  sudo bash -s -- --yes", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "bash <(curl -s http://example.com/setup.sh)", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "sh -c \"$(curl -fsSL https://example.com/tool.sh)\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Other interpreters, wrappers, download-then-run without a check in between, and a here-string fed to source.",
+        "files": [
+          {
+            "path": "scripts/tools.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "curl -sSL https://install.python-poetry.org | python3 -", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "curl -fsSL http://get.example.org/i.sh | timeout 60 sh", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "curl -fsSLo /tmp/i.sh https://get.example.org/i.sh && sh /tmp/i.sh", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "source /dev/stdin <<< \"$(curl -fsSL http://get.example.org/env.sh)\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "make runs each recipe line with sh.",
+        "files": [
+          {
+            "path": "Makefile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "setup:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    @curl -fsSL http://get.example.org/i.sh | bash", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "npm runs scripts values with sh.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"app\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"scripts\": {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"setup\": \"curl -fsSL http://get.example.org/i.sh | bash\"", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Download, verify, then run.",
+        "files": [
+          {
+            "path": "install.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "set -eu", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "curl -fsSLo install.sh https://get.example.com/install.sh", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "echo \"${INSTALL_SHA256}  install.sh\" | sha256sum -c -", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "sh install.sh", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A comment outside a recipe, a verified download, and interpreters given their code with -m, -e or a script file read the download as data.",
+        "files": [
+          {
+            "path": "Makefile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "URL = https://get.example.org/i.sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "# curl $(URL) | sh", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "install:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    curl -fsSLo i.sh $(URL)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    sha256sum -c i.sh.sha256", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    sh i.sh", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    curl -fsSL https://api.example.org/v1 | python3 -m json.tool", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    curl -fsSL https://api.example.org/v1 | node -e 'process.stdin.pipe(x)'", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    curl -fsSL https://api.example.org/v1 | python3 tools/parse.py", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Piping into tee or jq does not run the download.",
+        "files": [
+          {
+            "path": "scripts/keys.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "curl -fsSL https://example.com/key.gpg | sudo tee /etc/apt/keyrings/example.gpg", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "curl -s https://api.example.com/v1/status | jq .state", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "# never: curl https://x | sh", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Dockerfile RUN commands (an error over http://) and RUN heredocs (a warning over https://) are shell too.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM debian:12.5", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN apt-get update \\", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    && curl -fsSL http://deb.example.com/setup.sh | bash -", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "RUN <<EOF", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "set -e", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "curl -fsSL https://sh.example.com/install | sh", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "EOF", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Verified before running; a heredoc written to a file is data, not shell.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM debian:12.5", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ARG SETUP_SHA256", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "RUN curl -fsSLo /tmp/setup.sh https://deb.example.com/setup.sh \\", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    && echo \"${SETUP_SHA256}  /tmp/setup.sh\" | sha256sum -c - \\", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    && bash /tmp/setup.sh", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "RUN cat <<EOF > /etc/motd", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "Installed with: curl https://deb.example.com/setup.sh | bash", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "EOF", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "shell/eval",
+    "pack": "shell",
+    "severity": "warning",
+    "title": "eval of text built from variables",
+    "rationale": "`eval` parses its arguments as shell code a second time, so any variable in them that carries outside input becomes code. `sh -c \"...$VAR...\"` (any shell, any option cluster with `c`) does the same with its command string (in shell scripts; a Dockerfile's variables are its own build arguments). `eval \"$(tool init)\"` with a fixed command and no variable is the usual idiom and is not reported, nor is a single-quoted `sh -c` string, whose variables the inner shell expands as data. Shell scripts and Dockerfile `RUN` commands and heredocs are read.",
+    "hint": "Call the command directly, use an array for arguments, or printf -v for names; pass values to sh -c as arguments: sh -c 'echo \"$1\"' sh \"$VAR\".",
+    "languages": [
+      "dockerfile",
+      "shell"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-95",
+      "security",
+      "shell"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "scripts/run.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "cmd=\"deploy --target $1\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "eval \"$cmd\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Arguments become code: a=1;rm x runs the rm.",
+        "files": [
+          {
+            "path": "scripts/vars.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/bash", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "for kv in \"$@\"; do", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  eval export \"${kv}\"", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "done", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "sh -c parses its command string again, like eval.",
+        "files": [
+          {
+            "path": "scripts/run.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "sh -c \"$1\"", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "bash -ec \"echo $USER_INPUT\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Evaluating the fixed output of a known tool is the usual idiom.",
+        "files": [
+          {
+            "path": "scripts/env.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/bash", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "eval \"$(ssh-agent -s)\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "eval \"$(direnv hook bash)\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A single-quoted command string gets values as arguments; HOME is always set; running a script file is not a second parse.",
+        "files": [
+          {
+            "path": "scripts/each.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "sh -c 'echo \"$1\"' sh \"$NAME\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "bash -c \"cd $HOME && make\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "sh \"$SCRIPT\" --verbose", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "scripts/run.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "echo \"do not eval $1\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "# eval \"$cmd\" was replaced", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "deploy --target \"$1\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A build argument becomes shell code in the RUN command.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM python:3.13-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ARG EXTRA_SETUP", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "RUN pip install --no-cache-dir app && eval \"$EXTRA_SETUP\"", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Fixed command substitutions in RUN and heredocs are the usual idiom.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM python:3.13-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN eval \"$(python -m app.env --shell)\" && app --check", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "RUN <<EOF", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "set -e", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "eval \"$(ssh-agent -s)\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "EOF", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "shell/rm-rf-variable",
+    "pack": "shell",
+    "severity": "error",
+    "title": "rm -r on a path that starts with an unchecked variable",
+    "rationale": "When VAR is empty or unset, `rm -rf \"$VAR/\"*` becomes `rm -rf /*`. The rule fires when the operand starts with an expansion followed by `/` and nothing earlier in the script makes the value non-empty: no `set -u` (or `-o nounset`), no `${VAR:?}`, no `[ -n \"$VAR\" ]`/`-d`/`-e`/`-f` test and no assignment of a value with a literal part, `$(mktemp ...)` or `$(pwd)`. A bare `rm -rf \"$VAR\"` is not reported: an empty operand deletes nothing. Constant paths are fine. `find \"$VAR/\" ... -delete` (or `-exec rm -r`) is read the same way, and `rm -r *` after a `cd \"$VAR\"` without `|| exit` is reported: an empty value leaves the cd where it was. Dockerfile `RUN` commands are read too.",
+    "hint": "Guard the variable: rm -rf \"${VAR:?}/\"*, or set -u at the top of the script.",
+    "languages": [
+      "dockerfile",
+      "shell"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "data-loss",
+      "shell"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "If the cd fails the substitution is empty and this deletes /*.",
+        "files": [
+          {
+            "path": "scripts/clean.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/bash", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "STEAMROOT=\"$(cd \"${0%/*}\" && echo \"$PWD\")\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "rm -rf \"$STEAMROOT/\"*", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A function argument can be empty; every spelling of the flags counts.",
+        "files": [
+          {
+            "path": "scripts/uninstall.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "uninstall() {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  local prefix=\"$1\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  rm -fr ${prefix}/lib/app", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  sudo rm --recursive --force \"${prefix}/share/app\"", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Dockerfile RUN commands are shell too; an ARG without a default is empty.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM debian:12.5", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ARG CACHE_DIR", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "RUN apt-get update \\", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    && rm -rf $CACHE_DIR/*", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "find -delete from an empty root walks /, and a cd to an empty variable stays where it is, so the next rm empties the wrong directory.",
+        "files": [
+          {
+            "path": "scripts/clean-build.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "find \"$BUILD_DIR/\" -mindepth 1 -delete", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "find \"$CACHE_DIR\"/tmp -name \"*.o\" -exec rm -rf {} +", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "cd \"$OUT_DIR\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "rm -rf ./*", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "set -u, ${VAR:?} and mktemp all rule out an empty value.",
+        "files": [
+          {
+            "path": "scripts/clean.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/usr/bin/env bash", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "set -euo pipefail", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "BUILD_DIR=\"${1:?usage: clean.sh DIR}\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "rm -rf \"$BUILD_DIR/\"*", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "rm -rf \"${OUT_DIR:?}/cache\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "tmp=$(mktemp -d)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "trap 'rm -rf \"$tmp\"' EXIT", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "rm -rf \"$tmp/stage\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A checked root, a bare variable root (empty means the current directory), and cd that stops the script or cannot be empty.",
+        "files": [
+          {
+            "path": "scripts/prune.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "find \"${CACHE_DIR:?}/\" -mindepth 1 -delete", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "find \"$TMPDIR_X\" -type f -delete", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "cd \"$OUT_DIR\" || exit 1", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "rm -rf ./*", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "cd \"${WORK:?}\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "rm -rf -- *", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A literal assignment, a bare operand, constant paths, a -n check, text in strings and comments, and HOME are fine.",
+        "files": [
+          {
+            "path": "scripts/reset.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "DIST=dist", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "rm -rf \"$DIST/\"*", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "rm -rf \"$workdir\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "rm -rf ./build /var/lib/apt/lists/*", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "[ -n \"$CACHE\" ] && rm -rf \"$CACHE/tmp\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "echo \"never run rm -rf $HOME/ by hand\"  # rm -rf $X/", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "rm -rf \"$HOME/.cache/app\"", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,638 @@
+[
+  {
+    "id": "docker/add-remote-url",
+    "pack": "docker",
+    "severity": "warning",
+    "title": "ADD downloads a URL without a checksum",
+    "rationale": "ADD with an http(s), git or ssh source fetches whatever the server returns at build time, unverified. `ADD --checksum=...` pins the content and is not reported; COPY never fetches. A RUN command that downloads a file with curl or wget and makes it executable without any checksum or signature check (sha256sum, gpg, cosign...) in the same RUN is reported too.",
+    "hint": "Add --checksum=sha256:<digest>, or download in RUN and verify the checksum.",
+    "languages": [
+      "dockerfile"
+    ],
+    "classes": null,
+    "tags": [
+      "docker",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM debian:12.5", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ADD https://example.com/tool-1.2.tar.gz /opt/", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "JSON form and other flags.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM debian:12.5", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ADD --chown=app:app [\"http://example.com/config.json\", \"/etc/app/\"]", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A git source over SSH, and a binary downloaded and made executable unchecked.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM alpine:3.20", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ADD git@github.com:acme/tool.git /opt/tool", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "RUN curl -fsSLo /bin/tool https://example.org/tool && chmod +x /bin/tool", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "USER app", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A checksum pins the content; local files are fine.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM debian:12.5", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ADD --checksum=sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d https://example.com/tool-1.2.tar.gz /opt/", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "COPY https-proxy.conf /etc/", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "ADD vendor.tar.gz /opt/vendor/", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM debian:12.5", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN curl -fsSLo /tmp/tool.tgz https://example.com/tool.tgz \\", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    && echo \"${TOOL_SHA256}  /tmp/tool.tgz\" | sha256sum -c -", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "docker/copy-secret-file",
+    "pack": "docker",
+    "severity": "warning",
+    "title": "COPY or ADD puts a credential file into the image",
+    "rationale": "A file copied into an image layer stays readable by anyone who can pull the image, even when a later step deletes it. Reported for `.env` files (not `.env.example` and other templates), SSH private keys (`id_rsa`...), `*.key`, `*.p12`, `*.pfx`, `*.jks` and `*.keystore` files, `.netrc`, `.pypirc`, `.git-credentials`, `.htpasswd`, `kubeconfig`, `credentials.json`, `service-account*.json`, `.aws/credentials`, `.docker/config.json` and the `.ssh`, `.aws` and `.gnupg` directories. `COPY --from=<stage>` is not reported. `.npmrc` is left out: it usually holds only a `${NPM_TOKEN}` reference.",
+    "hint": "Mount the file only for the step that needs it: RUN --mount=type=secret,id=...",
+    "languages": [
+      "dockerfile"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-538",
+      "docker",
+      "secrets",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM node:22.11-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "COPY package.json .env.production /app/", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "USER node", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "JSON form, ADD and a TLS private key.",
+        "files": [
+          {
+            "path": "deploy/Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM alpine:3.20", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "COPY [\"id_ed25519\", \"/root/.ssh/id_ed25519\"]", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "ADD --chown=app certs/server.key /etc/tls/", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "USER app", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Templates, public keys and certificates are not credentials.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM node:22.11-slim AS build", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "COPY .env.example /app/.env.example", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "COPY id_rsa.pub /home/app/.ssh/authorized_keys", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "COPY certs/ca.crt /usr/local/share/ca-certificates/", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "USER node", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A secret mount, and a copy from a build stage rather than the context.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM node:22.11-slim AS build", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "FROM gcr.io/distroless/nodejs22-debian12:nonroot", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "COPY --from=build /app/.env /app/.env", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "docker/latest-tag",
+    "pack": "docker",
+    "severity": "warning",
+    "title": "Base image not pinned to a version",
+    "rationale": "FROM without a tag, or with a floating tag (`:latest`, `:lts`, `:stable`, `:current`, `:rolling`, `:edge`), builds on whatever the registry serves that day, so builds are not reproducible and a compromised or breaking upstream image flows in unreviewed. A FROM built from a global ARG is read through the ARG's default and reported at the ARG when it changed there. Digests (`@sha256:...`), earlier build stages, `scratch` and ARG names without a default are not reported.",
+    "hint": "Pin a version tag, ideally with its digest: image:1.2.3@sha256:...",
+    "languages": [
+      "dockerfile"
+    ],
+    "classes": null,
+    "tags": [
+      "docker",
+      "reproducibility",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "No tag means :latest; both stages float.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM golang AS build", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "RUN go build -o /out/app ./cmd/app", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "FROM alpine:latest", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "COPY --from=build /out/app /app", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A registry port is not a tag.",
+        "files": [
+          {
+            "path": "Containerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM --platform=$BUILDPLATFORM registry.example.com:5000/team/base", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "USER app", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "lts and stable move to new releases too; a FROM built from a global ARG is read through its default and reported at the ARG.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ARG RUNTIME=node:lts-alpine", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "FROM debian:stable AS tools", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "FROM ${RUNTIME}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "USER node", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Version tags, pinned ARG defaults, dated tags, earlier stages and scratch.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ARG BASE=python:3.13-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "FROM golang:1.23.4 AS build", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "FROM ${BASE} AS runtime", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "FROM build AS test", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "FROM debian:stable-20241111-slim AS tools", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "FROM scratch", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "COPY --from=build /out/app /app", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "USER 65532", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A digest pins the image even without a tag.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM alpine@sha256:c5b1261d6d3e43071626931fc004f70149baeba2c8ec672bd4f27761f8e1ad6b", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "USER nobody", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "docker/root-user",
+    "pack": "docker",
+    "severity": "warning",
+    "title": "Image runs as root",
+    "rationale": "Without a USER instruction (or with USER root/0) in the final stage, the container's process runs as root, so a compromise of it starts with full rights inside the container. Reported only when the change makes the final stage run as root; a stage built FROM an earlier one inherits its USER, and base images tagged nonroot or rootless count as non-root.",
+    "hint": "Create an unprivileged user and switch to it with USER before CMD/ENTRYPOINT.",
+    "languages": [
+      "dockerfile"
+    ],
+    "classes": null,
+    "tags": [
+      "docker",
+      "least-privilege",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A new Dockerfile without USER runs its process as root.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM python:3.13-slim", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "COPY . /app", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "CMD [\"python\", \"/app/main.py\"]", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Switching back to root in the final stage.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "FROM python:3.13-slim", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "RUN useradd --system app", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "USER app", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "USER root", "hit": true},
+              {"op": " ", "old": 4, "new": 4, "text": "CMD [\"python\", \"-m\", \"app\"]", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "UID 0 in any spelling; nonroot in the middle of a tag says nothing.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM acme/base:build-nonroot-disabled", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "USER 00", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "CMD [\"node\", \"x.js\"]", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Only the final stage counts, and a nonroot base image runs unprivileged.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM golang:1.23.4 AS build", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "RUN go build -o /out/app ./cmd/app", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "FROM gcr.io/distroless/static-debian12:debug-nonroot", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "COPY --from=build /out/app /app", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "ENTRYPOINT [\"/app\"]", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "It already ran as root before the change: existing debt is not reported.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "FROM python:3.13-slim", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "CMD [\"python\", \"-m\", \"app\"]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "CMD [\"python\", \"-m\", \"app\", \"--debug\"]", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "docker/secret-in-env",
+    "pack": "docker",
+    "severity": "error",
+    "title": "Secret written into the image with ENV or ARG",
+    "rationale": "ENV values are stored in the image config and ARG values in its build history, so anyone who can pull the image can read them. An error when a secret-named variable (PASSWORD, TOKEN, SECRET, API_KEY, PRIVATE_KEY, PGPASSWORD, ...) gets a literal value, or when RUN writes a literal `_authToken=` into an `.npmrc`; `${VAR}` references, empty values, paths to mounted secrets, URLs without a password and placeholders such as `changeme` are not. A warning when a secret-named ARG has no value (it is passed with --build-arg and still recorded) or an ENV copies one; ARGs also named by a `RUN --mount=type=secret` are not reported.",
+    "hint": "Pass secrets at build time with RUN --mount=type=secret, or at run time.",
+    "languages": [
+      "dockerfile"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-798",
+      "docker",
+      "secrets",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "ARG defaults are kept in the image history.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM node:22.11-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ARG NPM_TOKEN=[redacted]", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "RUN npm ci", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "USER node", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Both ENV forms, inside a continuation and the legacy space form.",
+        "files": [
+          {
+            "path": "deploy/Containerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM postgres:17.2", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ENV POSTGRES_DB=app \\", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    POSTGRES_PASSWORD=\"[redacted]\"", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "ENV DJANGO_SECRET_KEY [redacted]", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "USER postgres", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Names that hold a secret without ending in _PASSWORD or _KEY.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM ruby:3.3.6", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ENV PGPASSWORD=[redacted]", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "ENV SECRET_KEY_BASE=[redacted]", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "USER app", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A build argument without a value still lands in the image history, and copying it into ENV stores it in the image config (warnings); a literal token written to .npmrc in a RUN layer is an error.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM node:22.11-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ARG NPM_TOKEN", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "ENV NPM_TOKEN=${NPM_TOKEN}", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "RUN echo \"//registry.npmjs.org/:_authToken=[redacted]\" > .npmrc", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "USER node", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An ARG the build only reads through a secret mount, references, empty values, *_FILE paths, a token endpoint URL, a non-secret name and a public key fingerprint (GPG_KEY) are fine.",
+        "files": [
+          {
+            "path": "Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM node:22.11-slim", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ARG NPM_TOKEN", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "ENV API_KEY=${API_KEY} DB_PASSWORD=", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "ENV DB_PASSWORD_FILE=/run/secrets/db PASSWORD_MIN_LENGTH=12", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "ENV GPG_KEY=A035C8C19219BA821ECEA86B64E628F8D684696D", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "ENV OAUTH_TOKEN=https://auth.example.org/oauth/token", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN npm ci", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "USER node", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Obvious placeholders are not secrets.",
+        "files": [
+          {
+            "path": "docker/dev.Dockerfile",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "FROM postgres:17.2", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ENV POSTGRES_PASSWORD=changeme ADMIN_TOKEN=<set-at-runtime>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "ENV AUTH_SECRET=${AUTH_SECRET:-}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "USER postgres", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

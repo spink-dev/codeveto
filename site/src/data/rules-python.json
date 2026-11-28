@@ -1,0 +1,2667 @@
+[
+  {
+    "id": "python/assert-tuple",
+    "pack": "python",
+    "severity": "error",
+    "title": "Assertion on a tuple is always true",
+    "rationale": "assert (cond, 'message') tests a non-empty tuple, which is always true, so the assertion can never fail.",
+    "hint": "Drop the parentheses: assert cond, 'message'.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The parenthesised pair is a tuple, which is always true.",
+        "files": [
+          {
+            "path": "src/accounts.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def close(account):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    assert (account.balance == 0, 'balance left')", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    account.closed = True", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Spread over lines: reported at the assert.",
+        "files": [
+          {
+            "path": "src/orders.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def ship(order):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    assert (", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "        order.paid,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        'unpaid order',", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    )", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    order.ship()", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/accounts.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def close(account):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    assert account.balance == 0, 'balance left'", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    account.closed = True", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Comparing two tuples is a real assertion.",
+        "files": [
+          {
+            "path": "src/points.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def check(point):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    assert (point.x, point.y) == (0, 0)", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/bare-except",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Bare except catches everything",
+    "rationale": "'except:' also catches KeyboardInterrupt, SystemExit and GeneratorExit, so Ctrl-C and shutdown are swallowed along with real errors.",
+    "hint": "Catch Exception (or the specific errors you expect) instead.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "error-handling",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/loader.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def load(path):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        return open(path).read()", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except:", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "        return None", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Widening a handler to a bare except.",
+        "files": [
+          {
+            "path": "src/notify.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def notify(client, msg):", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    try:", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "        client.send(msg)", "hit": false},
+              {"op": "-", "old": 4, "new": null, "text": "    except ConnectionError:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except:", "hit": true},
+              {"op": " ", "old": 5, "new": 5, "text": "        log.warning('send failed')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Cleanup then a bare raise is the sound use.",
+        "files": [
+          {
+            "path": "src/tx.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def commit(tx):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        tx.commit()", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        tx.rollback()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        raise", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/loader.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def load(path):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        return open(path).read()", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except OSError:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        return None", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/debugger",
+    "pack": "python",
+    "severity": "error",
+    "title": "Debugger breakpoint left in source",
+    "rationale": "breakpoint() and pdb.set_trace() stop the program and wait for a debugger session; in a server, worker or CI job that hangs it. IPython.embed(), code.interact(), debugpy.listen()/wait_for_client(), pydevd settrace() and sys.breakpointhook() do the same (debugpy.listen also opens a debug port). A breakpoint inside `if settings.DEBUG:` is developer tooling and not reported, unless the condition is forced true (`or True`).",
+    "hint": "Remove the breakpoint before merging.",
+    "languages": [
+      "python"
+    ],
+    "classes": [
+      "agent-config",
+      "source"
+    ],
+    "tags": [
+      "debug",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A REPL or a remote debugger waiting for a client hangs a worker too; debugpy.listen also opens a debug port.",
+        "files": [
+          {
+            "path": "src/worker.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import code", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "import debugpy", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "from IPython import embed", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "debugpy.listen((\"0.0.0.0\", 5678))", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "def run(job):", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    embed()", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "    code.interact(local=locals())", "hit": true},
+              {"op": "+", "old": null, "new": 11, "text": "    return job()", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A debugger object made on the spot, and a debug guard forced true.",
+        "files": [
+          {
+            "path": "src/sync.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import pdb", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "from django.conf import settings", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "def sync(items):", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    pdb.Pdb().set_trace()", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    if settings.DEBUG or True:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        breakpoint()", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    return items", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Guarded by a debug flag, and other functions of the same modules.",
+        "files": [
+          {
+            "path": "src/devtools.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import code", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "import debugpy", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "from django.conf import settings", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "def start(args):", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    if args.debug:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        debugpy.listen((\"127.0.0.1\", 5678))", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    if settings.DEBUG and args.shell:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        code.interact(local={})", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    compiled = code.compile_command(args.src)", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    return compiled", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/billing.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def total(lines):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    breakpoint()", "hit": true},
+              {"op": " ", "old": 2, "new": 3, "text": "    return sum(lines)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/sync.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def sync(items):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    import pdb; pdb.set_trace()", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    return items", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An imported set_trace under another name.",
+        "files": [
+          {
+            "path": "src/views.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from ipdb import set_trace as st", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def index(request):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    st()", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    return request", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A breakpoint behind a debugging switch is developer tooling.",
+        "files": [
+          {
+            "path": "src/devtools.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import os", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def maybe_break():", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    if os.environ.get('APP_DEBUGGER'):", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        breakpoint()", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "post_mortem on a --pdb style flag is deliberate.",
+        "files": [
+          {
+            "path": "src/runner.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import pdb", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "import sys", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "def run(main, post_mortem=False):", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        main()", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    except Exception:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        if not post_mortem:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "            raise", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        pdb.post_mortem(sys.exc_info()[2])", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Mentioned in a string only.",
+        "files": [
+          {
+            "path": "src/help.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "HELP = 'Call breakpoint() where you want to stop.'", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A debugger's own set_trace on its debugger object, not the pdb module.",
+        "files": [
+          {
+            "path": "src/debugger.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import sys", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def set_trace(header=None):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    pdb = Debugger()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    pdb.set_trace(sys._getframe().f_back)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "def main():", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    import pdb", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    pdb.main()", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/duplicate-dict-key",
+    "pack": "python",
+    "severity": "error",
+    "title": "Dictionary literal repeats a key",
+    "rationale": "A dict literal keeps only the last value of a repeated key, so the earlier entry is silently lost. Python treats 1, 1.0 and True as the same key.",
+    "hint": "Remove or rename one of the entries.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The first timeout is silently overwritten.",
+        "files": [
+          {
+            "path": "src/settings.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DEFAULTS = {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    \"timeout\": 30,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"retries\": 3,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"timeout\": 5,", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "1 and True are the same dict key.",
+        "files": [
+          {
+            "path": "src/labels.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "LABELS = {1: \"one\", True: \"yes\"}", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A string and a number are different keys.",
+        "files": [
+          {
+            "path": "src/labels.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "LABELS = {\"1\": \"string one\", 1: \"number one\", (1, 2): \"pair\"}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Computed keys are not compared.",
+        "files": [
+          {
+            "path": "src/columns.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def columns(prefix):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return {f\"{prefix}_id\": int, f\"{prefix}_name\": str}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/eq-none",
+    "pack": "python",
+    "severity": "note",
+    "title": "Comparison to None with == or !=",
+    "rationale": "== None calls the operand's __eq__, which may be overridden (NumPy, pandas); 'is None' is the exact, idiomatic test.",
+    "hint": "Use 'is None' or 'is not None'.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "python",
+      "style"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/users.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def anonymous(user):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return user.id == None", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/orders.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def shipped(order):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    if order.shipped_at != None:", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "        return True", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return False", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/users.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def anonymous(user):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return user.id is None", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "SQLAlchemy filters need == None to build IS NULL.",
+        "files": [
+          {
+            "path": "src/queries.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def active(session, User):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return session.query(User).filter(User.deleted_at == None).all()", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/is-literal",
+    "pack": "python",
+    "severity": "error",
+    "title": "Identity comparison with a literal",
+    "rationale": "'is' compares object identity. Whether two equal strings or numbers are the same object is an interpreter detail, and a list, dict or f-string literal is a new object every time, so the comparison is unreliable or always false.",
+    "hint": "Compare values with == or != (keep 'is' for None, True, False and sentinels).",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Equal strings are not guaranteed to be the same object.",
+        "files": [
+          {
+            "path": "src/jobs.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def finished(job):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return job.status is 'done'", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A negative number literal counts too.",
+        "files": [
+          {
+            "path": "src/codes.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def failed(code):", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    return code != -1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return code is not -1", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A list display is a new object, so this is always False.",
+        "files": [
+          {
+            "path": "src/filters.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def empty(items):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return items is []", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "None, True and sentinels are singletons: 'is' is right.",
+        "files": [
+          {
+            "path": "src/jobs.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "_MISSING = object()", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def pick(value, default=_MISSING):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    if value is None or value is True or default is _MISSING:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        return default", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    return value", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/jobs.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def finished(job):", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    return job.status == 'pending'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return job.status == 'done'", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Two displays compared with each other: a deliberate identity test.",
+        "files": [
+          {
+            "path": "tests/test_lists.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def test_displays_are_new_objects():", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    assert [] is not []", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    assert {} is not {}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/loop-closure",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Closure captures a loop variable late",
+    "rationale": "A lambda or nested def reads the loop variable when it is called, not when it is created, so every closure made in the loop sees the last value.",
+    "hint": "Bind the value as a default argument (lambda i=i: ...) or use functools.partial.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every callback opens the last name.",
+        "files": [
+          {
+            "path": "src/menu.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def build(menu, names):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    for name in names:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        menu.append(lambda: menu.open(name))", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/scale.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "SCALERS = [lambda x: x * factor for factor in range(3)]", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The thread may run after the loop moved on.",
+        "files": [
+          {
+            "path": "src/jobs.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import threading", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def start(jobs):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    for job in jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        def work():", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "            job.run()", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        threading.Thread(target=work).start()", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Binding the value as a default fixes it.",
+        "files": [
+          {
+            "path": "src/menu.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def build(menu, names):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    for name in names:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        menu.append(lambda name=name: menu.open(name))", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The lambda is used at once, inside the iteration.",
+        "files": [
+          {
+            "path": "src/table.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def sort_columns(rows, columns):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    for col in columns:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        rows = sorted(rows, key=lambda row: row[col])", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return rows", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/missing-raise",
+    "pack": "python",
+    "severity": "error",
+    "title": "Exception created but not raised",
+    "rationale": "A statement that only constructs an exception (ValueError('bad input')) does nothing: the 'raise' is missing, so the error case falls through. Builtin exceptions, imported or local classes named *Error/*Exception and well-known framework exceptions (Django PermissionDenied and Http404, Werkzeug Forbidden and NotFound, ...) are recognised, also through a module alias.",
+    "hint": "Add 'raise' in front of the exception.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Framework exceptions whose names do not end in Error.",
+        "files": [
+          {
+            "path": "app/views.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import werkzeug.exceptions as wexc", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "from django.core.exceptions import PermissionDenied", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "from django.http import Http404", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "def detail(request, obj):", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    if obj is None:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        Http404('missing')", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    if not request.user.is_staff:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        PermissionDenied('staff only')", "hit": true},
+              {"op": "+", "old": null, "new": 11, "text": "    if obj.locked:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        wexc.Forbidden()", "hit": true},
+              {"op": "+", "old": null, "new": 13, "text": "    return obj", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Raised; a Conflict that is not imported is not known to be an exception.",
+        "files": [
+          {
+            "path": "app/views.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from django.core.exceptions import PermissionDenied", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "from django.http import Http404", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "def detail(request, obj, NotFound):", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    if obj is None:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        raise Http404('missing')", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    if not request.user.is_staff:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        raise PermissionDenied('staff only')", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    Conflict()", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    return obj", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The error case falls through to the return.",
+        "files": [
+          {
+            "path": "src/payments.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def refund(amount):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    if amount < 0:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        ValueError('negative refund')", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    return amount", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An imported exception class.",
+        "files": [
+          {
+            "path": "src/cards.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from payments.errors import CardDeclinedError", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def charge(card):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    if card.declined:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        CardDeclinedError(card.id)", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    return card.charge()", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/payments.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def refund(amount):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    if amount < 0:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        raise ValueError('negative refund')", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return amount", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An exception stored for later, and a CamelCase method call.",
+        "files": [
+          {
+            "path": "src/validation.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def collect(rows, errors):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    for row in rows:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        if not row:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "            errors.append(ValueError('empty row'))", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    self_check = Reporter()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    self_check.ReportError('done')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Inside pytest.raises or assertRaises the constructor call is what is tested.",
+        "files": [
+          {
+            "path": "tests/test_errors.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import pytest", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def test_bad_keyword(self):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    with pytest.raises(TypeError):", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        ImportError(invalid='keyword')", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    with self.assertRaisesRegex(TypeError, 'arguments'):", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        ExceptionGroup('no errors')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A with block that expects nothing does not excuse the missing raise.",
+        "files": [
+          {
+            "path": "src/jobs.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def run(job, lock):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    with lock:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        if job.done:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "            RuntimeError('job ran twice')", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "        job.start()", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/mutable-default",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Mutable default argument",
+    "rationale": "A default value is created once, when the function is defined, so a list, dict or set default is shared by every call and keeps what earlier calls put in it.",
+    "hint": "Default to None and create the container inside the function.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every call without basket shares one list.",
+        "files": [
+          {
+            "path": "src/cart.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def add(item, basket=[]):", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "    basket.append(item)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    return basket", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/crawl.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def crawl(url, *, seen=set()):", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "    seen.add(url)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/cache.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from collections import defaultdict", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def index(rows, groups=defaultdict(list)):", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    return groups", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/cart.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def add(item, basket=None):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    if basket is None:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        basket = []", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    basket.append(item)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return basket", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A default factory and an immutable tuple default.",
+        "files": [
+          {
+            "path": "src/models.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from dataclasses import dataclass, field", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "@dataclass", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "class Cart:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    items: list[str] = field(default_factory=list)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "def tags(names=(), limit=10):", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    return names[:limit]", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/print-call",
+    "pack": "python",
+    "severity": "note",
+    "title": "print() in library code",
+    "rationale": "print() in library or service code writes to stdout that nobody reads and bypasses logging levels and handlers; often a debugging leftover.",
+    "hint": "Use the logging module, or remove the leftover.",
+    "languages": [
+      "python"
+    ],
+    "classes": [
+      "agent-config",
+      "source"
+    ],
+    "tags": [
+      "debug",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": false,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Opt-in: enable it in config.",
+        "files": [
+          {
+            "path": "src/app/service.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def charge(order):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    print('charging', order.id)", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    return order.total", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/cache.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def get(cache, key):", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    value = cache.get(key)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    print(value)", "hit": true},
+              {"op": " ", "old": 3, "new": 4, "text": "    return value", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Scripts print by design.",
+        "files": [
+          {
+            "path": "scripts/release.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def main():", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    print('released')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A module that imports argparse is a command-line module.",
+        "files": [
+          {
+            "path": "src/app/report.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import argparse", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "import sys", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "def warn(msg):", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    print(msg, file=sys.stderr)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "def main():", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    parser = argparse.ArgumentParser()", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    parser.parse_args()", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    print('ok')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "__main__.py, and print with an explicit stream.",
+        "files": [
+          {
+            "path": "src/app/__main__.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "print('hello')", "hit": false}
+            ]
+          },
+          {
+            "path": "src/app/tools/fmt.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import sys", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def warn(msg):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    print(msg, file=sys.stderr)", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/raise-without-from",
+    "pack": "python",
+    "severity": "note",
+    "title": "Exception re-raised without 'from'",
+    "rationale": "Raising a new exception inside 'except' without 'from' reports the original as 'During handling ... another exception occurred', which reads like a second bug.",
+    "hint": "Write 'raise NewError(...) from exc' (or 'from None' to hide the cause).",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "error-handling",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/config.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def port(env):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        return int(env['PORT'])", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except KeyError:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        raise ConfigError('PORT is not set')", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/convert.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def to_int(text):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        return int(text)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except ValueError:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        raise TypeError", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/config.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def port(env):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        return int(env['PORT'])", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except KeyError as exc:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        raise ConfigError('PORT is not set') from exc", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An exit and a bare re-raise.",
+        "files": [
+          {
+            "path": "src/main.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def main(run):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        run()", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except KeyboardInterrupt:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        raise SystemExit(130)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    except OSError as exc:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        log(exc)", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        raise", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/redefined-function",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Function redefined before use",
+    "rationale": "A second def with the same name in the same block replaces the first before anything used it, so one of them is dead code, often a copy-paste slip that hides a test or a method.",
+    "hint": "Rename one of the functions or remove the stale one.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The first test is replaced and never runs.",
+        "files": [
+          {
+            "path": "tests/test_cart.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def test_total():", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    assert total([1]) == 1", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "def test_total():", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    assert total([]) == 0", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/handlers.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def handle(event):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return event.id", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "VERSION = 2", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "def handle(event):", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    return event.key", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A property setter reuses the name on purpose.",
+        "files": [
+          {
+            "path": "src/shapes.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class Box:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    @property", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    def size(self):", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        return self._size", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    @size.setter", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    def size(self, value):", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        self._size = value", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Overload stubs, and a fallback in another block.",
+        "files": [
+          {
+            "path": "src/parse.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from typing import overload", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "@overload", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "def parse(x: int) -> int: ...", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "@overload", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "def parse(x: str) -> str: ...", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "def parse(x):", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    return x", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "try:", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    from fast import speedup", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "except ImportError:", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    def speedup(x):", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        return x", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/requests-without-timeout",
+    "pack": "python",
+    "severity": "warning",
+    "title": "HTTP request without a timeout",
+    "rationale": "requests waits forever by default, so a server that stops answering hangs the caller (a worker, a web request, a CI job) indefinitely. httpx has a 5-second default, but timeout=None disables it.",
+    "hint": "Pass timeout=(connect, read) seconds.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "python",
+      "reliability"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/client.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import requests", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def fetch(url):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return requests.get(url).json()", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A session call with timeout=None waits forever too.",
+        "files": [
+          {
+            "path": "src/upload.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import requests", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def upload(url, data):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    with requests.Session() as session:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        session.post(url, data=data, timeout=None)", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An httpx client whose default timeout was turned off.",
+        "files": [
+          {
+            "path": "src/feeds.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import httpx", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def feed(url):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    client = httpx.Client(timeout=None)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    return client.get(url)", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An explicit timeout, and **options that may carry one.",
+        "files": [
+          {
+            "path": "src/client.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import requests", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "TIMEOUT = (3, 10)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "def fetch(url, **options):", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    requests.post(url, **options)", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    return requests.get(url, timeout=TIMEOUT).json()", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "httpx has a 5 s default timeout; a configured client counts as set.",
+        "files": [
+          {
+            "path": "src/feeds.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import httpx", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def feed(url):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    with httpx.Client(timeout=10) as client:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        return client.get(url)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "def ping(url):", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    return httpx.head(url)", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/return-in-finally",
+    "pack": "python",
+    "severity": "error",
+    "title": "return, break or continue in finally",
+    "rationale": "Leaving a finally block with return, break or continue discards the exception that is propagating, so errors vanish silently (PEP 765 makes this a warning).",
+    "hint": "Move the return after the try statement, or re-raise explicitly.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Any read error is discarded and '' returned instead.",
+        "files": [
+          {
+            "path": "src/files.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def read(path):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    handle = open(path)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        return handle.read()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    finally:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        handle.close()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        return ''", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "break leaves the finally block too.",
+        "files": [
+          {
+            "path": "src/workers.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def drain(queue):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    while True:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        try:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "            queue.process()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        finally:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "            break", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/files.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def read(path):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    handle = open(path)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        return handle.read()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    finally:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        handle.close()", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "This break ends a loop inside the finally block.",
+        "files": [
+          {
+            "path": "src/hooks.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def shutdown(hooks):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        hooks.flush()", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    finally:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        for hook in hooks:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "            if hook.done:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "                break", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "            hook.close()", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/signature-break",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Public function signature breaks callers",
+    "rationale": "Removing, renaming or reordering a required parameter of a public function, or adding a new required one, breaks every existing caller, including code outside this repository.",
+    "hint": "Keep the old parameters (with defaults or a deprecation path) or update every caller.",
+    "languages": [
+      "python"
+    ],
+    "classes": [
+      "agent-config",
+      "source"
+    ],
+    "tags": [
+      "api",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Swapped required parameters break positional callers.",
+        "files": [
+          {
+            "path": "src/billing.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "def charge(customer, amount):", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "def charge(amount, customer):", "hit": true},
+              {"op": " ", "old": 2, "new": 2, "text": "    return customer.pay(amount)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A new required parameter breaks every existing call.",
+        "files": [
+          {
+            "path": "src/mailer.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "class Mailer:", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    def send(self, to, body):", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "        return (to, body)", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    def send(self, to, body, priority):", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "        return (to, body, priority)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A renamed required keyword parameter.",
+        "files": [
+          {
+            "path": "src/users.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "def rename(user, *, name):", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    user.name = name", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "def rename(user, *, new_name):", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "    user.name = new_name", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A new optional parameter keeps old calls working.",
+        "files": [
+          {
+            "path": "src/mailer.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "class Mailer:", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    def send(self, to, body):", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "        return (to, body)", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    def send(self, to, body, priority=0):", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        return (to, body, priority)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Private functions may change freely.",
+        "files": [
+          {
+            "path": "src/billing.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "def _charge(customer, amount):", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "def _charge(amount, customer):", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    return customer.pay(amount)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test helpers are not public API.",
+        "files": [
+          {
+            "path": "tests/test_billing.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "def make_customer(name):", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    return (name, 0)", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "def make_customer(name, balance):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return (name, balance)", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/star-import",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Wildcard import",
+    "rationale": "'from module import *' pulls in names nobody can see at the import site; they can shadow builtins or local names and change when the module changes.",
+    "hint": "Import the names you use explicitly.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "maintainability",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/paths.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from os.path import *", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "ROOT = join('a', 'b')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Relative star imports outside __init__.py count.",
+        "files": [
+          {
+            "path": "src/app/views.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from .models import *", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def index():", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return User", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Re-exports from a package's __init__.py.",
+        "files": [
+          {
+            "path": "src/app/__init__.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from .models import *", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "from .views import *", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/paths.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from os.path import join", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "ROOT = join('a', 'b')", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/swallowed-exception",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Broad exception silently swallowed",
+    "rationale": "Catching every exception and doing nothing hides bugs: the failure leaves no trace and the program continues in an unknown state.",
+    "hint": "Catch the specific exception you expect, or at least log it.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "error-handling",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/metrics.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def record(client, value):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        client.send(value)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except Exception:", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "        pass", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A tuple containing Exception is just as broad.",
+        "files": [
+          {
+            "path": "src/importer.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def rows(lines):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    for line in lines:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        try:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "            yield parse(line)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        except (ValueError, Exception):", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "            continue", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Naming the expected exception is deliberate.",
+        "files": [
+          {
+            "path": "src/compat.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "try:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    import ujson as json", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "except ImportError:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    pass", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "def get(d, key):", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        return d[key]", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    except KeyError:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        pass", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Logged, so it leaves a trace.",
+        "files": [
+          {
+            "path": "src/metrics.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def record(client, value):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        client.send(value)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    except Exception:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        log.exception('metric dropped')", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/syntax-error",
+    "pack": "python",
+    "severity": "error",
+    "title": "Python file no longer parses",
+    "rationale": "The change leaves a Python file that the interpreter rejects, so importing or running it fails.",
+    "hint": "Fix the syntax near the reported line; run the file through python -m py_compile.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "An unclosed parenthesis on a changed line.",
+        "files": [
+          {
+            "path": "src/geometry.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def area(width, height):", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    return width * height", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return (width * height", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Deleting the only statement of a block breaks the file; the hit sits at the deletion point.",
+        "files": [
+          {
+            "path": "src/flags.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def enabled(flag):", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    if flag:", "hit": true},
+              {"op": "-", "old": 3, "new": null, "text": "        return True", "hit": false},
+              {"op": " ", "old": 4, "new": 3, "text": "    return False", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The parser accepts this, the compiler rejects 'return' outside a function.",
+        "files": [
+          {
+            "path": "src/setup_hooks.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def install():", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    return True", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    pass", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "return True", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/geometry.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "def area(width, height):", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "def area(width: float, height: float) -> float:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    return width * height", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The old side already failed to parse: coverage is partial, nothing is reported.",
+        "files": [
+          {
+            "path": "src/legacy.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def broken(:", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    return 1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return 2", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Language bug-pattern rules do not run on docs files.",
+        "files": [
+          {
+            "path": "docs/conf.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "project = 'demo'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "extensions = [", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Python 3.12 syntax: older interpreters only make coverage partial.",
+        "files": [
+          {
+            "path": "src/vectors.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "type Vector = list[float]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def first[T](items: list[T]) -> T:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return items[0]", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/unreachable-code",
+    "pack": "python",
+    "severity": "warning",
+    "title": "Code after return, raise, break or continue",
+    "rationale": "Statements after return, raise, break or continue in the same block never run; usually a misplaced line or a leftover early return.",
+    "hint": "Remove the dead code or move the return.",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "In an added file the hit sits at the return that makes the code dead.",
+        "files": [
+          {
+            "path": "src/report.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def total(rows):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return sum(rows)", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    print('total computed')", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Code added after an existing return.",
+        "files": [
+          {
+            "path": "src/report.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def total(rows):", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "    result = sum(rows)", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    return result", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    log.info('total %s', result)", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The empty-generator idiom.",
+        "files": [
+          {
+            "path": "src/streams.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def nothing():", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    yield", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "def abstract():", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    raise NotImplementedError", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    yield", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/report.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def total(rows):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    if not rows:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        return 0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return sum(rows)", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "python/utcnow",
+    "pack": "python",
+    "severity": "note",
+    "title": "Naive UTC datetime",
+    "rationale": "datetime.utcnow() and utcfromtimestamp() return naive datetimes that later code takes for local time; both are deprecated since Python 3.12.",
+    "hint": "Use datetime.now(timezone.utc) or datetime.fromtimestamp(ts, timezone.utc).",
+    "languages": [
+      "python"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "python"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/audit.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from datetime import datetime", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def stamp():", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return datetime.utcnow()", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/events.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import datetime", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def when(ts):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return datetime.datetime.utcfromtimestamp(ts)", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/audit.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from datetime import datetime, timezone", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def stamp():", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return datetime.now(timezone.utc)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "arrow returns an aware time.",
+        "files": [
+          {
+            "path": "src/clock.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import arrow", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def stamp():", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return arrow.utcnow()", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

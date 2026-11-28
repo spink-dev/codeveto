@@ -1,0 +1,1120 @@
+[
+  {
+    "id": "k8s/added-capabilities",
+    "pack": "k8s",
+    "severity": "warning",
+    "title": "Container adds a powerful Linux capability",
+    "rationale": "SYS_ADMIN is close to full root (mounts, namespaces, many escapes), NET_ADMIN lets the container reconfigure interfaces, routes and firewall rules of its network namespace (the node's with hostNetwork), and ALL is every capability: a privileged container in all but name. Other added capabilities are not reported.",
+    "hint": "Add only the narrow capability the process needs (for example NET_BIND_SERVICE).",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "container",
+      "k8s",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/vpn.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: vpn", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/vpn:2.6.0", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        capabilities:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          add:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "            - NET_ADMIN", "hit": true},
+              {"op": "+", "old": null, "new": 13, "text": "            - NET_BIND_SERVICE", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/fuse.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: fuse", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/fuse:1.1.0", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        capabilities: {add: [\"CAP_SYS_ADMIN\"]}", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Dropping ALL is the safe pattern.",
+        "files": [
+          {
+            "path": "deploy/web.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: web", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: nginx:1.27.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        capabilities:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          drop: [ALL]", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "          add: [NET_BIND_SERVICE]", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/web.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: web", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: nginx:1.27.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      # capabilities: add: [SYS_ADMIN] is not needed any more", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "k8s/cluster-admin-binding",
+    "pack": "k8s",
+    "severity": "error",
+    "title": "cluster-admin bound to a non-system subject",
+    "rationale": "A ClusterRoleBinding (or RoleBinding) to the cluster-admin ClusterRole gives its subjects unrestricted control of the cluster (or namespace): every secret, every workload, every RBAC rule. Binding it to a user, group or service account is a standing superuser credential; a compromised pod using that service account owns the cluster. Kubernetes' own system: subjects are not reported.",
+    "hint": "Bind a role with only the verbs and resources the subject needs.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "cwe-269",
+      "k8s",
+      "rbac",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "rbac/ci.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: rbac.authorization.k8s.io/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: ClusterRoleBinding", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: ci-deployer", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "subjects:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  - kind: ServiceAccount", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    name: deployer", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    namespace: ci", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "roleRef:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  apiGroup: rbac.authorization.k8s.io", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "  kind: ClusterRole", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  name: cluster-admin", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A user added to an existing binding; the system group is not reported.",
+        "files": [
+          {
+            "path": "rbac/admins.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "apiVersion: rbac.authorization.k8s.io/v1", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "kind: ClusterRoleBinding", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "metadata:", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  name: admins", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "roleRef:", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  apiGroup: rbac.authorization.k8s.io", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  kind: ClusterRole", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "  name: cluster-admin", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "subjects:", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "  - kind: Group", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "    name: system:masters", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  - kind: User", "hit": true},
+              {"op": "+", "old": null, "new": 13, "text": "    name: alice@example.com", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The built-in edit role in one namespace.",
+        "files": [
+          {
+            "path": "rbac/ci.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: rbac.authorization.k8s.io/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: RoleBinding", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: ci-deployer", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  namespace: shop", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "subjects:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  - kind: ServiceAccount", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    name: deployer", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    namespace: ci", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "roleRef:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "  apiGroup: rbac.authorization.k8s.io", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  kind: ClusterRole", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "  name: edit", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Kubernetes' own default binding.",
+        "files": [
+          {
+            "path": "rbac/system.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: rbac.authorization.k8s.io/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: ClusterRoleBinding", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: cluster-admin", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "roleRef:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  apiGroup: rbac.authorization.k8s.io", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  kind: ClusterRole", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  name: cluster-admin", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "subjects:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  - apiGroup: rbac.authorization.k8s.io", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    kind: Group", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    name: system:masters", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "k8s/host-namespace",
+    "pack": "k8s",
+    "severity": "error",
+    "title": "Pod shares a host namespace",
+    "rationale": "hostNetwork, hostPID and hostIPC put the pod in the node's network, process or IPC namespace: it can bind node ports and sniff node traffic, see and signal every process on the node (and read their environment), or read other workloads' shared memory. Only node-level agents need this, and then deliberately.",
+    "hint": "Remove the host namespace setting; expose ports through a Service instead.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "container",
+      "k8s",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/agent.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: apps/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: DaemonSet", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: node-agent", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  selector:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    matchLabels: {app: node-agent}", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  template:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      labels: {app: node-agent}", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    spec:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      hostNetwork: true", "hit": true},
+              {"op": "+", "old": null, "new": 13, "text": "      hostPID: true", "hit": true},
+              {"op": "+", "old": null, "new": 14, "text": "      containers:", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "        - name: agent", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "          image: registry.example.com/agent:3.2.0", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/debug.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  hostIPC: true", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    - name: shell", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      image: busybox:1.36", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/web.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  hostNetwork: false", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    - name: web", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      image: nginx:1.27.2", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      ports:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        - containerPort: 8080", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "No apiVersion and kind: not a Kubernetes object.",
+        "files": [
+          {
+            "path": "deploy/values.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Helm values, not a manifest", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "agent:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  hostNetwork: true", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  hostPID: true", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "k8s/host-path-volume",
+    "pack": "k8s",
+    "severity": "warning",
+    "title": "hostPath volume",
+    "rationale": "A hostPath volume mounts a directory of the node into the pod. Writable, it lets the pod plant files the node runs (/etc, kubelet directories) or read other workloads' data; /var/run/docker.sock or the containerd socket hands over the node outright. Node agents need it; applications should use a PersistentVolumeClaim, a ConfigMap or emptyDir.",
+    "hint": "Use a PersistentVolumeClaim, ConfigMap or emptyDir; if a host path is needed, mount it readOnly.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "container",
+      "k8s",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The Docker socket hands over the node.",
+        "files": [
+          {
+            "path": "deploy/builder.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: builder", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: docker:27.3", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      volumeMounts:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        - name: docker-sock", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          mountPath: /var/run/docker.sock", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  volumes:", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    - name: docker-sock", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "      hostPath:", "hit": true},
+              {"op": "+", "old": null, "new": 15, "text": "        path: /var/run/docker.sock", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A different host directory mounted.",
+        "files": [
+          {
+            "path": "deploy/logs.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "metadata:", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "spec:", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  containers:", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    - name: shipper", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "      image: registry.example.com/shipper:0.9.1", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  volumes:", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "    - name: logs", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "      hostPath:", "hit": false},
+              {"op": "-", "old": 12, "new": null, "text": "        path: /var/log/shipper", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        path: /var/log/pods", "hit": true},
+              {"op": " ", "old": 13, "new": 13, "text": "        type: Directory", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/builder.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: builder", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/builder:1.0.0", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  volumes:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    - name: cache", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "      emptyDir: {}", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    - name: data", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "      persistentVolumeClaim:", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "        claimName: builder-data", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An existing hostPath volume is not reported again when the image changes.",
+        "files": [
+          {
+            "path": "deploy/logs.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "metadata:", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "spec:", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  containers:", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    - name: shipper", "hit": false},
+              {"op": "-", "old": 8, "new": null, "text": "      image: registry.example.com/shipper:0.9.0", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/shipper:0.9.1", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "  volumes:", "hit": false},
+              {"op": " ", "old": 10, "new": 10, "text": "    - name: logs", "hit": false},
+              {"op": " ", "old": 11, "new": 11, "text": "      hostPath:", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "        path: /var/log/pods", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "        type: Directory", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "k8s/latest-image",
+    "pack": "k8s",
+    "severity": "warning",
+    "title": "Container image without a fixed tag",
+    "rationale": "An image with the :latest tag, or with no tag (which means :latest), resolves to whatever was pushed last: two nodes can run different code under one manifest, a rollback restores nothing, and a compromised or broken push rolls out on the next restart. A version tag, or better a digest (@sha256:...), makes the deployment reproducible. Image values that are templates are not judged.",
+    "hint": "Pin a version tag or a digest (image: nginx:1.27.2 or image: nginx@sha256:...).",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "container",
+      "k8s",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/web.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: web", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: nginx:latest", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "No tag means :latest; the registry port is not a tag.",
+        "files": [
+          {
+            "path": "k8s/api.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: apps/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Deployment", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: api", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  replicas: 2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  selector:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    matchLabels:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      app: api", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  template:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      labels:", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        app: api", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    spec:", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      containers:", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        - name: api", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "          image: registry.example.com:5000/shop/api", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A version tag and a digest.",
+        "files": [
+          {
+            "path": "deploy/web.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: web", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: nginx:1.27.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    - name: proxy", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      image: registry.example.com/proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Kustomize image overrides are not container specs.",
+        "files": [
+          {
+            "path": "deploy/kustomization.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: kustomize.config.k8s.io/v1beta1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Kustomization", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "resources:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  - web.yaml", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "images:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  - name: nginx", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    newTag: 1.27.2", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "k8s/privilege-escalation",
+    "pack": "k8s",
+    "severity": "warning",
+    "title": "Container allows privilege escalation",
+    "rationale": "allowPrivilegeEscalation: true lets a process gain more privileges than its parent (setuid binaries, file capabilities), so a foothold as an unprivileged user can become root in the container. The restricted Pod Security Standard requires it to be false. Only an explicit true is reported.",
+    "hint": "Set allowPrivilegeEscalation: false.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "container",
+      "k8s",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/worker:1.4.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        allowPrivilegeEscalation: true", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "k8s/api.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: apps/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Deployment", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: api", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  replicas: 2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  selector:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    matchLabels:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      app: api", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  template:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      labels:", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        app: api", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    spec:", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      containers:", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        - name: api", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "          image: registry.example.com/api:2.0.1", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "          securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "            runAsNonRoot: true", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "            allowPrivilegeEscalation: true", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/worker:1.4.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        allowPrivilegeEscalation: false", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An environment variable is not a security context.",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/worker:1.4.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      env:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        - name: ALLOW_PRIVILEGE_ESCALATION", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "          value: \"true\"", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "k8s/privileged-container",
+    "pack": "k8s",
+    "severity": "error",
+    "title": "Privileged container",
+    "rationale": "securityContext.privileged: true gives the container every capability and access to all host devices, with no seccomp or AppArmor confinement: a process that escapes or is compromised in it owns the node, and through the node's credentials often the cluster. Node agents that truly need it (some CNI and storage drivers) are the exception and are better scoped with specific capabilities.",
+    "hint": "Drop privileged and add only the specific capabilities the container needs.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "container",
+      "cwe-250",
+      "k8s",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/worker:1.4.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        privileged: true", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Init containers count, and flow mappings too.",
+        "files": [
+          {
+            "path": "k8s/api.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: apps/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Deployment", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: api", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  replicas: 2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  selector:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    matchLabels:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      app: api", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  template:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      labels:", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        app: api", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    spec:", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      initContainers:", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        - name: sysctl", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "          image: busybox:1.36", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "          command: [\"sysctl\", \"-w\", \"vm.max_map_count=262144\"]", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "          securityContext: {privileged: true}", "hit": true},
+              {"op": "+", "old": null, "new": 20, "text": "      containers:", "hit": false},
+              {"op": "+", "old": null, "new": 21, "text": "        - name: api", "hit": false},
+              {"op": "+", "old": null, "new": 22, "text": "          image: registry.example.com/api:2.0.1", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/worker:1.4.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      # privileged: true was needed for the old storage driver", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        privileged: false", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        allowPrivilegeEscalation: false", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Text inside a ConfigMap value is data, not a pod spec.",
+        "files": [
+          {
+            "path": "deploy/config.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: ConfigMap", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: examples", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "data:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  pod.yaml: |", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      privileged: true", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "k8s/run-as-root",
+    "pack": "k8s",
+    "severity": "warning",
+    "title": "Container runs as root",
+    "rationale": "runAsUser: 0 runs the container's processes as root. Combined with any kernel or runtime escape, a mounted host path or a writable service account token, root in the container is a short step to root on the node. Most images run fine as a non-root UID; the restricted Pod Security Standard forbids UID 0.",
+    "hint": "Run as a non-root UID (runAsUser: 10001, runAsNonRoot: true).",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "config"
+    ],
+    "tags": [
+      "container",
+      "k8s",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    runAsUser: 0", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      image: registry.example.com/worker:1.4.2", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A container setting overrides the pod's non-root user.",
+        "files": [
+          {
+            "path": "k8s/api.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: apps/v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Deployment", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: api", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  replicas: 2", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  selector:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    matchLabels:", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      app: api", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  template:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      labels:", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        app: api", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    spec:", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "      securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        runAsUser: 10001", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "      containers:", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "        - name: api", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "          image: registry.example.com/api:2.0.1", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "          securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 21, "text": "            runAsUser: 0", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "GID 0 is the OpenShift convention, not root.",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  securityContext:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    runAsUser: 10001", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    runAsGroup: 0", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    runAsNonRoot: true", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "      image: registry.example.com/worker:1.4.2", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/worker.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "apiVersion: v1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "kind: Pod", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "metadata:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  containers:", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    - name: worker", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      image: registry.example.com/worker:1.4.2", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      args: [\"--uid\", \"0\"]", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

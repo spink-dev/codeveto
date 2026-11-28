@@ -1,0 +1,746 @@
+[
+  {
+    "id": "cpp/alloca",
+    "pack": "cpp",
+    "severity": "note",
+    "title": "alloca() call",
+    "rationale": "`alloca` takes memory from the stack with no failure report: a large or input-controlled size overflows the stack silently, and memory taken in a loop is not freed until the function returns. It is fine for small, bounded sizes.",
+    "hint": "Use a fixed-size buffer with a bound check, or malloc/free (std::vector in C++).",
+    "languages": [
+      "c",
+      "cpp",
+      "objc"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cpp",
+      "cwe-770",
+      "memory-safety"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/path.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "int open_rel(const char *dir, const char *name) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    char *buf = alloca(strlen(dir) + strlen(name) + 2);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    return open(buf, O_RDONLY);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/win32.cpp",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void convert(const char *s, size_t n) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    wchar_t *w = static_cast<wchar_t *>(_alloca(n * sizeof(wchar_t)));", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/path.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "int open_rel(const char *dir, const char *name) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    char buf[PATH_MAX];", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    if (snprintf(buf, sizeof buf, \"%s/%s\", dir, name) >= (int)sizeof buf)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "        return -1;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return open(buf, O_RDONLY);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A declaration is not a call.",
+        "files": [
+          {
+            "path": "include/compat/alloca.h",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void *alloca(size_t size);", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cpp/format-string",
+    "pack": "cpp",
+    "severity": "error",
+    "title": "printf-family format is a variable",
+    "rationale": "When the format argument of `printf`, `fprintf`, `snprintf`, `syslog`, `NSLog` and their relatives is a variable and nothing follows it, any `%` in the data is read as a conversion: `%s` and `%n` read or write memory the caller never passed (an uncontrolled format string, CWE-134). This is the case GCC's `-Wformat-security` reports. A string literal, an upper-case macro name, a call (`_(\"...\")`) or a format followed by arguments is not reported, and macro definitions are skipped.",
+    "hint": "Pass the text as an argument: printf(\"%s\", s), or use fputs(s, stdout).",
+    "languages": [
+      "c",
+      "cpp",
+      "objc"
+    ],
+    "classes": [
+      "source",
+      "test"
+    ],
+    "tags": [
+      "cpp",
+      "cwe-134",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A % in msg is read as a conversion.",
+        "files": [
+          {
+            "path": "src/log.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void log_line(const char *msg) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    fprintf(stderr, msg);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "int main(int argc, char **argv) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    if (argc > 1)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        printf(argv[1]);", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    return 0;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Sources/Logger.m",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "- (void)log:(NSString *)message {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    NSLog(message);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/log.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void log_line(const char *msg) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    fprintf(stderr, \"%s\\n\", msg);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    fputs(msg, stderr);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A macro, a call, a format with arguments and a macro definition.",
+        "files": [
+          {
+            "path": "src/usage.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#define USAGE \"usage: tool [-v] FILE\\n\"", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#define LOG(fmt) printf(fmt)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "void vlog(const char *fmt, va_list ap) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    vfprintf(stderr, fmt, ap);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    printf(USAGE);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    printf(_(\"done\\n\"));", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    fprintf(stderr, fmt, 1);", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "Sources/Logger.m",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "- (void)log:(NSString *)message {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    NSLog(@\"%@\", message);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cpp/gets",
+    "pack": "cpp",
+    "severity": "error",
+    "title": "gets() call",
+    "rationale": "`gets` reads a line into a buffer without knowing its size, so any input longer than the buffer overflows it. C11 and C++14 removed it from the language; there is no safe way to call it. Declarations of `gets` (system headers) are not calls and are not reported.",
+    "hint": "Use fgets(buf, sizeof buf, stdin) or getline().",
+    "languages": [
+      "c",
+      "cpp",
+      "objc"
+    ],
+    "classes": [
+      "source",
+      "test"
+    ],
+    "tags": [
+      "cpp",
+      "cwe-242",
+      "memory-safety",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "gets cannot know how large name is; a long line overflows it.",
+        "files": [
+          {
+            "path": "src/prompt.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#include <stdio.h>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "int read_name(char *name) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    fputs(\"name: \", stdout);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return gets(name) != NULL;", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/repl.cpp",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#include <cstdio>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "void Repl::run() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    char line[256];", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    while (std::gets(line)) {", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "        eval(line);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "fgets, and gets only in a comment.",
+        "files": [
+          {
+            "path": "src/prompt.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#include <stdio.h>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "/* Never use gets(name) here: it has no size. */", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "int read_name(char *name, size_t size) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return fgets(name, (int)size, stdin) != NULL;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A declaration, as in a system header, is not a call.",
+        "files": [
+          {
+            "path": "include/compat/stdio.h",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#ifndef COMPAT_STDIO_H", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#define COMPAT_STDIO_H", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "char *gets(char *s) __attribute__((deprecated));", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "char *fgets(char *s, int n, FILE *stream);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "#endif", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cpp/memset-swapped-args",
+    "pack": "cpp",
+    "severity": "error",
+    "title": "memset with a length of 0",
+    "rationale": "`memset(p, value, 0)` writes nothing: the value and the length were almost always swapped (`memset(p, 0, n)` was meant), so the buffer is left uninitialised. GCC and Clang warn about the same pattern. A call whose value is also zero is not reported.",
+    "hint": "The arguments are (pointer, byte value, length): use memset(p, 0, n).",
+    "languages": [
+      "c",
+      "cpp",
+      "objc"
+    ],
+    "classes": [
+      "source",
+      "test"
+    ],
+    "tags": [
+      "correctness",
+      "cpp"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Length and value swapped: the key is never cleared.",
+        "files": [
+          {
+            "path": "src/session.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void session_reset(struct session *s) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    memset(s, 0, sizeof *s);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    memset(s->key, sizeof s->key, 0);", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Buffer.cpp",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Buffer::Buffer(std::size_t n) : data_(new char[n]), size_(n) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    std::memset(data_, 0xff, 0);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/session.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void session_reset(struct session *s) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    memset(s->key, 0, sizeof s->key);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    memset(s->pad, ' ', s->pad_len);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A zero value with a zero length is a no-op, not a swap.",
+        "files": [
+          {
+            "path": "src/empty.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void clear_none(char *p) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    /* memset(p, 1, 0) would be a bug */", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    memset(p, 0, 0);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cpp/unsafe-string-function",
+    "pack": "cpp",
+    "severity": "warning",
+    "title": "Unbounded string function",
+    "rationale": "`strcpy`, `strcat`, `sprintf` and `vsprintf` write as many bytes as the source or the formatted text needs, whatever the size of the destination, and `scanf(\"%s\")` without a field width reads a word of any length into a fixed buffer: each is a buffer overflow when the input is longer than expected. It is fine when the sizes are checked right before the call; the bounded variants say so in the code. Test files are not reported, nor calls with another number of arguments than the C function takes (a namesake such as `fmt::vsprintf`).",
+    "hint": "Use snprintf, strlcpy/strlcat (or memcpy with a checked length), or a %Ns width.",
+    "languages": [
+      "c",
+      "cpp",
+      "objc"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cpp",
+      "cwe-120",
+      "memory-safety",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/user.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void set_name(struct user *u, const char *name) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    strcpy(u->name, name);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/path.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void join(char *out, const char *dir, const char *file) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    sprintf(out, \"%s/%s\", dir, file);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "%s without a width reads a word of any length.",
+        "files": [
+          {
+            "path": "src/input.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "int read_word(char *word) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return scanf(\"%s\", word);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Bounded variants, a field width, and %*s that stores nothing.",
+        "files": [
+          {
+            "path": "src/user.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "void set_name(struct user *u, const char *name) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    snprintf(u->name, sizeof u->name, \"%s\", name);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    scanf(\"%31s\", u->nick);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    sscanf(name, \"%*s %d\", &u->id);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A namesake with a different arity than the C function.",
+        "files": [
+          {
+            "path": "include/fmt/printf.h",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "template <typename... T>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "inline auto sprintf(string_view fmt, const T&... args) -> std::string {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    return vsprintf(fmt, make_printf_args(args...));", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cpp/using-namespace-in-header",
+    "pack": "cpp",
+    "severity": "warning",
+    "title": "using namespace in a header",
+    "rationale": "A `using namespace` directive at namespace scope in a header is pulled into every file that includes it, directly or not, so names clash in code that never asked for them and the clash depends on include order. Inside a function or class body it stays local and is not reported; in a source file it is the author's choice.",
+    "hint": "Qualify names, use a using-declaration for one name, or move it into a function.",
+    "languages": [
+      "c",
+      "cpp"
+    ],
+    "classes": [
+      "source",
+      "test"
+    ],
+    "tags": [
+      "cpp",
+      "maintainability"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every file that includes point.hpp now has all of std in scope.",
+        "files": [
+          {
+            "path": "include/geometry/point.hpp",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#pragma once", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#include <vector>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "using namespace std;", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "struct Point { double x, y; };", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A .h header is C by extension; C++ code in it is still checked.",
+        "files": [
+          {
+            "path": "include/net/socket.h",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#ifndef NET_SOCKET_H", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#define NET_SOCKET_H", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "namespace net {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "using namespace boost::asio;", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "class Socket;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "#endif", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Inside a function body the directive stays local.",
+        "files": [
+          {
+            "path": "include/geometry/point.hpp",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#pragma once", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#include <cmath>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "struct Point {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    double x, y;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    double norm() const {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        using namespace std;", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        return sqrt(x * x + y * y);", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "};", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A source file is not included anywhere else.",
+        "files": [
+          {
+            "path": "src/main.cpp",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#include <iostream>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "using namespace std;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "int main() {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    cout << \"hi\" << endl;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

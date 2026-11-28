@@ -1,0 +1,3533 @@
+[
+  {
+    "id": "hygiene/binary-file",
+    "pack": "hygiene",
+    "severity": "error",
+    "title": "Binary file added or changed",
+    "rationale": "Binary content cannot be reviewed as text. Native executables and libraries run with the project's privileges and are the classic place to hide a backdoor; archives hide arbitrary files.",
+    "hint": "Build binaries from source in CI or download them pinned by checksum; keep archives out of the repository.",
+    "languages": null,
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "test",
+      "text",
+      "vendored",
+      "workflow"
+    ],
+    "tags": [
+      "hygiene",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "An executable binary (error).",
+        "files": [
+          {
+            "path": "tools/protoc",
+            "old_path": null,
+            "status": "added",
+            "kind": "binary",
+            "old_mode": null,
+            "new_mode": "100755",
+            "file_hit": true,
+            "lines": []
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A native library (error).",
+        "files": [
+          {
+            "path": "lib/libfast.so",
+            "old_path": null,
+            "status": "added",
+            "kind": "binary",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": []
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An archive (warning).",
+        "files": [
+          {
+            "path": "vendor/plugin.jar",
+            "old_path": null,
+            "status": "added",
+            "kind": "binary",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": []
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Any other binary (note).",
+        "files": [
+          {
+            "path": "assets/font.woff2",
+            "old_path": null,
+            "status": "added",
+            "kind": "binary",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": []
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Deleting a binary.",
+        "files": [
+          {
+            "path": "lib/libold.so",
+            "old_path": null,
+            "status": "deleted",
+            "kind": "binary",
+            "old_mode": "100644",
+            "new_mode": null,
+            "file_hit": false,
+            "lines": []
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A pure rename keeps the same content.",
+        "files": [
+          {
+            "path": "lib/libfast.so",
+            "old_path": "bin/libfast.so",
+            "status": "renamed",
+            "kind": "binary",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/blanket-suppression",
+    "pack": "hygiene",
+    "severity": "warning",
+    "title": "Blanket lint or type suppression",
+    "rationale": "A suppression without a specific code silences every current and future finding on that line or file, not just the one it was written for.",
+    "hint": "Name the code being suppressed (noqa: E501, type: ignore[attr-defined], eslint-disable-next-line no-console, nolint:errcheck).",
+    "languages": [
+      "c",
+      "cpp",
+      "csharp",
+      "dart",
+      "elixir",
+      "go",
+      "groovy",
+      "java",
+      "javascript",
+      "kotlin",
+      "lua",
+      "objc",
+      "perl",
+      "php",
+      "python",
+      "r",
+      "ruby",
+      "rust",
+      "scala",
+      "swift",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "hygiene",
+      "suppression"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A bare noqa silences every check on the line.",
+        "files": [
+          {
+            "path": "src/app/views.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from app.models import *  # noqa", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/client.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "value = payload.get('id')  # type: ignore", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "web/src/legacy.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// @ts-nocheck", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export const x = 1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "web/src/legacy.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "/* eslint-disable */", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export const x = 1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "internal/run/run.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package run", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Run() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    defer f.Close() //nolint", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/lib.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#![allow(warnings)]", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "pub fn f() {}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/views.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "from app.models import *  # noqa: F403", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "value = payload.get('id')  # type: ignore[union-attr]", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "web/src/legacy.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// eslint-disable-next-line no-console", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "console.log('ready');", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "internal/run/run.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package run", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Run() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    defer f.Close() //nolint:errcheck", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A comment that only mentions noqa.",
+        "files": [
+          {
+            "path": "src/app/docs.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Never write a bare noqa comment in this module.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "VALUE = 1", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/java/shop/Legacy.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "@SuppressWarnings(\"all\")", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "class Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  List items = new ArrayList();", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/java/shop/Legacy.java",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "@SuppressWarnings({\"rawtypes\", \"unchecked\"})", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "class Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  List items = new ArrayList();", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/kotlin/shop/Legacy.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "@file:Suppress(\"warnings\")", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "val items = listOf(1)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/kotlin/shop/Legacy.kt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "@file:Suppress(\"UNCHECKED_CAST\")", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "val items = listOf(1)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "clang-tidy's NOLINT without checks silences every check on the line.",
+        "files": [
+          {
+            "path": "src/ring.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "static int ring_next(int i) { return (i + 1) % SIZE; }  // NOLINT", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/ring.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "static int ring_next(int i) { return (i + 1) % SIZE; }  // NOLINT(readability-magic-numbers)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/ring.cc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#pragma clang diagnostic push", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#pragma clang diagnostic ignored \"-Weverything\"", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "#include \"legacy.h\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "#pragma clang diagnostic pop", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/ring.cc",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#pragma clang diagnostic push", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#pragma clang diagnostic ignored \"-Wdeprecated-declarations\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "#include \"legacy.h\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "#pragma clang diagnostic pop", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Sources/Ring.m",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// NOLINTNEXTLINE", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "static NSInteger RingNext(NSInteger i) { return (i + 1) % 8; }", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "Sources/Ring.m",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// NOLINTNEXTLINE(readability-magic-numbers)", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "static NSInteger RingNext(NSInteger i) { return (i + 1) % 8; }", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Legacy.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#pragma warning disable", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "public class Legacy { public int unused; }", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "#pragma warning restore", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Legacy.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#pragma warning disable CS0649 // set by the serializer", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "public class Legacy { public int unused; }", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "#pragma warning restore CS0649", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/scala/shop/Legacy.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "@nowarn", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "object Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  val items = List(1)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/scala/shop/Legacy.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "@nowarn(\"cat=deprecation\")", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "object Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  val items = List(1)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/groovy/shop/Legacy.groovy",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// codenarc-disable", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "class Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  def items = [1]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/main/groovy/shop/Legacy.groovy",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// codenarc-disable UnusedVariable", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "class Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  def items = [1]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "Sources/Shop/Legacy.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// swiftlint:disable all", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "struct Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    let items = [1]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "Sources/Shop/Legacy.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// swiftlint:disable:next identifier_name", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "struct Legacy {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    let x = [1]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/legacy.dart",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// ignore_for_file: type=lint", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "var items = [1];", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/legacy.dart",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// ignore_for_file: avoid_print", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "void main() => print([1]);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Legacy.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "// phpcs:ignoreFile", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "function legacy() { return 1; }", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Legacy.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "// phpcs:ignore Squiz.Functions.GlobalFunction -- kept for the old API", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "function legacy() { return 1; }", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/legacy.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# rubocop:disable all", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "def legacy", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  1", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/legacy.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# rubocop:disable Naming/MethodName", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "def Legacy", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  1", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "end", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "# rubocop:enable Naming/MethodName", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Perl::Critic's ## no critic without a policy list silences every policy.",
+        "files": [
+          {
+            "path": "lib/Legacy.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Legacy;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "no strict 'refs';  ## no critic", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/Legacy.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Legacy;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "no strict 'refs';  ## no critic (ProhibitNoStrict)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/legacy.lua",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "local unused = 1  -- luacheck: ignore", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "return {}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/legacy.lua",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "local unused = 1  -- luacheck: ignore 211", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "return {}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "R/legacy.R",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "legacy_Value <- function() 1  # nolint", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "R/legacy.R",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "legacy_Value <- function() 1  # nolint: object_name_linter.", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/legacy.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Legacy do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  # credo:disable-for-next-line", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  def run, do: IO.inspect(1)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/legacy.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Legacy do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  # credo:disable-for-next-line Credo.Check.Warning.IoInspect", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  def run, do: IO.inspect(1)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/commented-out-code",
+    "pack": "hygiene",
+    "severity": "note",
+    "title": "Commented-out code added",
+    "rationale": "Commented-out code rots: nobody knows whether it should come back, and version control already keeps the old code.",
+    "hint": "Delete it; Git history keeps it if it is ever needed again.",
+    "languages": [
+      "c",
+      "cpp",
+      "csharp",
+      "dart",
+      "elixir",
+      "go",
+      "groovy",
+      "hcl",
+      "java",
+      "javascript",
+      "kotlin",
+      "lua",
+      "objc",
+      "perl",
+      "php",
+      "powershell",
+      "python",
+      "r",
+      "ruby",
+      "rust",
+      "scala",
+      "swift",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "hygiene"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/cart.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def total(items):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    # discount = compute_discount(items)", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    # if discount:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    #     return sum(items) - discount", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return sum(items)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "web/src/cart.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function total(items: number[]): number {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  // const discount = computeDiscount(items);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  // if (discount > 0) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  //   return sum(items) - discount;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  // }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  return sum(items);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Prose comments.",
+        "files": [
+          {
+            "path": "src/app/cart.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def total(items):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    # Sum the item prices. Discounts are applied later,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    # by the checkout service, so they are not part of", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    # this total.", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return sum(items)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Doc comment examples are documentation.",
+        "files": [
+          {
+            "path": "src/lib.rs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "/// Adds one.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "///", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "/// ```", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "/// let x = add_one(1);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "/// assert_eq!(x, 2);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "/// ```", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "pub fn add_one(x: i32) -> i32 {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    x + 1", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/notes.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Steps:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "# Parse input", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "# Validate fields", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "# Save record", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "VALUE = 1", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/cart.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "int cart_total(const int *items, int n) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    int total = 0;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    // for (int i = 0; i < n; i++) {", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    //     total += items[i];", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    // }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    return total;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/cart.c",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "int cart_total(const int *items, int n) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    // Sum the items; the caller has already", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    // checked that n is not negative and that", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    // the array holds at least n items.", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    int total = 0;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    for (int i = 0; i < n; i++) total += items[i];", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    return total;", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Cart.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public class Cart", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    // public int Total()", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    // {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    //     return items.Sum();", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    // }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Cart.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public class Cart", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    /// <example>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    /// var total = cart.Total();", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    /// </example>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    public int Total() => items.Sum();", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Cart.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "function total(array $items): int", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    # foreach ($items as $item) {", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    #     $total += $item;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    # }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    return array_sum($items);", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Cart.php",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?php", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "// Totals are kept in cents: a float would lose", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "// precision on large orders, and the payment", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "// provider expects whole numbers anyway.", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "function total(array $items): int", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    return array_sum($items);", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "main.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_s3_bucket\" \"logs\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  bucket = \"shop-logs\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "# resource \"aws_s3_bucket\" \"backup\" {", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "#   bucket = \"shop-backup\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "# }", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "main.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Logs are kept for 90 days; the lifecycle rule", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "# lives in the logging module so that every", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "# environment gets the same retention.", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "resource \"aws_s3_bucket\" \"logs\" {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  bucket = \"shop-logs\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/cart.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class Cart", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  # def total", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  #   items.sum(&:price)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  # end", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An rdoc example indented under prose is documentation.",
+        "files": [
+          {
+            "path": "lib/cart.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class Cart", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  # Sums the prices.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  #", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  #   cart = Cart.new", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  #   total = cart.total", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  #   puts(total)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  def total = items.sum(&:price)", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/cart.lua",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "local M = {}", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "-- function M.total(items)", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "--   local sum = 0", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "--   return sum", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "-- end", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "return M", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/cart.lua",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "local M = {}", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "--- Sum the prices.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "--- @param items table", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "--- @return number", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "function M.total(items) return 0 end", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "return M", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "R/cart.R",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# total <- function(items) {", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "#   sum(items)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "# }", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "total <- function(items) sum(items, na.rm = TRUE)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "R/cart.R",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#' Sum the prices", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "#' @param items numeric vector", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "#' @examples total(c(1, 2))", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "total <- function(items) sum(items, na.rm = TRUE)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/cart.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Cart do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  # def total(items) do", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  #   Enum.sum(items)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  # end", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/cart.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Cart do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  # Totals are integers in cents, so that", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  # rounding never drifts between the cart", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  # and the invoice.", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  def total(items), do: Enum.sum(items)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Cart.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "function Get-Total($Items) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    # $total = 0", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    # foreach ($item in $Items) { $total += $item }", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    # Write-Output $total", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    ($Items | Measure-Object -Sum).Sum", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Cart.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "function Get-Total($Items) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    # .SYNOPSIS", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    # Sums the prices.", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    # .EXAMPLE", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    ($Items | Measure-Object -Sum).Sum", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/Cart.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Cart;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "# sub total {", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "#   my ($self) = @_;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "#   return sum @{ $self->{items} };", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "# }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A ## comment block is a Perl banner, not code.",
+        "files": [
+          {
+            "path": "lib/Cart.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Cart;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "## Totals are kept in cents.", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "## my $total = 0;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "## return $total;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/cart.dart",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "int total(List<int> items) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  // var sum = 0;", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  // for (final item in items) sum += item;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  // return sum;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  return items.fold(0, (a, b) => a + b);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "lib/cart.dart",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "/// Sums the items.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "///", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "/// ```dart", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "/// total([1, 2]);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "/// ```", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "int total(List<int> items) => items.fold(0, (a, b) => a + b);", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/conflict-marker",
+    "pack": "hygiene",
+    "severity": "error",
+    "title": "Merge conflict marker",
+    "rationale": "A conflict marker means a merge was committed unresolved: the file holds both versions and usually no longer builds or parses.",
+    "hint": "Resolve the conflict, keep the intended version and remove every marker line.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "hygiene",
+      "merge"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "An unresolved merge left both versions in a Python module.",
+        "files": [
+          {
+            "path": "src/shop/cart.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def total(items):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<<<<<<< HEAD", "hit": true},
+              {"op": " ", "old": 2, "new": 3, "text": "    return sum(item.price for item in items)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "=======", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    return round(sum(item.price for item in items), 2)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": ">>>>>>> feature/rounding", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Markers outside a fenced code block in Markdown are real conflicts.",
+        "files": [
+          {
+            "path": "README.md",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "# Setup", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<<<<<<< HEAD", "hit": true},
+              {"op": " ", "old": 3, "new": 4, "text": "Install with pip.", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "=======", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "Install with uv.", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": ">>>>>>> main", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "diff3-style conflicts also carry a ||||||| base marker.",
+        "files": [
+          {
+            "path": "internal/limits/limits.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package limits", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<<<<<<< ours", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "const Max = 10", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "||||||| base", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "const Max = 5", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "=======", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "const Max = 20", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": ">>>>>>> theirs", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The rule cannot tell a fixture from a real conflict: ignore fixture paths in the trusted config instead.",
+        "files": [
+          {
+            "path": "tests/test_merge.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "CONFLICTED = \"\"\"\\", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<<<<<<< HEAD", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "a = 1", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "=======", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "a = 2", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": ">>>>>>> other", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "\"\"\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Markers inside a Markdown fenced code block are documentation.",
+        "files": [
+          {
+            "path": "docs/merging.md",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "## Resolving conflicts", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "Git marks both versions of a conflicting hunk:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "```text", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "<<<<<<< HEAD", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "ours", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "=======", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "theirs", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": ">>>>>>> branch", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "```", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A lone ======= is a heading underline.",
+        "files": [
+          {
+            "path": "CHANGES.md",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Release notes", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "=======", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "The parser accepts trailing commas.", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A deeply nested mail quote is not a conflict block.",
+        "files": [
+          {
+            "path": "docs/thread.txt",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": ">>>>>>> On Tuesday, Ana wrote:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": ">>>>>>> Ship it.", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Indented markers (a literal block, a YAML block scalar) are examples.",
+        "files": [
+          {
+            "path": "docs/git.rst",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Merging", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "=======", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "Example::", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <<<<<<< HEAD", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    ours", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    =======", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    theirs", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    >>>>>>> branch", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An existing conflict block whose markers did not change is not re-reported.",
+        "files": [
+          {
+            "path": "notes.txt",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<<<<<<< HEAD", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "kept as is", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "=======", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "also kept", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": ">>>>>>> old", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "new line", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/debug-artifact",
+    "pack": "hygiene",
+    "severity": "error",
+    "title": "Debugging leftover committed",
+    "rationale": "Core dumps, heap profiles, crash logs and patch leftovers never belong in a repository: they bloat it, and dumps and profiles hold process memory, which can include secrets and personal data.",
+    "hint": "Remove the file and add its pattern to .gitignore.",
+    "languages": null,
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "lockfile",
+      "manifest",
+      "source",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "hygiene",
+      "leak"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A core dump holds the memory of the crashed process.",
+        "files": [
+          {
+            "path": "core.48213",
+            "old_path": null,
+            "status": "added",
+            "kind": "binary",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": []
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "npm-debug.log",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "0 info it worked if it ends with ok", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A leftover of a merge tool or patch.",
+        "files": [
+          {
+            "path": "src/app/models.py.orig",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class Order:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    pass", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "heap/app.heapsnapshot",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{\"snapshot\": {}}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A script named core.",
+        "files": [
+          {
+            "path": "bin/core",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "exec python -m app.core \"$@\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The original manifest cargo package ships in every crate.",
+        "files": [
+          {
+            "path": "third-party/crates/itoa-1.0.19/Cargo.toml.orig",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[package]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"itoa\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"1.0.19\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Patch tools keep .rej fixtures in their tests.",
+        "files": [
+          {
+            "path": "tests/fixtures/conflict.rej",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "--- a/x", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "+++ b/x", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/core.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def main():", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    return 0", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/executable-bit",
+    "pack": "hygiene",
+    "severity": "note",
+    "title": "Executable bit set on a non-script",
+    "rationale": "A file without a shebang that is not a script cannot be run directly; the executable bit is usually an accident (a copy from a FAT drive or a Windows tool).",
+    "hint": "Remove it with git update-index --chmod=-x <path>, or add a shebang.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "hygiene"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100755",
+            "file_hit": true,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "port: 8080", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "README.md",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100755",
+            "file_hit": true,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "# Shop", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A script with a shebang.",
+        "files": [
+          {
+            "path": "scripts/release",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100755",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "echo", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A shell script by extension.",
+        "files": [
+          {
+            "path": "scripts/build.sh",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100755",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "echo build", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/generated-file-edited",
+    "pack": "hygiene",
+    "severity": "warning",
+    "title": "Generated file edited",
+    "rationale": "Generated files are overwritten the next time the generator runs, so a hand edit is lost; and a file that declares itself generated tends to be skipped in review.",
+    "hint": "Change the generator or its input and regenerate; list generated paths in the trusted config.",
+    "languages": null,
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "test",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "generated",
+      "hygiene"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A hand edit to a build output.",
+        "files": [
+          {
+            "path": "dist/app.js",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "export const version = '1.2.0';", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "export const version = '1.2.1';", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "internal/api/types.go",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// Code generated by apigen. DO NOT EDIT.", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 1, "new": 3, "text": "package api", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Adding a build output is not editing one.",
+        "files": [
+          {
+            "path": "dist/app.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export const version = '1.2.0';", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The marker was already there.",
+        "files": [
+          {
+            "path": "internal/api/types.go",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "// Code generated by apigen. DO NOT EDIT.", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "package api", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "type ID string", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The marker in a string is data, not a marker.",
+        "files": [
+          {
+            "path": "src/app/gen.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "MARKER = \"@generated\"", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/large-file",
+    "pack": "hygiene",
+    "severity": "warning",
+    "title": "Large text file",
+    "rationale": "A text file over 512 KiB is rarely written by hand: it is usually data, a build output or a dump; it bloats every clone and nobody reviews it line by line.",
+    "hint": "Generate it at build time, store it with Git LFS, or keep it out of the repository.",
+    "languages": null,
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "manifest",
+      "source",
+      "test",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "hygiene",
+      "size"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "data/cities.csv",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "name,country", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "Zurich,CH", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A file that grows past 512 KiB.",
+        "files": [
+          {
+            "path": "src/app/fixtures.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "ROWS = []", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "ROWS = [1, 2, 3]", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Lockfiles are large by nature.",
+        "files": [
+          {
+            "path": "package-lock.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{\"lockfileVersion\": 3}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "data/cities.csv",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "name,country", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "Zurich,CH", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/minified-file",
+    "pack": "hygiene",
+    "severity": "warning",
+    "title": "Minified file changed",
+    "rationale": "Minified code cannot be reviewed: what it does, and whether it matches its source, is hidden in long unreadable lines.",
+    "hint": "Commit the source and build the minified file in CI, or vendor a pinned release.",
+    "languages": null,
+    "classes": [
+      "minified",
+      "source",
+      "text"
+    ],
+    "tags": [
+      "generated",
+      "hygiene"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "static/vendor.min.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "!function(e){return e}(window);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Minified JavaScript under an ordinary name.",
+        "files": [
+          {
+            "path": "src/widget.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "var a=f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);f(1),g(2),h(3);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/widget.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function widget() {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  return 1;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A long line of readable code is not minified.",
+        "files": [
+          {
+            "path": "src/data.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export const WORDS = ['alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', 'alpha', 'beta', ];", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/nul-in-source",
+    "pack": "hygiene",
+    "severity": "error",
+    "title": "NUL byte in a text file",
+    "rationale": "Git and reviewers treat a NUL byte as binary content: diffs hide it, compilers and interpreters often reject it, and it can smuggle content past review.",
+    "hint": "Remove the NUL byte; write it as an escape sequence if the program needs one.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "encoding",
+      "hygiene"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A raw NUL character, not the escape sequence, in a Python string.",
+        "files": [
+          {
+            "path": "src/app/codec.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "MAGIC = b\"PK\"", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "SEP = \"a\\x00b\"", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A shebang keeps the file text even with a NUL byte.",
+        "files": [
+          {
+            "path": "scripts/setup.sh",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/bin/sh", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "echo ready\\x00", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The escape sequence is fine.",
+        "files": [
+          {
+            "path": "src/app/codec.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "SEP = \"a\\x00b\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/codec.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package codec", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "const Sep = \"\\x00\"", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/quality-gate-weakened",
+    "pack": "hygiene",
+    "severity": "warning",
+    "title": "Lint or type check weakened",
+    "rationale": "Turning off strict type checking, ignoring lint codes or switching rules off lets a whole class of defects through for every later change, not just this one.",
+    "hint": "Fix the findings instead, or scope the exception to the lines or files that need it.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "hygiene",
+      "suppression"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "tsconfig.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"compilerOptions\": {", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    \"strict\": true", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"strict\": false", "hit": true},
+              {"op": " ", "old": 4, "new": 4, "text": "  }", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pyproject.toml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[tool.ruff.lint]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "select = [\"E\", \"F\"]", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "ignore = [\"E501\"]", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "ignore = [\"E501\", \"F401\"]", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".eslintrc.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"rules\": {", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    \"eqeqeq\": \"error\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"eqeqeq\": \"error\",", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"no-console\": \"off\"", "hit": true},
+              {"op": " ", "old": 4, "new": 5, "text": "  }", "hit": false},
+              {"op": " ", "old": 5, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "eslint.config.js",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "export default [", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  {", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    rules: {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      'no-unused-vars': 'off',", "hit": true},
+              {"op": " ", "old": 4, "new": 5, "text": "    },", "hit": false},
+              {"op": " ", "old": 5, "new": 6, "text": "  },", "hit": false},
+              {"op": " ", "old": 6, "new": 7, "text": "];", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "mypy.ini",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[mypy]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "strict = True", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "[mypy-app.legacy.*]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "ignore_errors = True", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "tsconfig.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"compilerOptions\": {", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    \"strict\": true", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"strict\": true,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"target\": \"es2022\"", "hit": false},
+              {"op": " ", "old": 4, "new": 5, "text": "  }", "hit": false},
+              {"op": " ", "old": 5, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Selecting more rules tightens the gate.",
+        "files": [
+          {
+            "path": "pyproject.toml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[tool.ruff.lint]", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "select = [\"E\", \"F\"]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "select = [\"E\", \"F\", \"B\"]", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "ignore = [\"E501\"]", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Turning a rule on is the opposite of weakening.",
+        "files": [
+          {
+            "path": ".eslintrc.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"rules\": {", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    \"no-console\": \"off\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    \"no-console\": \"error\"", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  }", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Warnings no longer fail the build.",
+        "files": [
+          {
+            "path": "src/Shop/Shop.csproj",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<Project Sdk=\"Microsoft.NET.Sdk\">", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  <PropertyGroup>", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    <TargetFramework>net8.0</TargetFramework>", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "    <Nullable>enable</Nullable>", "hit": false},
+              {"op": "-", "old": 5, "new": null, "text": "    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>", "hit": true},
+              {"op": " ", "old": 6, "new": 6, "text": "    <NoWarn>$(NoWarn);CS1591</NoWarn>", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  </PropertyGroup>", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "</Project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A new code in NoWarn silences it for the whole project.",
+        "files": [
+          {
+            "path": "src/Shop/Shop.csproj",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<Project Sdk=\"Microsoft.NET.Sdk\">", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  <PropertyGroup>", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    <TargetFramework>net8.0</TargetFramework>", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "    <Nullable>enable</Nullable>", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>", "hit": false},
+              {"op": "-", "old": 6, "new": null, "text": "    <NoWarn>$(NoWarn);CS1591</NoWarn>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <NoWarn>$(NoWarn);CS1591;CS8618</NoWarn>", "hit": true},
+              {"op": " ", "old": 7, "new": 7, "text": "  </PropertyGroup>", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "</Project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "-Werror dropped from the compile options.",
+        "files": [
+          {
+            "path": "CMakeLists.txt",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "cmake_minimum_required(VERSION 3.20)", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "project(shop C)", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "add_library(shop src/cart.c)", "hit": false},
+              {"op": "-", "old": 4, "new": null, "text": "target_compile_options(shop PRIVATE -Wall -Wextra -Werror)", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "target_compile_options(shop PRIVATE -Wall -Wextra)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "build.gradle.kts",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "kotlin {", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  compilerOptions {", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "    allWarningsAsErrors = true", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    allWarningsAsErrors = false", "hit": true},
+              {"op": " ", "old": 4, "new": 4, "text": "  }", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "phpstan.neon.dist",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "parameters:", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    level: 8", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    level: 5", "hit": true},
+              {"op": " ", "old": 3, "new": 3, "text": "    paths:", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "        - src", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A higher Psalm errorLevel reports less.",
+        "files": [
+          {
+            "path": "psalm.xml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<?xml version=\"1.0\"?>", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "<psalm errorLevel=\"2\">", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<psalm errorLevel=\"4\">", "hit": true},
+              {"op": " ", "old": 3, "new": 3, "text": "</psalm>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".rubocop.yml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "AllCops:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  NewCops: enable", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "Style/StringLiterals:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  EnforcedStyle: double_quotes", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "Metrics/MethodLength:", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "  Enabled: false", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".swiftlint.yml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "disabled_rules:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  - todo", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  - force_cast", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "analysis_options.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "include: package:lints/recommended.yaml", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "analyzer:", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  language:", "hit": false},
+              {"op": "-", "old": 5, "new": null, "text": "    strict-casts: true", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    strict-casts: false", "hit": true},
+              {"op": " ", "old": 6, "new": 6, "text": "", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "linter:", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "  rules:", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "    avoid_print: true", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A NoWarn code removed tightens the build.",
+        "files": [
+          {
+            "path": "src/Shop/Shop.csproj",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<Project Sdk=\"Microsoft.NET.Sdk\">", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  <PropertyGroup>", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    <TargetFramework>net8.0</TargetFramework>", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "    <Nullable>enable</Nullable>", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>", "hit": false},
+              {"op": "-", "old": 6, "new": null, "text": "    <NoWarn>$(NoWarn);CS1591</NoWarn>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <NoWarn>$(NoWarn)</NoWarn>", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  </PropertyGroup>", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "</Project>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A flag added and a comment that mentions -Wno-error.",
+        "files": [
+          {
+            "path": "CMakeLists.txt",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "cmake_minimum_required(VERSION 3.20)", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "project(shop C)", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "add_library(shop src/cart.c)", "hit": false},
+              {"op": "-", "old": 4, "new": null, "text": "target_compile_options(shop PRIVATE -Wall -Wextra -Werror)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "target_compile_options(shop PRIVATE -Wall -Wextra -Wpedantic -Werror)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "# -Wno-error was needed for the old compiler", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "phpstan.neon",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "parameters:", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    level: 8", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    level: max", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    paths:", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "        - src", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Configuring a cop is not disabling it.",
+        "files": [
+          {
+            "path": ".rubocop.yml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "AllCops:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  NewCops: enable", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "Style/StringLiterals:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  EnforcedStyle: double_quotes", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "Metrics/MethodLength:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  Max: 20", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "analysis_options.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "include: package:lints/recommended.yaml", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "analyzer:", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "  language:", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    strict-casts: true", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "linter:", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "  rules:", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "    avoid_print: true", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    prefer_const: true", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/symlink-added",
+    "pack": "hygiene",
+    "severity": "error",
+    "title": "Symlink added",
+    "rationale": "A symlink changes what a path holds without any content showing in the diff, and behaves differently on Windows checkouts and in archives. A link named as code (conftest.py, a .rake task), agent instructions, a workflow, a manifest or a lockfile makes tools load or run its target's text, which was only ever reviewed as whatever file it really is: that is an error; any other link is a warning.",
+    "hint": "Check that the target is intended and that every platform you ship to handles it.",
+    "languages": null,
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "lockfile",
+      "manifest",
+      "source",
+      "test",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "hygiene",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A warning: a link under a documentation name.",
+        "files": [
+          {
+            "path": "docs/README.md",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "../README.md", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A warning: the name has no code language.",
+        "files": [
+          {
+            "path": "bin/tool",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "../scripts/tool.sh", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An error: pytest imports conftest.py, so the target's text runs as Python, though it was only ever reviewed as a text file.",
+        "files": [
+          {
+            "path": "conftest.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "docs/notes.txt", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An error: a workflow whose steps live in a file reviewed as something else.",
+        "files": [
+          {
+            "path": ".github/workflows/release.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "../../ci/release.yml", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An error: a harmless link renamed to a Rake task counts as added there.",
+        "files": [
+          {
+            "path": "lib/tasks/deploy.rake",
+            "old_path": "docs/deploy-link",
+            "status": "renamed",
+            "kind": "symlink",
+            "old_mode": "120000",
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "../../docs/deploy.txt", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "../../docs/deploy.txt", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Moving a link that keeps a harmless name.",
+        "files": [
+          {
+            "path": "docs/guide/README.md",
+            "old_path": "docs/README.md",
+            "status": "renamed",
+            "kind": "symlink",
+            "old_mode": "120000",
+            "new_mode": "120000",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "../README.md", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "../README.md", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Retargeting an existing link under a harmless name is not adding one.",
+        "files": [
+          {
+            "path": "docs/README.md",
+            "old_path": null,
+            "status": "modified",
+            "kind": "symlink",
+            "old_mode": "120000",
+            "new_mode": "120000",
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "../README.md", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "../README.rst", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An error: retargeting a link named as code changes what runs there as much as adding it would.",
+        "files": [
+          {
+            "path": "conftest.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "symlink",
+            "old_mode": "120000",
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "tests/fixtures/conftest_base.py", "hit": false},
+              {"op": "+", "old": null, "new": 1, "text": "docs/notes.txt", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Removing a link.",
+        "files": [
+          {
+            "path": "docs/README.md",
+            "old_path": null,
+            "status": "deleted",
+            "kind": "symlink",
+            "old_mode": "120000",
+            "new_mode": null,
+            "file_hit": false,
+            "lines": [
+              {"op": "-", "old": 1, "new": null, "text": "../README.md", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/symlink-escapes-repo",
+    "pack": "hygiene",
+    "severity": "error",
+    "title": "Symlink points outside the repository",
+    "rationale": "A symlink to an absolute path or above the repository root makes builds, tools and CI read or write files outside the checkout, such as credentials in the home directory.",
+    "hint": "Point the link at a path inside the repository, or copy the file instead.",
+    "languages": null,
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "test",
+      "text",
+      "vendored",
+      "workflow"
+    ],
+    "tags": [
+      "hygiene",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "An absolute target reads from outside the checkout.",
+        "files": [
+          {
+            "path": "config/credentials",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "/home/ci/.aws/credentials", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Two levels up from docs/ is above the repository root.",
+        "files": [
+          {
+            "path": "docs/shared",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": true,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "../../shared/docs", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "One level up from docs/ is the repository root.",
+        "files": [
+          {
+            "path": "docs/README.md",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "../README.md", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "web/assets/logo.svg",
+            "old_path": null,
+            "status": "added",
+            "kind": "symlink",
+            "old_mode": null,
+            "new_mode": "120000",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "./../../brand/logo.svg", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hygiene/todo-added",
+    "pack": "hygiene",
+    "severity": "note",
+    "title": "TODO added",
+    "rationale": "A new TODO or FIXME marks work the change leaves unfinished.",
+    "hint": "Finish it, or link the TODO to a tracked issue.",
+    "languages": null,
+    "classes": null,
+    "tags": [
+      "hygiene"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/app/cart.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def total(items):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    # TODO: apply discounts", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    return 0", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "web/src/cart.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export const x = 1; // FIXME rounding", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Strings are data.",
+        "files": [
+          {
+            "path": "src/app/cart.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "TODO_LIST = \"todo\"", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "label = \"TODO\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A placeholder pattern is not a TODO.",
+        "files": [
+          {
+            "path": "src/app/phone.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Format: XXX-XXXX", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "PATTERN = r'\\d{3}-\\d{4}'", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

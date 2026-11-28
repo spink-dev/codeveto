@@ -1,0 +1,389 @@
+[
+  {
+    "id": "swift/ats-disabled",
+    "pack": "swift",
+    "severity": "warning",
+    "title": "App Transport Security disabled",
+    "rationale": "NSAllowsArbitraryLoads set to true in an app's Info.plist turns off App Transport Security for every connection: the app may load plain HTTP and accept weak TLS, so traffic can be read and altered on the network. App Store review asks for a justification. Scope exceptions to the hosts that need them with NSExceptionDomains, or NSAllowsLocalNetworking for local development servers. Only files named Info.plist or <Target>-Info.plist outside test targets are read.",
+    "hint": "Remove NSAllowsArbitraryLoads and add NSExceptionDomains entries for the hosts that need HTTP.",
+    "languages": [
+      "text"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-319",
+      "ios",
+      "security",
+      "swift",
+      "tls"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every connection may use plain HTTP.",
+        "files": [
+          {
+            "path": "App/Info.plist",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<plist version=\"1.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "<dict>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <key>CFBundleIdentifier</key>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    <key>NSAppTransportSecurity</key>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <dict>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        <key>NSAllowsArbitraryLoads</key>", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "        <true/>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    </dict>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "</dict>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "</plist>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Flipping the value from false to true is reported on the value line.",
+        "files": [
+          {
+            "path": "App/Info.plist",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "<plist version=\"1.0\">", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "<dict>", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "    <key>CFBundleIdentifier</key>", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "    <key>NSAppTransportSecurity</key>", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "    <dict>", "hit": false},
+              {"op": " ", "old": 9, "new": 9, "text": "        <key>NSAllowsArbitraryLoads</key>", "hit": false},
+              {"op": "-", "old": 10, "new": null, "text": "        <false/>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        <true/>", "hit": true},
+              {"op": " ", "old": 11, "new": 11, "text": "    </dict>", "hit": false},
+              {"op": " ", "old": 12, "new": 12, "text": "</dict>", "hit": false},
+              {"op": " ", "old": 13, "new": 13, "text": "</plist>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Exceptions scoped to one host and to the local network.",
+        "files": [
+          {
+            "path": "App/Info.plist",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<plist version=\"1.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "<dict>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <key>CFBundleIdentifier</key>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    <key>NSAppTransportSecurity</key>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <dict>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        <key>NSAllowsLocalNetworking</key>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        <true/>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        <key>NSExceptionDomains</key>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "        <dict>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "            <key>legacy.example.com</key>", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "            <dict>", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "                <key>NSExceptionAllowsInsecureHTTPLoads</key>", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "                <true/>", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "            </dict>", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "        </dict>", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "    </dict>", "hit": false},
+              {"op": "+", "old": null, "new": 20, "text": "</dict>", "hit": false},
+              {"op": "+", "old": null, "new": 21, "text": "</plist>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Set to false, and a commented-out entry.",
+        "files": [
+          {
+            "path": "App/Info.plist",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<plist version=\"1.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "<dict>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <key>CFBundleIdentifier</key>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    <!-- <key>NSAllowsArbitraryLoads</key><true/> -->", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <key>NSAppTransportSecurity</key>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    <dict>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        <key>NSAllowsArbitraryLoads</key>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        <false/>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    </dict>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "</dict>", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "</plist>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Only Info.plist configures App Transport Security.",
+        "files": [
+          {
+            "path": "Config/Settings.plist",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<plist version=\"1.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "<dict>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <key>CFBundleIdentifier</key>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    <key>NSAllowsArbitraryLoads</key>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <true/>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "</dict>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "</plist>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Older Xcode projects name the file <Target>-Info.plist.",
+        "files": [
+          {
+            "path": "MyApp/MyApp-Info.plist",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<plist version=\"1.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "<dict>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <key>CFBundleIdentifier</key>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    <key>NSAppTransportSecurity</key>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <dict>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        <key>NSAllowsArbitraryLoads</key>", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "        <true/>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    </dict>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "</dict>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "</plist>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A <Target>-Info.plist that keeps App Transport Security on.",
+        "files": [
+          {
+            "path": "MyApp/MyApp-Info.plist",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "<plist version=\"1.0\">", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "<dict>", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    <key>CFBundleIdentifier</key>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    <key>NSAppTransportSecurity</key>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    <dict>", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        <key>NSAllowsArbitraryLoads</key>", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        <false/>", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    </dict>", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "</dict>", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "</plist>", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "swift/force-try",
+    "pack": "swift",
+    "severity": "warning",
+    "title": "Force try (try!)",
+    "rationale": "try! turns any error the call throws into a crash: the process stops with a fatal error instead of reporting the failure. Each new try! is a claim that the call can never fail that the compiler cannot check; input, the network or the file system eventually prove it wrong. It is fine where a failure really is a programmer error (a literal regular expression, a bundled resource), but say so with a do/catch and a precondition message. Test files, test-support and benchmark targets are not reported.",
+    "hint": "Propagate the error with try, handle it with do/catch, or use try? where nil is a valid outcome.",
+    "languages": [
+      "swift"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "crash",
+      "error-handling",
+      "swift"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A missing or corrupt file crashes the app instead of showing an error.",
+        "files": [
+          {
+            "path": "Sources/Profile/ProfileStore.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import Foundation", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "struct ProfileStore {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    let url: URL", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    func load() -> Profile {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        let data = try! Data(contentsOf: url)", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "        return try! JSONDecoder().decode(Profile.self, from: data)", "hit": true},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A network error becomes a crash.",
+        "files": [
+          {
+            "path": "App/Sync/SyncClient.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "func refresh() async -> [Item] {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    try! await api.items()", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "try and try? report or tolerate the failure; the comment only mentions try!.",
+        "files": [
+          {
+            "path": "Sources/Profile/ProfileStore.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import Foundation", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "struct ProfileStore {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    let url: URL", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    // Never use try! here: the file may be missing.", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    func load() throws -> Profile {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        let data = try Data(contentsOf: url)", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        return try JSONDecoder().decode(Profile.self, from: data)", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    func cached() -> Profile? {", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        try? load()", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test code is not reported.",
+        "files": [
+          {
+            "path": "Tests/ProfileTests/ProfileStoreTests.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import XCTest", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "@testable import Profile", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "final class ProfileStoreTests: XCTestCase {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    func testLoad() {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        let profile = try! ProfileStore(url: fixtureURL).load()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        XCTAssertEqual(profile.name, \"Ada\")", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Strings only mention try!.",
+        "files": [
+          {
+            "path": "Sources/Log/Format.swift",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "let banner = \"use try! only for literals\"", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "let pattern = #\"try!\\s+\"#", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

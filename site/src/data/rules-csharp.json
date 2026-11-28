@@ -1,0 +1,656 @@
+[
+  {
+    "id": "csharp/async-void",
+    "pack": "csharp",
+    "severity": "warning",
+    "title": "async void method",
+    "rationale": "An async void method cannot be awaited: callers cannot tell when it finishes, and an exception thrown after its first await goes to the synchronization context, which usually crashes the process. Event handlers are the one place the signature is required, so methods taking `object sender` or an `...EventArgs` parameter are not reported, nor are overrides, whose signature the base class fixes.",
+    "hint": "Return Task (or ValueTask) and await the call.",
+    "languages": [
+      "csharp"
+    ],
+    "classes": null,
+    "tags": [
+      "async",
+      "correctness",
+      "csharp"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Callers cannot await it, and an exception after the await crashes the process.",
+        "files": [
+          {
+            "path": "src/Shop/Services/CartService.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class CartService", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public async void RefreshAsync()", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        await _store.ReloadAsync();", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A generic method with the modifiers before async.",
+        "files": [
+          {
+            "path": "src/Shop/Jobs/Warmup.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "internal static class Warmup", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    private static async void Prime<T>(Cache<T> cache)", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        await cache.FillAsync();", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An event handler and an override: the signature is imposed.",
+        "files": [
+          {
+            "path": "src/Shop/Views/CartPage.xaml.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public partial class CartPage", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    private async void OnCheckoutClicked(object sender, EventArgs e)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        await _viewModel.CheckoutAsync();", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    protected override async void OnAppearing()", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        await _viewModel.LoadAsync();", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Only a comment and a string mention async void.",
+        "files": [
+          {
+            "path": "src/Shop/Services/CartService.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class CartService", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    // Never write `async void Refresh()`: return a Task.", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    public async Task RefreshAsync()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        _log.Info(\"async void is avoided here\");", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        await _store.ReloadAsync();", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "csharp/blocking-wait",
+    "pack": "csharp",
+    "severity": "warning",
+    "title": "Blocking wait on a task",
+    "rationale": "`.Result`, `.Wait()` and `.GetAwaiter().GetResult()` block a thread until the task finishes: under a UI or classic ASP.NET synchronization context the task's continuation needs that same thread and the call deadlocks, and on the thread pool it starves other work. Reported: `.GetAwaiter().GetResult()`, and `.Result` or `.Wait(...)` directly on an async call (`...Async(...)`, `Task.Run`, `WhenAll`, `ConfigureAwait`...); `.Wait(...)` also on a variable named like a task. `.Result` on a variable (usually read after the task completed) and `Wait` on semaphores and events are not reported, nor are test files.",
+    "hint": "Make the caller async and await the task.",
+    "languages": [
+      "csharp"
+    ],
+    "classes": [
+      "agent-config",
+      "source"
+    ],
+    "tags": [
+      "async",
+      "correctness",
+      "csharp"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Services/PriceClient.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class PriceClient", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public decimal GetPrice(string sku)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        var body = _http.GetStringAsync($\"/prices/{sku}\").Result;", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "        return decimal.Parse(body);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A call chain over several lines, and Wait on a task variable.",
+        "files": [
+          {
+            "path": "src/Shop/Startup/Migrations.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public static class Migrations", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public static void Apply(AppDbContext db)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        db.Database", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "            .MigrateAsync()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "            .GetAwaiter()", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "            .GetResult();", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        var seedTask = Task.Run(() => Seed(db));", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        seedTask.Wait();", "hit": true},
+              {"op": "+", "old": null, "new": 11, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Awaited calls; .Result on a task that already completed.",
+        "files": [
+          {
+            "path": "src/Shop/Services/PriceClient.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class PriceClient", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public async Task<decimal> GetPriceAsync(string sku)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        var body = await _http.GetStringAsync($\"/prices/{sku}\");", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        var tasks = new[] { LoadA(), LoadB() };", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        await Task.WhenAll(tasks);", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        var first = tasks[0].Result;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        return decimal.Parse(body) + first;", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Wait on a semaphore, and the pattern only in a string.",
+        "files": [
+          {
+            "path": "src/Shop/Infrastructure/Throttle.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class Throttle", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    private readonly SemaphoreSlim _gate = new(4);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    public void Enter()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        _gate.Wait();", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        Log(\"GetAsync().Result would deadlock here\");", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test files are not reported.",
+        "files": [
+          {
+            "path": "tests/Shop.Tests/PriceClientTests.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public class PriceClientTests", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    [Fact]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    public void Reads_price()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        Assert.Equal(3m, _client.GetPriceAsync(\"a\").Result);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "csharp/empty-catch",
+    "pack": "csharp",
+    "severity": "warning",
+    "title": "Empty catch block",
+    "rationale": "An empty catch block swallows the exception, including ones nobody anticipated, so failures disappear without a trace. A block holding a comment documents an intentional ignore and is not reported, nor is a catch with a `when` filter, which already chose the exceptions it takes (and is often a logging filter that returns false).",
+    "hint": "Handle or log the exception, rethrow it, or say in a comment why ignoring it is safe.",
+    "languages": [
+      "csharp"
+    ],
+    "classes": null,
+    "tags": [
+      "csharp",
+      "error-handling"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Services/Telemetry.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public static class Telemetry", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public static void Send(Event e)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        try", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "            _client.Post(e);", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        catch (Exception) { }", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A general catch clause with its braces on their own lines.",
+        "files": [
+          {
+            "path": "src/Shop/Services/Settings.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public static class Settings", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public static string? Read(string path)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        try { return File.ReadAllText(path); }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        catch", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "        {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        return null;", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A comment documents the ignore; the other catch handles it.",
+        "files": [
+          {
+            "path": "src/Shop/Services/Settings.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public static class Settings", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public static string? Read(string path)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        try { return File.ReadAllText(path); }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        catch (FileNotFoundException)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "            // A missing file means defaults.", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        catch (IOException ex) { _log.Warn(ex); }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        return null;", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A when filter already chose what to swallow; the string is not code.",
+        "files": [
+          {
+            "path": "src/Shop/Workers/Pump.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class Pump", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public async Task RunAsync(CancellationToken ct)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        try { await LoopAsync(ct); }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        _log.Info(\"catch { } is not used\");", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "csharp/lock-on-this",
+    "pack": "csharp",
+    "severity": "warning",
+    "title": "lock on a publicly reachable object",
+    "rationale": "`lock (this)`, `lock (typeof(T))` and `lock (\"name\")` lock an object other code can also lock: the instance is visible to every caller, a Type object is shared across the whole process, and string literals are interned, so unrelated code locking the same literal shares the lock. That invites deadlocks and contention nobody can see from this file.",
+    "hint": "Lock a private readonly object (or a System.Threading.Lock) owned by this class.",
+    "languages": [
+      "csharp"
+    ],
+    "classes": null,
+    "tags": [
+      "concurrency",
+      "csharp"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Infrastructure/Counter.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class Counter", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    private int _value;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    public void Increment()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        lock (this)", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "        {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "            _value++;", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A Type object and an interned string literal.",
+        "files": [
+          {
+            "path": "src/Shop/Infrastructure/Registry.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public static class Registry", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public static void Add(string key)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        lock (typeof(Registry)) { Items.Add(key); }", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "        lock (\"registry\") { Count++; }", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Infrastructure/Counter.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class Counter", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    private readonly object _gate = new();", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    private int _value;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    public void Increment()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        lock (_gate) { _value++; }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A System.Threading.Lock field; the bad forms only in a comment.",
+        "files": [
+          {
+            "path": "src/Shop/Infrastructure/Registry.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public static class Registry", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    private static readonly Lock Gate = new();", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    public static void Add(string key)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        // Do not lock (this) or lock (typeof(Registry)) here.", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        lock (Gate) { Items.Add(key); }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "csharp/not-implemented",
+    "pack": "csharp",
+    "severity": "note",
+    "title": "NotImplementedException thrown",
+    "rationale": "`throw new NotImplementedException()` marks a stub: the member compiles but fails at run time the first time anything calls it. It is often left behind by IDE scaffolding. A member that is deliberately unsupported should say so with NotSupportedException. Test files are not reported.",
+    "hint": "Implement the member, or throw NotSupportedException if it is unsupported by design.",
+    "languages": [
+      "csharp"
+    ],
+    "classes": [
+      "agent-config",
+      "source"
+    ],
+    "tags": [
+      "completeness",
+      "csharp"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/Shop/Payments/StripeGateway.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class StripeGateway : IPaymentGateway", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public Task RefundAsync(string chargeId)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        throw new NotImplementedException();", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An expression-bodied member.",
+        "files": [
+          {
+            "path": "src/Shop/Payments/LedgerView.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class LedgerView : IReadOnlyList<Entry>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public int Count => throw new System.NotImplementedException();", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "NotSupportedException states that the member is unsupported by design.",
+        "files": [
+          {
+            "path": "src/Shop/Payments/LedgerView.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class LedgerView : ICollection<Entry>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public bool IsReadOnly => true;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    public void Add(Entry item) => throw new NotSupportedException(\"read-only\");", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test files are not reported.",
+        "files": [
+          {
+            "path": "tests/Shop.Tests/Fakes/FakeGatewayTests.cs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "public sealed class FakeGateway : IPaymentGateway", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    public Task RefundAsync(string chargeId) => throw new NotImplementedException();", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

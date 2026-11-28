@@ -1,0 +1,1690 @@
+[
+  {
+    "id": "sql/delete-without-where",
+    "pack": "sql",
+    "severity": "error",
+    "title": "DELETE without WHERE",
+    "rationale": "A DELETE with no WHERE clause removes every row of the table; it is almost always a missing or lost condition.",
+    "hint": "Add the WHERE clause; if emptying the table is intended, use TRUNCATE in a migration.",
+    "languages": [
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "python",
+      "rust",
+      "sql",
+      "typescript"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "data-loss",
+      "sql"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The condition on expires_at was forgotten: every session is deleted.",
+        "files": [
+          {
+            "path": "db/cleanup.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "-- Remove expired sessions.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "DELETE FROM sessions;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "SQL in a string literal passed to execute() is checked too.",
+        "files": [
+          {
+            "path": "app/store.py",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "def reset(cur):", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "    cur.execute(\"DELETE FROM carts WHERE abandoned\")", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    cur.execute(\"DELETE FROM carts\")", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An alias and RETURNING do not limit the rows.",
+        "files": [
+          {
+            "path": "migrations/0007_purge.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DELETE FROM ONLY audit_log AS a", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "RETURNING a.id;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Lower-case SQL run by a known execute call counts, also through a constant.",
+        "files": [
+          {
+            "path": "app/sessions.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "PURGE = 'delete from sessions'", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "def purge(cur):", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    cur.execute(PURGE)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A comment inside the statement and an always-true WHERE change nothing.",
+        "files": [
+          {
+            "path": "db/migrations/0042_cleanup.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DELETE /* nightly */ FROM sessions WHERE 1 = 1;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A DELETE inside a CTE runs like any other.",
+        "files": [
+          {
+            "path": "db/migrations/0043_cleanup.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "WITH gone AS (DELETE FROM sessions RETURNING id)", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "SELECT count(*) FROM gone;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The WHERE clause after a comment still belongs to the statement.",
+        "files": [
+          {
+            "path": "db/cleanup.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DELETE FROM sessions -- expired ones only", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "WHERE expires_at < now();", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A LIMIT bounds the delete.",
+        "files": [
+          {
+            "path": "db/batch.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DELETE FROM outbox ORDER BY id LIMIT 500;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A concatenated string and prose are not judged as whole statements.",
+        "files": [
+          {
+            "path": "app/store.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def reset(cur, where):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    cur.execute(\"DELETE FROM carts \" + where)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    log.info(\"Delete from cart\")", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Tests empty their tables on purpose.",
+        "files": [
+          {
+            "path": "tests/conftest.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def clean(cur):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    cur.execute(\"DELETE FROM users\")", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Emptying a table the same migration creates loses nothing.",
+        "files": [
+          {
+            "path": "db/migrations/0044_import.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "CREATE TEMP TABLE import_rows (id bigint, email text);", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "DELETE FROM import_rows;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/drop-column",
+    "pack": "sql",
+    "severity": "warning",
+    "title": "Column dropped",
+    "rationale": "Dropping a column deletes its data and breaks every deployed version of the code that still reads or writes it.",
+    "hint": "Stop using the column in a release first, then drop it in a later migration.",
+    "languages": [
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "python",
+      "rust",
+      "sql",
+      "typescript"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "data-loss",
+      "migration",
+      "sql"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "migrations/0013_drop_fax.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE customers DROP COLUMN fax;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "MySQL allows DROP without COLUMN.",
+        "files": [
+          {
+            "path": "migrations/0014_cleanup.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE orders", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  ADD COLUMN note text,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  DROP legacy_ref;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Dropping constraints and defaults keeps the data.",
+        "files": [
+          {
+            "path": "migrations/0015_constraints.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE orders DROP CONSTRAINT orders_total_check;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ALTER TABLE orders ALTER COLUMN status DROP DEFAULT;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Reverting an added column in a down migration.",
+        "files": [
+          {
+            "path": "migrations/0016_add_note/down.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE orders DROP COLUMN note;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/drop-table",
+    "pack": "sql",
+    "severity": "warning",
+    "title": "Table dropped",
+    "rationale": "Dropping a table deletes its data for good; a rollback cannot bring it back.",
+    "hint": "Confirm the data is no longer needed or archived, and that no code still reads it.",
+    "languages": [
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "python",
+      "rust",
+      "sql",
+      "typescript"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "data-loss",
+      "migration",
+      "sql"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "migrations/0012_remove_legacy.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DROP TABLE legacy_invoices;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Only the down section of a goose migration is exempt.",
+        "files": [
+          {
+            "path": "db/migrate/20240101_cleanup.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "-- +goose Up", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "DROP TABLE IF EXISTS user_tokens;", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "-- +goose Down", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "CREATE TABLE user_tokens (id bigint PRIMARY KEY);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Flyway runs this as an up migration; dropping a schema drops all its tables.",
+        "files": [
+          {
+            "path": "db/migration/V42__shut_down.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DROP SCHEMA billing CASCADE;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A down migration reverts what its up migration created.",
+        "files": [
+          {
+            "path": "migrations/0012_remove_legacy.down.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DROP TABLE legacy_invoices;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A table dropped and created again in the same script is rebuilt.",
+        "files": [
+          {
+            "path": "db/schema.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DROP TABLE IF EXISTS settings;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "CREATE TABLE settings (key text PRIMARY KEY, value text NOT NULL);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Temporary tables hold no lasting data.",
+        "files": [
+          {
+            "path": "db/report.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "DROP TEMPORARY TABLE IF EXISTS tmp_totals;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/grant-all",
+    "pack": "sql",
+    "severity": "warning",
+    "title": "GRANT ALL",
+    "rationale": "GRANT ALL hands out every privilege, including ones the grantee never needs, such as DROP, ALTER and TRUNCATE.",
+    "hint": "Grant only the privileges the role needs (for example SELECT, INSERT, UPDATE).",
+    "languages": [
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "python",
+      "rust",
+      "sql",
+      "typescript"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "least-privilege",
+      "security",
+      "sql"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "db/roles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "GRANT ALL PRIVILEGES ON DATABASE shop TO reporting;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "db/roles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "GRANT ALL ON ALL TABLES IN SCHEMA public TO app;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Default privileges apply GRANT ALL to every table created later.",
+        "files": [
+          {
+            "path": "db/roles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO app;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "db/roles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER ROLE app WITH SUPERUSER;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "db/roles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "GRANT SELECT ON ALL TABLES IN SCHEMA public TO reporting;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "db/roles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "GRANT SELECT, INSERT, UPDATE ON orders TO app;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "REVOKE ALL ON orders FROM PUBLIC;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/grant-to-public",
+    "pack": "sql",
+    "severity": "warning",
+    "title": "Write or definer access granted to everyone",
+    "rationale": "PUBLIC is every role and anon is every visitor of a Supabase API: write privileges or EXECUTE on a SECURITY DEFINER function handed to them let anyone change data or run code with the owner's rights.",
+    "hint": "Grant writes to the roles that need them, and REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC (and anon) for SECURITY DEFINER functions.",
+    "languages": [
+      "sql"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-284",
+      "cwe-732",
+      "least-privilege",
+      "security",
+      "sql",
+      "supabase"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240505070000_orders.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "grant update, delete on public.orders to anon;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Postgres lets PUBLIC execute a new function unless it is revoked.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240505070100_promote.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create function public.promote_user(target uuid) returns void", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "language sql security definer set search_path = '' as $$", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  update public.profiles set role = 'admin' where id = target;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "$$;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Every privilege listed one by one is still write access for everyone.",
+        "files": [
+          {
+            "path": "db/roles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public TO PUBLIC;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Read grants are how Supabase exposes tables; RLS limits the rows.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240505070200_products.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "grant select on public.products to anon;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240505070100_promote.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create function public.promote_user(target uuid) returns void", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "language sql security definer set search_path = '' as $$", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  update public.profiles set role = 'admin' where id = target;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "$$;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "revoke execute on function public.promote_user(uuid) from public, anon, authenticated;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "grant execute on function public.promote_user(uuid) to service_role;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/not-null-without-default",
+    "pack": "sql",
+    "severity": "warning",
+    "title": "NOT NULL column added without a default",
+    "rationale": "Adding a NOT NULL column without a default fails on a table that already has rows (or rewrites the whole table), so the migration breaks in production.",
+    "hint": "Add the column nullable or with a DEFAULT, backfill, then set NOT NULL.",
+    "languages": [
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "python",
+      "rust",
+      "sql",
+      "typescript"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "migration",
+      "sql"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Fails on any table that already has rows.",
+        "files": [
+          {
+            "path": "migrations/0020_region.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE customers ADD COLUMN region text NOT NULL;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "migrations/0021_flags.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE accounts", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  ADD COLUMN created_by bigint NULL,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  ADD COLUMN tier smallint NOT NULL;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "migrations/0020_region.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE customers ADD COLUMN region text NOT NULL DEFAULT 'eu';", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A table created in the same migration is still empty.",
+        "files": [
+          {
+            "path": "migrations/0022_items.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "CREATE TABLE items (id bigint PRIMARY KEY);", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ALTER TABLE items ADD COLUMN sku text NOT NULL;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "CREATE TABLE IF NOT EXISTS does nothing when users already exists.",
+        "files": [
+          {
+            "path": "migrations/0024_tenant.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "CREATE TABLE IF NOT EXISTS users (id bigint PRIMARY KEY);", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ALTER TABLE users ADD COLUMN tenant_id bigint NOT NULL;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "migrations/0023_ids.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE events ADD COLUMN seq bigint GENERATED ALWAYS AS IDENTITY NOT NULL;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ALTER TABLE events ADD COLUMN IF NOT EXISTS note text;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/permissive-policy",
+    "pack": "sql",
+    "severity": "error",
+    "title": "RLS policy allows every row",
+    "rationale": "A policy whose USING or WITH CHECK is just true lets its roles read or change every row, which turns row-level security off for that command.",
+    "hint": "Compare the row with the caller, for example (select auth.uid()) = user_id, or restrict the policy to the roles that may see everything.",
+    "languages": [
+      "sql"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-284",
+      "cwe-863",
+      "security",
+      "sql",
+      "supabase"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "No TO clause means PUBLIC: every visitor can change every profile.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240503100000_profiles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"anyone can update\" on public.profiles for update using (true);", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Anyone who signs up can insert any row (warning).",
+        "files": [
+          {
+            "path": "supabase/migrations/20240503100100_messages.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"signed-in insert\" on public.messages", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  for insert to authenticated with check (true);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Public read is often intended, so a SELECT policy is only a note.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240503100200_posts.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"public read\" on public.posts for select to anon using (1 = 1);", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240503100000_profiles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"own row\" on public.profiles for update", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  using ((select auth.uid()) = id) with check ((select auth.uid()) = id);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240503100300_posts.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"read published\" on public.posts for select using (published = true);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "service_role bypasses RLS anyway, and a restrictive policy only narrows.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240503100400_jobs.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"workers\" on public.jobs for all to service_role using (true);", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "create policy \"tenant\" on public.jobs as restrictive for all using (true);", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/policy-user-metadata",
+    "pack": "sql",
+    "severity": "error",
+    "title": "RLS policy trusts user-editable metadata",
+    "rationale": "Any signed-in user can change their own user_metadata (auth.updateUser({ data })), so a row-level security policy that reads it can be satisfied by anyone.",
+    "hint": "Read roles and flags from app_metadata (raw_app_meta_data), which only the server can write, or from a table the user cannot change.",
+    "languages": [
+      "sql"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-639",
+      "cwe-807",
+      "security",
+      "sql",
+      "supabase"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every user can set their own user_metadata, so anyone can claim to be admin.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240501120000_reports.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"admins read all\" on public.reports for select", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  using ((auth.jwt() -> 'user_metadata' ->> 'role') = 'admin');", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240501120100_orders.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"staff\" on public.orders for all using (", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  exists (select 1 from auth.users u", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "          where u.id = auth.uid() and u.raw_user_meta_data ->> 'staff' = 'true'));", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "app_metadata can only be written by the server.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240501120000_reports.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"admins read all\" on public.reports for select", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  using ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240501120100_orders.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create policy \"own rows\" on public.orders for select", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  using ((select auth.uid()) = user_id);", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/rls-disabled",
+    "pack": "sql",
+    "severity": "error",
+    "title": "Row-level security disabled or missing",
+    "rationale": "A table without row-level security is readable and writable by every role that has table privileges; in Supabase that includes anon and authenticated through the public API.",
+    "hint": "Keep RLS enabled (ALTER TABLE t ENABLE ROW LEVEL SECURITY) and add policies, or move the table out of the exposed schema.",
+    "languages": [
+      "sql"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-284",
+      "cwe-862",
+      "security",
+      "sql",
+      "supabase"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "In Supabase, anon and authenticated can now read and write every profile.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240502090000_profiles.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "alter table public.profiles disable row level security;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A new public table without RLS is open through the Supabase API (warning).",
+        "files": [
+          {
+            "path": "supabase/migrations/20240502090100_orders.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create table public.orders (", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  id bigint generated always as identity primary key,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  user_id uuid not null references auth.users,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  total numeric not null", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": ");", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The table owner is no longer bound by the policies (warning).",
+        "files": [
+          {
+            "path": "db/migrations/0050_reports.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "ALTER TABLE reports NO FORCE ROW LEVEL SECURITY;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240502090100_orders.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create table public.orders (", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  id bigint generated always as identity primary key,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  user_id uuid not null references auth.users", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": ");", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "alter table public.orders enable row level security;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Tables outside the exposed public schema are not reachable through the API.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240502090200_audit.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create table private.audit_log (id bigint primary key, payload jsonb);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A down migration reverts an earlier ENABLE.",
+        "files": [
+          {
+            "path": "supabase/migrations/20240502090300_profiles.down.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "alter table public.profiles disable row level security;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/security-definer-search-path",
+    "pack": "sql",
+    "severity": "warning",
+    "title": "SECURITY DEFINER routine without a pinned search_path",
+    "rationale": "A SECURITY DEFINER function runs with its owner's rights; without a fixed search_path a caller who can create objects in a schema on the path can make it run their own functions or tables instead.",
+    "hint": "Add SET search_path = '' (and qualify every name) or pg_catalog, pg_temp.",
+    "languages": [
+      "sql"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-269",
+      "cwe-427",
+      "security",
+      "sql",
+      "supabase"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240504080000_handle_new_user.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create or replace function public.handle_new_user() returns trigger", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "language plpgsql security definer as $$", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "begin insert into public.profiles (id) values (new.id); return new; end; $$;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "db/migrations/0051_grant_role.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "alter function public.grant_role(uuid) security definer;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "supabase/migrations/20240504080000_handle_new_user.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create or replace function public.handle_new_user() returns trigger", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "language plpgsql security definer set search_path = '' as $$", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "begin insert into public.profiles (id) values (new.id); return new; end; $$;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "SECURITY INVOKER (the default) runs with the caller's rights.",
+        "files": [
+          {
+            "path": "db/migrations/0052_add.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create function public.add(a int, b int) returns int", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "language sql immutable as $$ select a + b $$;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A later ALTER FUNCTION in the same file pins the path.",
+        "files": [
+          {
+            "path": "db/migrations/0053_audit.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "create function audit.log_change() returns trigger", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "language plpgsql security definer as $$ begin return new; end; $$;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "alter function audit.log_change() set search_path = pg_catalog, pg_temp;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/truncate",
+    "pack": "sql",
+    "severity": "warning",
+    "title": "TRUNCATE",
+    "rationale": "TRUNCATE removes every row at once and, in most databases, cannot be undone.",
+    "hint": "Confirm emptying the table is intended in this environment.",
+    "languages": [
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "python",
+      "rust",
+      "sql",
+      "typescript"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "data-loss",
+      "sql"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "db/reset.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "TRUNCATE TABLE events;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "app/jobs.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def rotate(cur):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    cur.execute(\"TRUNCATE audit_log RESTART IDENTITY\")", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A commented-out statement does not run.",
+        "files": [
+          {
+            "path": "db/reset.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "-- TRUNCATE TABLE events;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "DELETE FROM events WHERE created_at < now() - interval '90 days';", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test fixtures reset their data.",
+        "files": [
+          {
+            "path": "tests/fixtures/reset.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "TRUNCATE TABLE events;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "sql/update-without-where",
+    "pack": "sql",
+    "severity": "error",
+    "title": "UPDATE without WHERE",
+    "rationale": "An UPDATE with no WHERE clause rewrites every row of the table; it is almost always a missing or lost condition.",
+    "hint": "Add the WHERE clause that selects the rows to change.",
+    "languages": [
+      "go",
+      "java",
+      "javascript",
+      "kotlin",
+      "python",
+      "rust",
+      "sql",
+      "typescript"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "data-loss",
+      "sql"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every account is moved to the free plan.",
+        "files": [
+          {
+            "path": "db/backfill.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "UPDATE accounts", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "   SET plan = 'free';", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Go raw strings passed to Exec are SQL too.",
+        "files": [
+          {
+            "path": "internal/store/users.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package store", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Deactivate(db DB) error {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    _, err := db.Exec(`UPDATE users SET active = false`)", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    return err", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "UPDATE ... FROM without WHERE joins every order with every shipment.",
+        "files": [
+          {
+            "path": "db/sync.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "UPDATE orders AS o", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "   SET status = s.status", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  FROM shipments AS s;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Lower-case SQL passed to a driver's query() call.",
+        "files": [
+          {
+            "path": "src/billing/plans.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export async function reset(db: Pool) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  await db.query('update accounts set plan = $1', ['free']);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "db/backfill.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "UPDATE accounts", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "   SET plan = 'free'", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": " WHERE plan IS NULL;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A table created earlier in the same migration has no rows to lose.",
+        "files": [
+          {
+            "path": "db/migrations/0045_flags.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "CREATE TABLE feature_flags (name text PRIMARY KEY, enabled boolean);", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "UPDATE feature_flags SET enabled = false;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "ON CONFLICT DO UPDATE only touches the conflicting row.",
+        "files": [
+          {
+            "path": "db/upsert.sql",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "INSERT INTO counters (name, value) VALUES ('hits', 1)", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "ON CONFLICT (name) DO UPDATE SET value = counters.value + 1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A string assigned and extended later is not a whole statement.",
+        "files": [
+          {
+            "path": "app/users.py",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def deactivate(cur, ids):", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    sql = \"UPDATE users SET active = 0\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    sql += \" WHERE id = ANY(%s)\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    cur.execute(sql, (ids,))", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

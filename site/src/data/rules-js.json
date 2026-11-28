@@ -1,0 +1,1492 @@
+[
+  {
+    "id": "js/async-foreach",
+    "pack": "js",
+    "severity": "warning",
+    "title": "async callback passed to forEach",
+    "rationale": "forEach ignores the promises an async callback returns: the loop does not wait for them, the code after it runs too early, and their rejections go unhandled.",
+    "hint": "Use for...of with await, or await Promise.all(items.map(async ...)).",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "async",
+      "correctness",
+      "js"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/jobs/sync.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export async function syncAll(users: User[]) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  users.forEach(async (user) => {", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    await sync(user);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  });", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A chained call on its own line.",
+        "files": [
+          {
+            "path": "src/jobs/notify.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function notifyAll(users) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  users", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    .forEach(async function (user) {", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "      await notify(user);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    });", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/jobs/sync.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export async function syncAll(users: User[]) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  for (const user of users) {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    await sync(user);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  await Promise.all(users.map(async (user) => notify(user)));", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  users.forEach((user) => log(user));", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/jobs/docs.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// Never write users.forEach(async (u) => ...).", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const tip = 'use for...of instead of .forEach(async';", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/async-use-effect",
+    "pack": "js",
+    "severity": "warning",
+    "title": "async function passed to useEffect",
+    "rationale": "useEffect expects its callback to return nothing or a cleanup function; an async callback returns a promise, so cleanup never runs and React warns.",
+    "hint": "Define an async function inside the effect and call it.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "js",
+      "react"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/components/Profile.tsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Profile({ id }: { id: string }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  useEffect(async () => {", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    setUser(await fetchUser(id));", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  }, [id]);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  return null;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The callback on the next line.",
+        "files": [
+          {
+            "path": "src/components/Feed.jsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Feed() {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  React.useEffect(", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    async function load() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      setItems(await fetchFeed());", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    },", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    [],", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  );", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  return null;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/components/Profile.tsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Profile({ id }: { id: string }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  useEffect(() => {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    let cancelled = false;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    (async () => {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "      const user = await fetchUser(id);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      if (!cancelled) setUser(user);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    })();", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    return () => {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      cancelled = true;", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    };", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "  }, [id]);", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  return null;", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/hooks/useData.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function useData(load) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  useEffect(() => {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    load().then(setData);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  }, [load]);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  return useCallback(async () => setData(await load()), [load]);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/console-log",
+    "pack": "js",
+    "severity": "warning",
+    "title": "console.log left in source",
+    "rationale": "console.log, console.debug and console.trace in application code are usually debugging leftovers that clutter output and can leak data into browser consoles or logs.",
+    "hint": "Remove the call or use the project's logger; console.error and console.warn are fine.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": [
+      "agent-config",
+      "source"
+    ],
+    "tags": [
+      "hygiene",
+      "js"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/api/orders.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export async function createOrder(input: OrderInput) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  console.log('creating order', input);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  return db.orders.insert(input);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/components/Cart.jsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Cart({ items }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  window.console.debug(items);", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  return <ul>{items.length}</ul>;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "console.error is deliberate output; a commented-out call is not code.",
+        "files": [
+          {
+            "path": "src/api/orders.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export async function createOrder(input: OrderInput) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  try {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    return await db.orders.insert(input);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  } catch (err) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    console.error('order failed', err);", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    throw err;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "// console.log('debug');", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Scripts print by design.",
+        "files": [
+          {
+            "path": "scripts/seed.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import { seed } from '../src/db.js';", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "const count = await seed();", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "console.log(`seeded ${count} rows`);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A node shebang marks a CLI entry point.",
+        "files": [
+          {
+            "path": "packages/cli/main.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/usr/bin/env node", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "console.log('usage: shop <command>');", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/debugger",
+    "pack": "js",
+    "severity": "error",
+    "title": "debugger statement",
+    "rationale": "A debugger statement pauses execution whenever developer tools are open and is almost always a leftover from a debugging session.",
+    "hint": "Remove the debugger statement.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": [
+      "agent-config",
+      "source"
+    ],
+    "tags": [
+      "hygiene",
+      "js"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A leftover breakpoint in application code.",
+        "files": [
+          {
+            "path": "src/cart/total.js",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "export function total(items) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  debugger;", "hit": true},
+              {"op": " ", "old": 2, "new": 3, "text": "  return items.reduce((sum, item) => sum + item.price, 0);", "hit": false},
+              {"op": " ", "old": 3, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "After an if header and without a semicolon.",
+        "files": [
+          {
+            "path": "src/components/Checkout.tsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Checkout({ order }: { order: Order }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  if (!order.total) debugger", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  return <p>{order.total}</p>;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Inside the script block of a Vue single-file component.",
+        "files": [
+          {
+            "path": "src/components/Counter.vue",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "<template>", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  <button @click=\"count++\">{{ count }}</button>", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "</template>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "<script setup lang=\"ts\">", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "import { ref, watch } from 'vue';", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "const count = ref(0);", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "watch(count, () => { debugger; });", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "</script>", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An object key, a property, a string, a regex literal and a comment.",
+        "files": [
+          {
+            "path": "src/devtools/options.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// Set debugger: true to pause on load.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const options = { debugger: false, label: 'debugger' };", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "export const enabled = options.debugger;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "export const pattern = /debugger;/;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The word in JSX text.",
+        "files": [
+          {
+            "path": "src/components/Help.jsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Help() {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  return (", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    <p>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      Open the browser debugger to step through the code.", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    </p>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  );", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test files are exempt.",
+        "files": [
+          {
+            "path": "src/cart/total.test.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "test('total', () => {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  debugger;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  expect(total([])).toBe(0);", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "});", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/empty-catch",
+    "pack": "js",
+    "severity": "warning",
+    "title": "Empty catch block",
+    "rationale": "An empty catch block swallows every error, including ones nobody anticipated, so failures disappear without a trace.",
+    "hint": "Handle or log the error, rethrow it, or leave a comment saying why ignoring it is safe.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "error-handling",
+      "js"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/storage.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function load(key) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  try {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    return JSON.parse(localStorage.getItem(key));", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  } catch (err) {}", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Optional catch binding, the block spread over two lines.",
+        "files": [
+          {
+            "path": "src/storage.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function save(key: string, value: unknown): void {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  try {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    localStorage.setItem(key, JSON.stringify(value));", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  } catch {", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/storage.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function load(key) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  try {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    return JSON.parse(localStorage.getItem(key));", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  } catch {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    // Private mode: storage is unavailable, fall back to defaults.", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    return null;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A promise .catch and a block that documents the ignore.",
+        "files": [
+          {
+            "path": "src/prefetch.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function prefetch(url) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  fetch(url).catch(() => {});", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  try { warm(url); } catch { /* best effort */ }", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/explicit-any",
+    "pack": "js",
+    "severity": "note",
+    "title": "Explicit any type",
+    "rationale": "any turns type checking off for the value and everything derived from it; unknown or a real type keeps the checker useful. Declaration files (.d.ts) are not checked: they describe untyped JavaScript, where any is often the honest type, and held half of the hits in node_modules.",
+    "hint": "Use a specific type, a generic, or unknown with a type guard.",
+    "languages": [
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "js",
+      "types",
+      "typescript"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/api/client.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export async function get(url: string): Promise<any> {", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  const res = await fetch(url);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  return res.json();", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/api/cache.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export const cache: Record<string, any> = {};", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export const raw = load() as any;", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "export function first(xs: any[]) {", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "  return xs[0];", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/api/client.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export async function get<T>(url: string): Promise<T> {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  const res = await fetch(url);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  return (await res.json()) as T;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "export const hasAny = (xs: unknown[]) => xs.some(Boolean);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "JavaScript, a function named any, a comment and a string.",
+        "files": [
+          {
+            "path": "src/rules.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// Accept any value here.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const any = (preds) => (x) => preds.some((p) => p(x));", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "export const label = 'type: any';", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A declaration file describing untyped JavaScript.",
+        "files": [
+          {
+            "path": "types/legacy-widget.d.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "declare module 'legacy-widget' {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  export function render(el: HTMLElement, options?: any): any;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/loose-equality",
+    "pack": "js",
+    "severity": "warning",
+    "title": "Loose equality (== or !=)",
+    "rationale": "== and != convert types before comparing ('' == 0, '1' == 1, [] == false), which hides bugs; === and !== compare without conversion.",
+    "hint": "Use === or !==; x == null is fine for 'null or undefined'.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "js"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/cart.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function isEmpty(cart) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  return cart.count == 0;", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/status.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export const changed = (a: string, b: string) => a != b;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "== null and typeof comparisons are the accepted idioms.",
+        "files": [
+          {
+            "path": "src/cart.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function hasItems(cart) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  if (cart == null) return false;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  if (typeof cart.count == 'number') return cart.count !== 0;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  return cart.items.length === 0 ? false : true;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/format.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// a == b is wrong here", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const op = '==';", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "export const re = /a==b/;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "export const ok = (a, b) => a === b || a <= b || a >= b;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/public-env-secret",
+    "pack": "js",
+    "severity": "error",
+    "title": "Secret in a browser-exposed environment variable",
+    "rationale": "Bundlers inline variables with a public prefix (NEXT_PUBLIC_, VITE_, PUBLIC_, REACT_APP_, EXPO_PUBLIC_, NUXT_PUBLIC_, GATSBY_, VUE_APP_, STORYBOOK_, SANITY_STUDIO_, REDWOOD_ENV_, PLASMO_PUBLIC_) into the client bundle, and so do the keys of a `next.config` `env` block and `'process.env.X'` keys of a `define` map whatever their name, so a secret, private key, password or service-role key named that way ships to every visitor. A name that clearly holds a secret is an error; one that only ends like a credential (API_KEY, TOKEN) is a warning, since some such keys are meant to be public; publishable, anon and site keys and DSNs are designed to be public and not reported.",
+    "hint": "Rename the variable without the public prefix and read it only in server code; rotate the secret if it was ever deployed.",
+    "languages": [
+      "javascript",
+      "text",
+      "typescript"
+    ],
+    "classes": [
+      "agent-config",
+      "source",
+      "text"
+    ],
+    "tags": [
+      "js",
+      "secrets",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Next.js inlines every NEXT_PUBLIC_ variable into the client bundle.",
+        "files": [
+          {
+            "path": "src/lib/stripe.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import Stripe from 'stripe';", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "const key = process.env.NEXT_PUBLIC_STRIPE_SECRET_KEY!;", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "export const stripe = new Stripe(key);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The service-role key bypasses row-level security; the URL is fine.",
+        "files": [
+          {
+            "path": "src/lib/supabase.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import { createClient } from '@supabase/supabase-js';", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const admin = createClient(", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  import.meta.env.VITE_SUPABASE_URL,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY,", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": ");", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Defined in a .env file with a browser-exposed prefix.",
+        "files": [
+          {
+            "path": ".env.local",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "NEXT_PUBLIC_SITE_URL=http://localhost:3000", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "NEXT_PUBLIC_DATABASE_PASSWORD=", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A define key in a framework config.",
+        "files": [
+          {
+            "path": "vite.config.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import { defineConfig } from 'vite';", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export default defineConfig({", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  define: {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    'import.meta.env.VITE_JWT_SECRET': JSON.stringify(jwtSecret),", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "});", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Warning tier: named like a credential; restrict the key or proxy it.",
+        "files": [
+          {
+            "path": "src/lib/maps.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export const mapsKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export const apiUrl = import.meta.env.VITE_API_URL;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Warning tier in a .env file: a token without a secret's name.",
+        "files": [
+          {
+            "path": "apps/web/.env",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "REACT_APP_API_URL=http://localhost:8080", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "REACT_APP_GITHUB_TOKEN=", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Next.js inlines every key of the env block into the client bundle.",
+        "files": [
+          {
+            "path": "next.config.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module.exports = {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  reactStrictMode: true,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  env: {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    API_BASE_URL: process.env.API_BASE_URL,", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "};", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Vue CLI and Storybook expose their prefixes too.",
+        "files": [
+          {
+            "path": "src/main.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export const k = process.env.VUE_APP_API_SECRET;", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export const p = process.env.STORYBOOK_ADMIN_PASSWORD;", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A define key inlines the value whatever its prefix.",
+        "files": [
+          {
+            "path": "webpack.config.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "new webpack.DefinePlugin({", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  'process.env.DB_PASSWORD': JSON.stringify(process.env.DB_PASSWORD),", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "});", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Public names in the env block and define keys without a credential's name.",
+        "files": [
+          {
+            "path": "next.config.mjs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export default {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  env: {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    API_BASE_URL: process.env.API_BASE_URL,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    STRIPE_PUBLISHABLE_KEY: process.env.STRIPE_PUBLISHABLE_KEY,", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  serverRuntimeConfig: { dbUrl: process.env.DATABASE_URL },", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "};", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "export const k = process.env.VUE_APP_STRIPE_PUBLISHABLE_KEY;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "export const defines = { 'process.env.NODE_ENV': JSON.stringify('production') };", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Anon, publishable keys and DSNs are designed to be public.",
+        "files": [
+          {
+            "path": "src/lib/supabase.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import { createClient } from '@supabase/supabase-js';", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const supabase = createClient(", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  process.env.NEXT_PUBLIC_SUPABASE_URL!,", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": ");", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "export const stripeKey = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "export const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Mentions in comments and lists, a server-only secret, names holding no secret.",
+        "files": [
+          {
+            "path": "src/server/env.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// Never name a secret NEXT_PUBLIC_STRIPE_SECRET_KEY.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "const FORBIDDEN = ['NEXT_PUBLIC_STRIPE_SECRET_KEY'];", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "export const secret = process.env.STRIPE_SECRET_KEY;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "export const resetUrl = process.env.NEXT_PUBLIC_PASSWORD_RESET_URL;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "export const beta = import.meta.env.VITE_PRIVATE_BETA_ENABLED;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/react-index-key",
+    "pack": "js",
+    "severity": "warning",
+    "title": "React key from the array index",
+    "rationale": "A key built from the map callback's index changes when items are inserted, removed or reordered, so React reuses the wrong component state and DOM nodes.",
+    "hint": "Key each element by a stable ID from the data.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "js",
+      "react"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/components/List.jsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function List({ items }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  return (", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    <ul>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      {items.map((item, index) => (", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        <li key={index}>{item.name}</li>", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "      ))}", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    </ul>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  );", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A template key built only from the index, in a block-bodied callback.",
+        "files": [
+          {
+            "path": "src/components/Rows.tsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Rows({ rows }: { rows: Row[] }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  return rows.map((row: Row, i: number) => {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    const label = row.title;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    return <RowView key={`row-${i}`} label={label} />;", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "  });", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Keyed by a stable ID; the index is used for something else.",
+        "files": [
+          {
+            "path": "src/components/List.jsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function List({ items }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  return (", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    <ul>", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      {items.map((item, index) => (", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        <li key={item.id} data-position={index}>{item.name}</li>", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      ))}", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    </ul>", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  );", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "No index parameter in the callback.",
+        "files": [
+          {
+            "path": "src/components/Grid.tsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function Grid({ cells, i }: { cells: Cell[]; i: number }) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  return cells.map((cell) => <CellView key={cell.id} row={i} />);", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/ts-ignore",
+    "pack": "js",
+    "severity": "warning",
+    "title": "TypeScript check suppressed",
+    "rationale": "@ts-ignore and @ts-nocheck silence type errors without saying which, and keep silencing them after the code changes. @ts-expect-error fails once the error is gone, so with a reason it is the accepted way to suppress one.",
+    "hint": "Fix the type error, or use @ts-expect-error followed by the reason.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "js",
+      "suppression",
+      "typescript"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/legacy/adapter.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function adapt(input: Legacy) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  // @ts-ignore", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  return input.payload.items;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Turns checking off for the whole file.",
+        "files": [
+          {
+            "path": "src/legacy/widget.tsx",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// @ts-nocheck", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export const Widget = () => <div />;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An expect-error directive without a description.",
+        "files": [
+          {
+            "path": "src/legacy/parse.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// @ts-expect-error", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export const value: number = parse('1');", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/legacy/adapter.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function adapt(input: Legacy) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  // @ts-expect-error -- the legacy SDK types omit payload", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  return input.payload.items;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Prose about the directive and a string.",
+        "files": [
+          {
+            "path": "src/lint.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// Do not use @ts-ignore here; see CONTRIBUTING.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const banned = '@ts-ignore';", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "js/var-declaration",
+    "pack": "js",
+    "severity": "note",
+    "title": "var declaration",
+    "rationale": "var is function-scoped and hoisted, so it leaks out of blocks and loops; let and const are block-scoped and catch use before declaration. A file that declares nothing with let or const (ES5 style), or adds var on more than ten lines (often compiled output), is reported once, not on every line: 11 per 1,000 lines of node_modules were such files.",
+    "hint": "Use const, or let when the variable is reassigned.",
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "classes": null,
+    "tags": [
+      "js",
+      "style"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/legacy/counter.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "var count = 0;", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "export function next() {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  return ++count;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "src/legacy/loop.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "export function sum(xs: number[]) {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  for (var i = 0, total = 0; i < xs.length; i++) total += xs[i];", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  return total;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Ambient global declarations need var.",
+        "files": [
+          {
+            "path": "src/db.ts",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "import { PrismaClient } from '@prisma/client';", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "declare global {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  var prisma: PrismaClient | undefined;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "declare var __APP_VERSION__: string;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "export const db = globalThis.prisma ?? new PrismaClient();", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "src/config.js",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "// var is function-scoped", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "export const variant = 'var x = 1';", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "export const vars = { var: 1 };", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

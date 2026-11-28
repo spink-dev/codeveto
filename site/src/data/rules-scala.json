@@ -1,0 +1,245 @@
+[
+  {
+    "id": "scala/await-result",
+    "pack": "scala",
+    "severity": "warning",
+    "title": "Await.result blocks a thread",
+    "rationale": "Await.result parks the calling thread until the Future completes. On a request or actor thread, or inside another Future on a bounded execution context, it starves the pool and can deadlock it; a timeout throws instead of failing the Future. It belongs at the edge of a program (a main method, a script, a test). Test files, test-support and benchmark modules are not reported.",
+    "hint": "Compose with map/flatMap or a for-comprehension and return the Future.",
+    "languages": [
+      "scala"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "concurrency",
+      "performance",
+      "scala"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Each request parks a server thread until the lookup finishes.",
+        "files": [
+          {
+            "path": "app/controllers/OrderController.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package controllers", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import scala.concurrent.Await", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "import scala.concurrent.duration._", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "class OrderController(orders: OrderService, cc: ControllerComponents)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    extends AbstractController(cc) {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  def show(id: Long) = Action {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    val order = Await.result(orders.find(id), 5.seconds)", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "    Ok(views.html.order(order))", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Duration.Inf: a lost reply blocks forever.",
+        "files": [
+          {
+            "path": "core/src/main/scala/shop/Prices.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "object Prices {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def total(ids: Seq[Long])(implicit ec: ExecutionContext): BigDecimal =", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    scala.concurrent.Await.result(Future.traverse(ids)(lookup), Duration.Inf).sum", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "app/controllers/OrderController.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package controllers", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class OrderController(orders: OrderService, cc: ControllerComponents)(implicit", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    ec: ExecutionContext", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": ") extends AbstractController(cc) {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  // No Await.result here: the action stays asynchronous.", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  def show(id: Long) = Action.async {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    orders.find(id).map(order => Ok(views.html.order(order)))", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test code is not reported.",
+        "files": [
+          {
+            "path": "core/src/test/scala/shop/PricesSpec.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class PricesSpec extends AnyFlatSpec {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"total\" should \"add prices\" in {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    Await.result(Prices.total(Seq(1L, 2L)), 1.second) shouldBe BigDecimal(3)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "scala/option-get",
+    "pack": "scala",
+    "severity": "note",
+    "title": "Option.get",
+    "rationale": "opt.get throws NoSuchElementException when the Option is None, so it reintroduces the null check Option exists to remove, as an exception at run time. Each new .get is a claim the value is present that the compiler cannot check. The rule has no types: Try.get and Java getters called without parentheses look the same, which is why it is a note. Test code is not reported.",
+    "hint": "Use getOrElse, fold, a match or a for-comprehension, or carry the Option further.",
+    "languages": [
+      "scala"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "null-safety",
+      "scala"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A missing user throws NoSuchElementException.",
+        "files": [
+          {
+            "path": "core/src/main/scala/shop/Checkout.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Checkout(users: UserRepository) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def email(id: UserId): String =", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    users.find(id).get.email", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "core/src/main/scala/shop/Config.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "object Config {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  val port: Int = sys.env.get(\"PORT\").map(_.toInt).get", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Map lookups with arguments, getOrElse and typed configuration reads.",
+        "files": [
+          {
+            "path": "core/src/main/scala/shop/Checkout.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "final class Checkout(users: UserRepository, settings: Configuration) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def email(id: UserId): Option[String] = users.find(id).map(_.email)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  def port: Int =", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    sys.env.get(\"PORT\").flatMap(_.toIntOption).getOrElse(9000)", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  def name: String = settings.get[String](\"app.name\")", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A string and a comment only mention .get.",
+        "files": [
+          {
+            "path": "core/src/main/scala/shop/Notes.scala",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package shop", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "object Notes {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  val hint = \"never call opt.get in handlers\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  // users.find(id).get would throw", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

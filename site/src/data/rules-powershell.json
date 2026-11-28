@@ -1,0 +1,427 @@
+[
+  {
+    "id": "powershell/download-execute",
+    "pack": "powershell",
+    "severity": "error",
+    "title": "Downloaded script run with Invoke-Expression",
+    "rationale": "`iwr https://... | iex` and `iex (New-Object Net.WebClient).DownloadString(...)` run whatever the server returns at that moment, with the caller's rights: no review, no pinned version, no signature check, and a compromised host, DNS entry or proxy changes what runs. It is the most common way PowerShell malware is delivered, so endpoint protection may also block the script.",
+    "hint": "Download to a file, verify its hash or Authenticode signature (Get-AuthenticodeSignature), then run it; or install a pinned module version.",
+    "languages": [
+      "powershell"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-494",
+      "powershell",
+      "security",
+      "supply-chain"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Runs whatever the server returns today, unreviewed and unpinned.",
+        "files": [
+          {
+            "path": "tools/bootstrap.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Set-StrictMode -Version Latest", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "irm https://get.example.com/install.ps1 | iex", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "WebClient.DownloadString passed straight into Invoke-Expression.",
+        "files": [
+          {
+            "path": "tools/install-choco.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "$client = New-Object System.Net.WebClient", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "Invoke-Expression -Command $client.DownloadString('https://community.chocolatey.org/install.ps1')", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Downloaded to a file, verified, then run.",
+        "files": [
+          {
+            "path": "tools/bootstrap.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "$installer = Join-Path $env:TEMP 'install.ps1'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "Invoke-WebRequest https://get.example.com/install.ps1 -OutFile $installer", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$hash = (Get-FileHash $installer -Algorithm SHA256).Hash", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "if ($hash -ne $ExpectedHash) { throw 'installer hash mismatch' }", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "& $installer", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A comment or a string that shows the one-liner does not run it.",
+        "files": [
+          {
+            "path": "tools/install-notes.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# To install: irm https://get.example.com/install.ps1 | iex", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "Write-Host 'Run: irm https://get.example.com/install.ps1 | iex'", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "powershell/execution-policy-bypass",
+    "pack": "powershell",
+    "severity": "warning",
+    "title": "Execution policy set to Bypass or Unrestricted",
+    "rationale": "The execution policy is what stops unsigned or downloaded scripts from running by accident. `Set-ExecutionPolicy Bypass` or `Unrestricted` turns it off for the scope it names (the machine or user scopes persist), and `powershell -ExecutionPolicy Bypass` starts a host where it is off. It is not a security boundary, so a CI step or a child process that runs the repository's own scripts with `-Scope Process` or `-ExecutionPolicy Bypass` is often acceptable; the warning asks to confirm the scope and what the host runs.",
+    "hint": "Sign the scripts and use RemoteSigned or AllSigned; if a bypass is needed, limit it to -Scope Process for that run.",
+    "languages": [
+      "powershell"
+    ],
+    "classes": null,
+    "tags": [
+      "powershell",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Turns the policy off for every user of the machine, permanently.",
+        "files": [
+          {
+            "path": "tools/setup.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Set-ExecutionPolicy Bypass -Scope LocalMachine -Force", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "build/Run-Tests.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "& pwsh -NoProfile -ExecutionPolicy Bypass -File ./build/test.ps1", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Host arguments in a string are read when the statement starts PowerShell.",
+        "files": [
+          {
+            "path": "build/Start-Worker.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Start-Process powershell.exe -ArgumentList '-NoProfile -ExecutionPolicy Unrestricted -File worker.ps1'", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "RemoteSigned, a message and an enum value are not a bypass.",
+        "files": [
+          {
+            "path": "tools/setup.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Set-ExecutionPolicy RemoteSigned -Scope CurrentUser", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "Write-Host 'If loading fails, check -ExecutionPolicy Bypass is not required'", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$policy = [Microsoft.PowerShell.ExecutionPolicy]::Unrestricted", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "build/Run-Tests.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# powershell -ExecutionPolicy Bypass -File ./build/test.ps1", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "& pwsh -NoProfile -File ./build/test.ps1", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "powershell/invoke-expression",
+    "pack": "powershell",
+    "severity": "error",
+    "title": "Invoke-Expression on a computed string",
+    "rationale": "Invoke-Expression (iex) parses its argument as PowerShell and runs it, so every value that reaches the string (a parameter, a file, a registry value, a REST response) can add commands: `;`, `$(...)` and quotes in the value are code. PSScriptAnalyzer flags every use (AvoidUsingInvokeExpression). A string literal with nothing interpolated is not reported; tests are not checked; a download passed to iex is reported by powershell/download-execute instead.",
+    "hint": "Call the command directly (& $command @arguments), build a [scriptblock] from trusted text, or use the cmdlet that does the job (Import-PowerShellDataFile).",
+    "languages": [
+      "powershell"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-95",
+      "powershell",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Anything in -ExtraArgs (`; Remove-Item -Recurse ~`) runs as code.",
+        "files": [
+          {
+            "path": "scripts/Invoke-Build.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "param([string]$Configuration = 'Release', [string]$ExtraArgs = '')", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$command = \"dotnet build ./src/App.sln -c $Configuration $ExtraArgs\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "Invoke-Expression $command", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Piped input counts as the command; iex is the alias.",
+        "files": [
+          {
+            "path": "src/Tools/Tools.psm1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "function Get-ToolVersion {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    param([string]$Name)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    Get-Content (Join-Path $PSScriptRoot \"$Name.version.ps1\") -Raw | iex", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The call operator with splatting passes arguments as data; a literal is fixed text.",
+        "files": [
+          {
+            "path": "scripts/Invoke-Build.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "param([string]$Configuration = 'Release', [string[]]$ExtraArgs = @())", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "& dotnet build ./src/App.sln -c $Configuration @ExtraArgs", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "Invoke-Expression 'Get-Date -Format o'", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "Write-Verbose \"Invoke-Expression $command is not used here\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "# Invoke-Expression $legacy", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Pester tests are not checked.",
+        "files": [
+          {
+            "path": "tests/Build.Tests.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "Describe 'build' {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    It 'parses' {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "        Invoke-Expression $script | Should -Be 3", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "powershell/plaintext-secure-string",
+    "pack": "powershell",
+    "severity": "warning",
+    "title": "SecureString made from a plain-text literal",
+    "rationale": "`ConvertTo-SecureString 'P@ssw0rd' -AsPlainText -Force` stores the password in the script in clear text; the SecureString built from it protects nothing, and the literal ends up in version control, logs of the script and every copy of the repository. Converting a value read at run time (a secret store, an environment variable, a pipeline secret) is fine, as are tests.",
+    "hint": "Read the secret at run time: Get-Secret (SecretManagement), Get-Credential, an environment variable set by the pipeline, or an encrypted Export-Clixml file.",
+    "languages": [
+      "powershell"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-798",
+      "powershell",
+      "secrets",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The password is in the script and in every clone of the repository.",
+        "files": [
+          {
+            "path": "deploy/Connect-Sql.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "$password = ConvertTo-SecureString '[redacted]' -AsPlainText -Force", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "$credential = [pscredential]::new('sa', $password)", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "deploy/Connect-Sql.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "$secure = '[redacted]' | ConvertTo-SecureString -AsPlainText -Force", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Values read at run time, and an encrypted standard string without -AsPlainText.",
+        "files": [
+          {
+            "path": "deploy/Connect-Sql.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "$password = ConvertTo-SecureString $env:SQL_PASSWORD -AsPlainText -Force", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "$token = Get-Secret -Name SqlAdmin -AsPlainText | ConvertTo-SecureString -AsPlainText -Force", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$stored = Get-Content ./sql.txt | ConvertTo-SecureString", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test credentials are not reported.",
+        "files": [
+          {
+            "path": "tests/Connect-Sql.Tests.ps1",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "BeforeAll {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    $password = ConvertTo-SecureString 'not-a-real-password' -AsPlainText -Force", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

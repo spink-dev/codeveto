@@ -1,0 +1,695 @@
+[
+  {
+    "id": "ruby/debugger",
+    "pack": "ruby",
+    "severity": "error",
+    "title": "Debugger breakpoint left in the code",
+    "rationale": "`binding.pry`, `binding.irb`, `byebug` and `debugger` stop the process and wait for a console. Left in, they hang a web worker, a background job or the CI run on the first request that reaches them, and in a production console they open a REPL with full access to the process. A method or variable of your own named `debugger` (`def debugger`, `debugger.attach`, `debugger = ...`) is not reported.",
+    "hint": "Remove the breakpoint before committing.",
+    "languages": [
+      "ruby"
+    ],
+    "classes": null,
+    "tags": [
+      "hygiene",
+      "ruby"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The first request that reaches it hangs the worker.",
+        "files": [
+          {
+            "path": "app/controllers/orders_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class OrdersController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def create", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    @order = Order.new(order_params)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    binding.pry", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    @order.save!", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Conditional breakpoints and the debug gem's debugger count too.",
+        "files": [
+          {
+            "path": "lib/importer.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def import(rows)", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  rows.each do |row|", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    byebug if row[:sku].nil?", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    Product.upsert(row)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  debugger", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "In a spec it hangs the CI run.",
+        "files": [
+          {
+            "path": "spec/models/order_spec.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "RSpec.describe Order do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  it 'totals the lines' do", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    binding.irb", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    expect(order.total).to eq(30)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Mentions in comments and strings.",
+        "files": [
+          {
+            "path": "lib/importer.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Drop into binding.pry here when a row fails to parse.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "def import(rows)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  logger.debug(\"skipping byebug and debugger rows\")", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  rows.each { |row| Product.upsert(row) }", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A method of your own named debugger, its receiver use and a keyword label.",
+        "files": [
+          {
+            "path": "lib/tools/session.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class Session", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  attr_reader :debugger", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def debugger", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    @debugger ||= Debugger.new(self)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  def attach", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    debugger.attach(pid, debugger: true)", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ruby/dynamic-send",
+    "pack": "ruby",
+    "severity": "error",
+    "title": "Method or class chosen by request parameters",
+    "rationale": "`send(params[:action])`, `public_send(params[:sort])`, `params[:type].constantize` and `const_get(params[:kind])` let the client name the method to call or the class to load. `send` reaches private methods (`destroy`, `system`, `instance_eval`), `public_send` still reaches every public one, and `constantize` can instantiate any class in the process. Only `params` itself is followed: a value copied into a local first is not seen. A call guarded on the same line by an allow-list (`if ALLOWED.include?(...)`) is not reported.",
+    "hint": "Map the parameter to a fixed list (a case or a hash of allowed methods or classes).",
+    "languages": [
+      "ruby"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-470",
+      "ruby",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "?kind=destroy_all calls Report.destroy_all.",
+        "files": [
+          {
+            "path": "app/controllers/reports_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class ReportsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def show", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    @rows = Report.send(params[:kind], current_user)", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Interpolated into a class name, or passed to const_get.",
+        "files": [
+          {
+            "path": "app/controllers/exports_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class ExportsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def create", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    exporter = \"#{params[:format].camelize}Exporter\".constantize", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    klass = Object.const_get(params[:model])", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    render json: exporter.new(klass.all).call", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Without parentheses, and a chain broken over lines.",
+        "files": [
+          {
+            "path": "app/controllers/items_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class ItemsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def index", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    @items = Item.order(:id).public_send params[:scope]", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    @kind = params.fetch(:type)  # a plain read", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "      .classify", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      .safe_constantize", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The method comes from an allow-list; params only as a later argument.",
+        "files": [
+          {
+            "path": "app/controllers/items_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class ItemsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  SCOPES = { 'active' => :active, 'archived' => :archived }.freeze", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def index", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    scope = SCOPES.fetch(params[:scope], :active)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    @items = Item.public_send(scope)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    @items = @items.send(:with_owner, params[:owner_id])", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A same-line allow-list guard, a comment and a literal class name.",
+        "files": [
+          {
+            "path": "app/controllers/sorts_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class SortsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  ALLOWED = %w[name created_at].freeze", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def index", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    # Never write Item.send(params[:sort]) here.", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    @items = Item.public_send(params[:sort]) if ALLOWED.include?(params[:sort])", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    @type = 'Item'.constantize", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ruby/kernel-open",
+    "pack": "ruby",
+    "severity": "error",
+    "title": "Kernel#open on a value that can start a command",
+    "rationale": "`Kernel#open` (and `open-uri`'s patched version) runs a shell command when its argument starts with `|`: `open(\"|ls\")` spawns `ls`. Called with request parameters, or with a literal that starts with `|`, it is command execution (error). With any other variable it is still one path-check away from it and also reads URLs when open-uri is loaded (warning). A path built only from literals, constants, `__dir__` and `File.join`/`Rails.root` is not reported, nor are `File.open` or a file that defines its own `open`. open-uri's `URI.open` hands any string that is not an absolute URL to `Kernel#open`, so it is an error with `params` or a `|` literal too; with any other variable it is an ordinary download and is not reported.",
+    "hint": "Use File.open or File.read for files, URI.open for URLs, Open3 for commands.",
+    "languages": [
+      "ruby"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-78",
+      "ruby",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "?url=|rm -rf ~ runs a command.",
+        "files": [
+          {
+            "path": "app/controllers/imports_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class ImportsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def create", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    data = open(params[:url]).read", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "    Import.create!(data: data)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A literal starting with | is a command (error); a variable path is a warning.",
+        "files": [
+          {
+            "path": "lib/tasks/report.rake",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "task :report do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  Kernel.open(\"| git log --oneline\") { |io| puts io.read }", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "  open(report_path, 'w') { |f| f.write(summary) }", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "URI.open passes a string that is not an absolute URL (|cmd) to Kernel#open.",
+        "files": [
+          {
+            "path": "app/controllers/feeds_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "require 'open-uri'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class FeedsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def preview", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    @xml = URI.open(params[:url]).read", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "URI.open of a stored URL is an ordinary download.",
+        "files": [
+          {
+            "path": "app/jobs/feed_refresh_job.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "require 'open-uri'", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "class FeedRefreshJob < ApplicationJob", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def perform(feed_url)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    xml = URI.open(feed_url).read", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    Feed.find_by!(url: feed_url).update!(xml: xml)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "File.open, URI.open and fixed paths.",
+        "files": [
+          {
+            "path": "lib/tasks/report.rake",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "task :report do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  File.open(report_path, 'w') { |f| f.write(summary) }", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  body = URI.open(feed_url).read", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  template = open(File.join(__dir__, 'report.erb')).read", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  defaults = open(DEFAULTS_PATH).read", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The file defines its own open.",
+        "files": [
+          {
+            "path": "lib/cache/store.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class Store", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def open(key)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    @entries.fetch(key)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  def read(key)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    open(key)", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ruby/permit-all",
+    "pack": "ruby",
+    "severity": "warning",
+    "title": "params.permit! allows every attribute",
+    "rationale": "`permit!` marks the whole parameter hash, nested hashes included, as safe for mass assignment, so a client can set any attribute the model has: `admin`, `role`, `user_id`, `confirmed_at`. Strong parameters exist to list what a form may change. It can be fine for a hash that never reaches a model (a search filter passed to a query object), which is why this is a warning.",
+    "hint": "List the allowed attributes: params.require(:user).permit(:name, :email).",
+    "languages": [
+      "ruby"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-915",
+      "rails",
+      "ruby",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "user[admin]=true now reaches the model.",
+        "files": [
+          {
+            "path": "app/controllers/users_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class UsersController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def update", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    @user.update!(params.require(:user).permit!)", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "app/controllers/settings_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class SettingsController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def update", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    attrs = params[:settings]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "      .permit!", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    current_account.update(attrs)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The fix: list the attributes.",
+        "files": [
+          {
+            "path": "app/controllers/users_controller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class UsersController < ApplicationController", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def update", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    @user.update!(user_params)", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  private", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  def user_params", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    params.require(:user).permit(:name, :email)", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Defining permit!, and calling it on something that is not params.",
+        "files": [
+          {
+            "path": "lib/strong_hash.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class StrongHash", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  # params.permit! is what we avoid here.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  def permit!", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    @values.each_value { |v| v.permit! if v.respond_to?(:permit!) }", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ruby/rescue-exception",
+    "pack": "ruby",
+    "severity": "warning",
+    "title": "rescue Exception swallows interrupts and exits",
+    "rationale": "`Exception` is the root of every Ruby error, including `Interrupt` (Ctrl-C), `SignalException` (SIGTERM from a deploy), `SystemExit` (`exit`) and `NoMemoryError`. Rescuing it keeps a process alive that was told to stop and hides out-of-memory and syntax errors from `require`. A bare `rescue` or `rescue StandardError` catches application errors only. A clause that re-raises (`raise`), exits or aborts is not reported: that is the right shape for top-level cleanup and error reporting.",
+    "hint": "Rescue StandardError (or the specific errors you expect), or re-raise after cleanup.",
+    "languages": [
+      "ruby"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "robustness",
+      "ruby"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A SIGTERM during a deploy is logged and ignored.",
+        "files": [
+          {
+            "path": "app/jobs/sync_job.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class SyncJob < ApplicationJob", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def perform(account)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    account.sync!", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  rescue Exception => e", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    Rails.logger.error(e.message)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Ctrl-C can no longer stop the loop.",
+        "files": [
+          {
+            "path": "lib/poller.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "loop do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  begin", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    poll_once", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  rescue Timeout::Error, ::Exception", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    sleep 5", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "StandardError, and Exception re-raised after reporting.",
+        "files": [
+          {
+            "path": "app/jobs/sync_job.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "class SyncJob < ApplicationJob", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def perform(account)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    account.sync!", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  rescue StandardError => e", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    Rails.logger.error(e.message)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  rescue Exception => e", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    Sentry.capture_exception(e)", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    raise", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Namespaced classes named Exception, and a comment.",
+        "files": [
+          {
+            "path": "lib/client.rb",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "def fetch", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  http.get(path)", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "rescue Net::HTTP::Exception, MyApp::Exception => e", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  # rescue Exception would also catch Interrupt", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  handle(e)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

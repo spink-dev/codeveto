@@ -1,0 +1,969 @@
+[
+  {
+    "id": "terraform/iam-wildcard",
+    "pack": "terraform",
+    "severity": "error",
+    "title": "IAM policy allows every action on every resource",
+    "rationale": "An Allow statement with action \"*\" on resource \"*\" grants full administrator rights to whoever holds the policy: a leaked key, a compromised workload or a confused-deputy service can then do anything in the account, including disabling logging and creating new admins. Read from aws_iam_policy_document statement blocks, jsonencode() policies and JSON heredocs; Deny statements and service wildcards such as \"s3:*\" are not reported, nor are values computed from variables.",
+    "hint": "Grant the specific actions on the specific resource ARNs the workload needs.",
+    "languages": [
+      "hcl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cloud",
+      "cwe-269",
+      "iam",
+      "security",
+      "terraform"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Administrator rights for the deploy role.",
+        "files": [
+          {
+            "path": "infra/iam.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_iam_policy\" \"deployer\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  name = \"deployer\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  policy = jsonencode({", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    Version = \"2012-10-17\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    Statement = [{", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      Effect   = \"Allow\"", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "      Action   = \"*\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "      Resource = \"*\"", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }]", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  })", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Statements are Allow by default.",
+        "files": [
+          {
+            "path": "infra/policies.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "data \"aws_iam_policy_document\" \"ci\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  statement {", "hit": true},
+              {"op": "+", "old": null, "new": 3, "text": "    actions   = [\"*\"]", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    resources = [\"*\"]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A JSON heredoc policy.",
+        "files": [
+          {
+            "path": "infra/legacy_iam.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_iam_role_policy\" \"worker\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  role   = aws_iam_role.worker.id", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  policy = <<EOF", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  \"Version\": \"2012-10-17\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  \"Statement\": [", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    {\"Effect\": \"Allow\", \"Action\": [\"*\"], \"Resource\": \"*\"}", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "  ]", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "EOF", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A Deny statement restricts access.",
+        "files": [
+          {
+            "path": "infra/endpoint.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "data \"aws_iam_policy_document\" \"endpoint\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  statement {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    effect    = \"Deny\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    actions   = [\"*\"]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    resources = [\"*\"]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Specific actions on \"*\", and a service wildcard on one bucket.",
+        "files": [
+          {
+            "path": "infra/iam.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_iam_policy\" \"reader\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  policy = jsonencode({", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    Version = \"2012-10-17\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    Statement = [{", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "      Effect   = \"Allow\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      Action   = [\"s3:GetObject\", \"s3:ListBucket\"]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "      Resource = \"*\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }, {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      Effect   = \"Allow\"", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      Action   = \"s3:*\"", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "      Resource = [aws_s3_bucket.reports.arn, \"${aws_s3_bucket.reports.arn}/*\"]", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    }]", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "  })", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "terraform/open-admin-ingress",
+    "pack": "terraform",
+    "severity": "error",
+    "title": "SSH, RDP or every port open to the internet",
+    "rationale": "A security group, firewall or network security rule that admits 0.0.0.0/0 or ::/0 to port 22 (SSH), 3389 (RDP) or every port exposes the host's login service or every service to the whole internet, where scanners find it within minutes and brute-force it. Reach admin ports through a bastion, VPN, SSM Session Manager or IAP, or restrict the source range. Covers aws_security_group ingress blocks, aws_security_group_rule, aws_vpc_security_group_ingress_rule, google_compute_firewall and Azure network security rules; CIDRs and ports computed from variables are not judged here (open-ingress reports open CIDRs with computed ports).",
+    "hint": "Restrict the source to known ranges, or reach the host through a bastion, VPN or SSM.",
+    "languages": [
+      "hcl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cloud",
+      "cwe-284",
+      "network",
+      "security",
+      "terraform"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "SSH reachable from the whole internet.",
+        "files": [
+          {
+            "path": "infra/bastion.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_security_group\" \"bastion\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  name   = \"bastion\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  vpc_id = module.vpc.vpc_id", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  ingress {", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    description = \"SSH\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    from_port   = 22", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    to_port     = 22", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    protocol    = \"tcp\"", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    cidr_blocks = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Every protocol and port open to all IPv6 addresses.",
+        "files": [
+          {
+            "path": "infra/debug.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_vpc_security_group_ingress_rule\" \"debug\" {", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  security_group_id = aws_security_group.app.id", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  cidr_ipv6         = \"::/0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  ip_protocol       = \"-1\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "An open HTTPS rule turned into an open SSH rule.",
+        "files": [
+          {
+            "path": "infra/web.tf",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "resource \"aws_security_group_rule\" \"web\" {", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  type              = \"ingress\"", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "  from_port         = 443", "hit": false},
+              {"op": "-", "old": 4, "new": null, "text": "  to_port           = 443", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  from_port         = 22", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "  to_port           = 22", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "  protocol          = \"tcp\"", "hit": false},
+              {"op": " ", "old": 6, "new": 6, "text": "  cidr_blocks       = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": " ", "old": 7, "new": 7, "text": "  security_group_id = aws_security_group.web.id", "hit": false},
+              {"op": " ", "old": 8, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "SSH from the VPC only; open egress is not ingress.",
+        "files": [
+          {
+            "path": "infra/bastion.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_security_group\" \"bastion\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  name = \"bastion\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  ingress {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    from_port   = 22", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    to_port     = 22", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    protocol    = \"tcp\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    cidr_blocks = [\"10.20.0.0/16\"]", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "  egress {", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    from_port   = 0", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    to_port     = 0", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    protocol    = \"-1\"", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "    cidr_blocks = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "HTTPS on a public load balancer is the intended exposure.",
+        "files": [
+          {
+            "path": "infra/alb.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_security_group_rule\" \"https\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  type              = \"ingress\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  from_port         = 443", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  to_port           = 443", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  protocol          = \"tcp\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  cidr_blocks       = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  security_group_id = aws_security_group.alb.id", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "terraform/open-ingress",
+    "pack": "terraform",
+    "severity": "warning",
+    "title": "Port open to the internet",
+    "rationale": "Ingress from 0.0.0.0/0 or ::/0 exposes the port to everyone. That is right for a public endpoint and wrong for a database, cache or internal API, so each new open rule deserves a look. HTTP and HTTPS alone (80, 443) are the usual public endpoints and are not reported; SSH, RDP and all ports are open-admin-ingress. An open CIDR with ports computed at plan time is reported here.",
+    "hint": "Restrict the source CIDR unless the port is meant to be public.",
+    "languages": [
+      "hcl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cloud",
+      "network",
+      "security",
+      "terraform"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "PostgreSQL reachable from the internet.",
+        "files": [
+          {
+            "path": "infra/db.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_security_group_rule\" \"postgres\" {", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  type              = \"ingress\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  from_port         = 5432", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  to_port           = 5432", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  protocol          = \"tcp\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  cidr_blocks       = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  security_group_id = aws_security_group.db.id", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Prometheus exporters open to everyone.",
+        "files": [
+          {
+            "path": "infra/firewall.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"google_compute_firewall\" \"metrics\" {", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  name          = \"allow-metrics\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  network       = google_compute_network.main.name", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  source_ranges = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  allow {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    protocol = \"tcp\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    ports    = [\"9090-9100\"]", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "From the VPC only.",
+        "files": [
+          {
+            "path": "infra/db.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_security_group_rule\" \"postgres\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  type              = \"ingress\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  from_port         = 5432", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  to_port           = 5432", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  protocol          = \"tcp\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  cidr_blocks       = [module.vpc.vpc_cidr_block]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  security_group_id = aws_security_group.db.id", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "HTTP and ICMP are not reported.",
+        "files": [
+          {
+            "path": "infra/alb.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_security_group\" \"alb\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  ingress {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    from_port   = 80", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    to_port     = 80", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    protocol    = \"tcp\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    cidr_blocks = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  ingress {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    description = \"ICMP path MTU discovery\"", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    from_port   = 3", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    to_port     = 4", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    protocol    = \"icmp\"", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    cidr_blocks = [\"0.0.0.0/0\"]", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "terraform/public-bucket-acl",
+    "pack": "terraform",
+    "severity": "error",
+    "title": "Storage bucket made public",
+    "rationale": "A public-read or public-read-write canned ACL, an ACL grant to the AllUsers group, a GCS IAM binding or ACL for allUsers or allAuthenticatedUsers, or an Azure container with blob or container access lets anyone on the internet list or read (or write) the data. Public buckets are the most common cause of cloud data leaks. A bucket that really serves public content (a static site) is better fronted by a CDN with origin access; if it must stay public, waive the finding with the reason. authenticated-read and AuthenticatedUsers (any AWS account, not just yours) are warnings. Values computed from variables are not judged.",
+    "hint": "Keep the ACL private and grant access through a bucket policy for specific principals, or serve public content through a CDN with origin access control.",
+    "languages": [
+      "hcl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cloud",
+      "cwe-732",
+      "security",
+      "terraform"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Anyone on the internet can list and download the reports.",
+        "files": [
+          {
+            "path": "infra/storage.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_s3_bucket\" \"reports\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  bucket = \"acme-quarterly-reports\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "resource \"aws_s3_bucket_acl\" \"reports\" {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  bucket = aws_s3_bucket.reports.id", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  acl    = \"public-read\"", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The GCS equivalent of a public ACL.",
+        "files": [
+          {
+            "path": "infra/gcs.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"google_storage_bucket_iam_member\" \"assets\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  bucket = google_storage_bucket.assets.name", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  role   = \"roles/storage.objectViewer\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  member = \"allUsers\"", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Any AWS account, not only yours, may read it: reported as a warning.",
+        "files": [
+          {
+            "path": "infra/legacy.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_s3_bucket\" \"exports\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  bucket = \"acme-exports\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  acl    = \"authenticated-read\"", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Private ACL; the public value only appears in a comment.",
+        "files": [
+          {
+            "path": "infra/storage.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "# Never acl = \"public-read\": the CDN reads through origin access.", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "resource \"aws_s3_bucket_acl\" \"reports\" {", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  bucket = aws_s3_bucket.reports.id", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  acl    = \"private\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A value from a variable is not judged.",
+        "files": [
+          {
+            "path": "infra/storage.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_s3_bucket_acl\" \"reports\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  bucket = aws_s3_bucket.reports.id", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  acl    = var.reports_acl", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "terraform/public-database",
+    "pack": "terraform",
+    "severity": "error",
+    "title": "Database made publicly accessible",
+    "rationale": "publicly_accessible = true gives an RDS, Aurora, Redshift, Neptune or DMS instance a public DNS name and address, so only its security group and password stand between the database and the internet. Databases belong in private subnets, reached from the application or through a bastion. Reported on resources and on module arguments of that name; a value from a variable is not judged.",
+    "hint": "Set publicly_accessible = false and reach the database from inside the VPC.",
+    "languages": [
+      "hcl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cloud",
+      "database",
+      "security",
+      "terraform"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "infra/rds.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_db_instance\" \"orders\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  identifier          = \"orders\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  engine              = \"postgres\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  instance_class      = \"db.t4g.medium\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  storage_encrypted   = true", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  publicly_accessible = true", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A module argument of that name reaches the database too.",
+        "files": [
+          {
+            "path": "infra/warehouse.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"warehouse\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source  = \"terraform-aws-modules/redshift/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  version = \"6.0.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  cluster_identifier  = \"analytics\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  publicly_accessible = true", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "infra/rds.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_db_instance\" \"orders\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  identifier          = \"orders\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  engine              = \"postgres\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  storage_encrypted   = true", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  publicly_accessible = false", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A value from a variable is not judged.",
+        "files": [
+          {
+            "path": "infra/rds.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_db_instance\" \"orders\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  identifier          = \"orders\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  storage_encrypted   = true", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  publicly_accessible = var.publicly_accessible", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "variable \"publicly_accessible\" {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  type    = bool", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "  default = false", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "terraform/unencrypted-storage",
+    "pack": "terraform",
+    "severity": "warning",
+    "title": "Storage without encryption at rest",
+    "rationale": "Unencrypted volumes, databases, file systems and streams leave the data readable in snapshots, backups and decommissioned media, and fail most compliance baselines. Reported: encrypted, storage_encrypted or at_rest_encryption_enabled set to false (resources, nested device blocks and module arguments), encrypt_at_rest { enabled = false }, a Kinesis stream with encryption_type NONE, and aws_db_instance, aws_rds_cluster, aws_ebs_volume and aws_efs_file_system without the encryption argument (their provider default is unencrypted) unless they restore from a snapshot or replicate an encrypted source. An account-wide EBS default encryption setting cannot be seen from the file, hence a warning.",
+    "hint": "Turn encryption on (storage_encrypted = true or encrypted = true, with a KMS key).",
+    "languages": [
+      "hcl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cloud",
+      "cwe-311",
+      "encryption",
+      "security",
+      "terraform"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "infra/volumes.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_ebs_volume\" \"scratch\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  availability_zone = \"eu-central-1a\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  size              = 100", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  encrypted         = false", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The provider default for storage_encrypted is false.",
+        "files": [
+          {
+            "path": "infra/rds.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_db_instance\" \"orders\" {", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "  identifier     = \"orders\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  engine         = \"postgres\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  instance_class = \"db.t4g.medium\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "infra/db.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"db\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source  = \"terraform-aws-modules/rds/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  version = \"6.10.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  identifier        = \"orders\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  storage_encrypted = false", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "infra/rds.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_db_instance\" \"orders\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  identifier        = \"orders\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  engine            = \"postgres\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  storage_encrypted = true", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  kms_key_id        = aws_kms_key.db.arn", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A replica and a restored volume inherit their source's encryption.",
+        "files": [
+          {
+            "path": "infra/replica.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "resource \"aws_db_instance\" \"orders_replica\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  identifier          = \"orders-replica\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  replicate_source_db = aws_db_instance.orders.identifier", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "resource \"aws_ebs_volume\" \"restore\" {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  availability_zone = \"eu-central-1a\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  snapshot_id       = var.snapshot_id", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "terraform/unpinned-module",
+    "pack": "terraform",
+    "severity": "warning",
+    "title": "Registry module version without an upper bound",
+    "rationale": "Terraform's lock file (.terraform.lock.hcl) records providers only: module versions are resolved again on every terraform init. A constraint without an upper bound (\">= 3.0\", \"> 2\", \"~> 5\", which allows any newer major) pulls the next major release, with its breaking changes or a compromised publish, into the next plan. HashiCorp recommends exact versions for third-party modules. A missing version is deps/unpinned-version and an unpinned Git source deps/url-dependency; this rule covers only registry modules with an open-ended version.",
+    "hint": "Pin an exact version (version = \"5.8.1\") or bound it (\"~> 5.8\").",
+    "languages": [
+      "hcl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "deps",
+      "supply-chain",
+      "terraform"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The next major release is pulled on the next terraform init.",
+        "files": [
+          {
+            "path": "infra/network.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"vpc\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source  = \"terraform-aws-modules/vpc/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  version = \">= 5.0\"", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "~> with one component allows every newer major version.",
+        "files": [
+          {
+            "path": "infra/eks.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"eks\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source  = \"terraform-aws-modules/eks/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  version = \"~> 20\"", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Bounded to 5.x, and an exact version.",
+        "files": [
+          {
+            "path": "infra/network.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"vpc\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source  = \"terraform-aws-modules/vpc/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  version = \"~> 5.17\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "module \"eks\" {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  source  = \"terraform-aws-modules/eks/aws\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "  version = \"20.31.6\"", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Local modules have no registry version (Terraform ignores it).",
+        "files": [
+          {
+            "path": "infra/local.tf",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "module \"alerts\" {", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  source  = \"./modules/alerts\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  version = \">= 1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

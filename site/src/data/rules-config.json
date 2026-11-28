@@ -1,0 +1,889 @@
+[
+  {
+    "id": "config/duplicate-json-key",
+    "pack": "config",
+    "severity": "error",
+    "title": "Duplicate JSON key",
+    "rationale": "Most JSON readers keep only the last of two equal keys in an object, so one of the two values is silently ignored.",
+    "hint": "Keep one entry for the key and merge the values.",
+    "languages": [
+      "json",
+      "jsonc"
+    ],
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "manifest",
+      "minified",
+      "source",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "config",
+      "correctness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "The second build script silently replaces the first.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"scripts\": {", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "    \"build\": \"vite build\",", "hit": false},
+              {"op": "-", "old": 5, "new": null, "text": "    \"test\": \"vitest\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"test\": \"vitest\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    \"build\": \"tsc && vite build\"", "hit": true},
+              {"op": " ", "old": 6, "new": 7, "text": "  }", "hit": false},
+              {"op": " ", "old": 7, "new": 8, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".vscode/settings.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"editor.tabSize\": 2,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"files.eol\": \"\\n\",", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"editor.tabSize\": 4", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The same key in different objects is fine.",
+        "files": [
+          {
+            "path": "config/menu.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"main\": {\"id\": 1},", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"footer\": {\"id\": 2}", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "npm documents repeated \"//\" keys as comments.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"//\": \"scripts run in CI\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"//\": \"keep the engines field in sync\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "config/duplicate-yaml-key",
+    "pack": "config",
+    "severity": "warning",
+    "title": "Duplicate YAML key",
+    "rationale": "Most YAML loaders keep only the last of two equal keys in a mapping (strict ones reject the file), so one value is silently ignored.",
+    "hint": "Keep one entry for the key and merge the values.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "config",
+      "correctness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Most loaders keep the last port and drop the first.",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "server:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  port: 8080", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  host: localhost", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  port: 9090", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "docker-compose.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "services:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  web:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    image: shop", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  web:", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    image: shop-next", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The same key in different mappings is fine.",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "primary:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  port: 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "replica:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  port: 8081", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "config/list.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "- name: a", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  port: 1", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "- name: b", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  port: 2", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "config/invalid-json",
+    "pack": "config",
+    "severity": "error",
+    "title": "Invalid JSON",
+    "rationale": "The change leaves a JSON file that does not parse, so every tool that reads it fails or silently falls back to defaults.",
+    "hint": "Fix the syntax near the reported line (a missing comma, quote or bracket).",
+    "languages": [
+      "json",
+      "jsonc"
+    ],
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "config",
+      "correctness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A missing comma after the previous entry; reported at the added line.",
+        "files": [
+          {
+            "path": "config/regions.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"eu\": \"eu-west-1\",", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "  \"us\": \"us-east-1\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  \"ap\": \"ap-south-1\"", "hit": true},
+              {"op": " ", "old": 4, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "package.json is strict JSON: npm rejects comments.",
+        "files": [
+          {
+            "path": "package.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"name\": \"shop\",", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  // build with vite", "hit": true},
+              {"op": "+", "old": null, "new": 4, "text": "  \"private\": true", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "JSONC allows comments and trailing commas, not a missing brace.",
+        "files": [
+          {
+            "path": "tsconfig.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"compilerOptions\": {", "hit": false},
+              {"op": " ", "old": 3, "new": 3, "text": "    \"strict\": true,", "hit": false},
+              {"op": "-", "old": 4, "new": null, "text": "  }", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": true},
+              {"op": " ", "old": 5, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "tsconfig files are JSON with comments and trailing commas.",
+        "files": [
+          {
+            "path": "tsconfig.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  // Strict mode for the app.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"compilerOptions\": {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"strict\": true, /* keep */", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    \"target\": \"es2022\",", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": ".vscode/settings.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  \"editor.formatOnSave\": true, // team default", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The file was already invalid before the change.",
+        "files": [
+          {
+            "path": "config/broken.json",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "{", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  \"a\": 1,", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"b\": 2,", "hit": false},
+              {"op": " ", "old": 3, "new": 4, "text": "  \"c\":", "hit": false},
+              {"op": " ", "old": 4, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Parser tests keep broken samples on purpose.",
+        "files": [
+          {
+            "path": "tests/fixtures/truncated.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{\"items\": [1, 2,", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Go keeps test inputs in testdata directories.",
+        "files": [
+          {
+            "path": "internal/scan/testdata/truncated.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{\"items\": [1, 2,", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A TypeScript config under another name: TypeScript reads it as JSONC.",
+        "files": [
+          {
+            "path": "packages/config/tsconfigs/base.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  // Shared by every package.", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"compilerOptions\": {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"strict\": true,", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "ASP.NET Core reads appsettings*.json (and bundleconfig.json) as JSON with comments.",
+        "files": [
+          {
+            "path": "src/Catalog.API/appsettings.Development.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  // Local database", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  \"ConnectionStrings\": {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    \"CatalogDb\": \"Host=localhost;Database=catalog\",", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  },", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "JSON Lines in a .json file: reported as a warning, not an error.",
+        "files": [
+          {
+            "path": "events/run.json",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "{\"action\": \"start\"}", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "{\"action\": \"pass\"}", "hit": true}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "config/invalid-toml",
+    "pack": "config",
+    "severity": "error",
+    "title": "Invalid TOML",
+    "rationale": "The change leaves a TOML file that does not parse, so the tools that read it (build backends, linters, Cargo, uv) fail.",
+    "hint": "Fix the syntax near the reported line (quotes, brackets, a repeated table or key).",
+    "languages": [
+      "toml"
+    ],
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "config",
+      "correctness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "An unterminated string.",
+        "files": [
+          {
+            "path": "pyproject.toml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[project]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "version = \"1.1.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "version = \"1.2.0", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "TOML forbids defining a table twice.",
+        "files": [
+          {
+            "path": "config/app.toml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "[server]", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "port = 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "[server]", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "host = \"0.0.0.0\"", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "config/app.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[server]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "port = 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "host = \"0.0.0.0\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "[server.tls]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "enabled = true", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "Cargo.toml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "[package]", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "name = \"shop\"", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "edition = \"2021\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "[dependencies]", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "serde = { version = \"1\", features = [\"derive\"] }", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "config/invalid-yaml",
+    "pack": "config",
+    "severity": "error",
+    "title": "Invalid YAML",
+    "rationale": "The change leaves a YAML file with a syntax error that every YAML parser rejects, so the tool that reads it (CI, deployment, the application) fails.",
+    "hint": "Fix the indentation, quote or bracket near the reported line.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "config",
+      "correctness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "An unterminated double-quoted scalar.",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "server:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  port: 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  host: \"0.0.0.0", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A mapping key where a value is required.",
+        "files": [
+          {
+            "path": "deploy/values.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "replicas: 2", "hit": false},
+              {"op": "-", "old": 2, "new": null, "text": "image: shop:1.4", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "image: shop:1.4 tag: stable", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Block scalar bodies are text.",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "server:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  port: 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  banner: |", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    Welcome: \"quoted", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    text", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Helm templates are not YAML until rendered.",
+        "files": [
+          {
+            "path": "charts/shop/templates/deployment.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "spec:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  replicas: {{ .Values.replicas }}", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  template:", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    {{- include \"labels\" . | nindent 4 }}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "config/yaml-tab-indent",
+    "pack": "config",
+    "severity": "error",
+    "title": "Tab used for YAML indentation",
+    "rationale": "YAML forbids tabs in indentation; parsers reject the file.",
+    "hint": "Indent with spaces.",
+    "languages": [
+      "yaml"
+    ],
+    "classes": [
+      "agent-config",
+      "config",
+      "docs",
+      "generated",
+      "lockfile",
+      "manifest",
+      "minified",
+      "source",
+      "text",
+      "workflow"
+    ],
+    "tags": [
+      "config",
+      "correctness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "server:", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "  port: 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    host: localhost", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": ".gitlab-ci.yml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "test:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    script: make test", "hit": true}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Tabs inside a block scalar body are content.",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "motd: |", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  Columns:", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    name    value", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A tab after the content is not indentation.",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "server:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  port: 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  host: localhost   # tab before a comment", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A tab after the indentation may lead a plain scalar's continuation line.",
+        "files": [
+          {
+            "path": "config/notes.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "summary: first line", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "    second line of the same value", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Spaces then a tab before a key are still tab indentation.",
+        "files": [
+          {
+            "path": "config/app.yaml",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "server:", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  port: 8080", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    host: localhost", "hit": true}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

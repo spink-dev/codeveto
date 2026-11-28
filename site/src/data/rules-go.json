@@ -1,0 +1,527 @@
+[
+  {
+    "id": "go/defer-in-loop",
+    "pack": "go",
+    "severity": "warning",
+    "title": "defer inside a loop",
+    "rationale": "A deferred call runs when the function returns, not at the end of the loop iteration, so files, locks and connections opened in the loop stay held until the whole loop finishes. A defer inside a function literal called in the loop runs per iteration and is not reported.",
+    "hint": "Move the loop body into a function (or a func literal) and defer there.",
+    "languages": [
+      "go"
+    ],
+    "classes": null,
+    "tags": [
+      "correctness",
+      "go",
+      "resources"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every file stays open until Merge returns, not until the iteration ends.",
+        "files": [
+          {
+            "path": "internal/archive/merge.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package archive", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import \"os\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "func Merge(paths []string) error {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    for _, p := range paths {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        f, err := os.Open(p)", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        if err != nil {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "            return err", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        defer f.Close()", "hit": true},
+              {"op": "+", "old": null, "new": 12, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "    return nil", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A defer inside select inside a loop still waits for the function to return.",
+        "files": [
+          {
+            "path": "internal/queue/worker.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package queue", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func (w *Worker) Run() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "outer:", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    for {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        select {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        case job := <-w.jobs:", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "            w.mu.Lock()", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "            defer w.mu.Unlock()", "hit": true},
+              {"op": "+", "old": null, "new": 10, "text": "            w.handle(job)", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "        case <-w.done:", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "            break outer", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "The usual fix: a function literal per iteration, so the defer runs each time.",
+        "files": [
+          {
+            "path": "internal/archive/merge.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package archive", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import \"os\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "func Merge(paths []string) error {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    for _, p := range paths {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        if err := func() error {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "            f, err := os.Open(p)", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "            if err != nil {", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "                return err", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "            }", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "            defer f.Close()", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "            return nil", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "        }(); err != nil {", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "            return err", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 18, "text": "    return nil", "hit": false},
+              {"op": "+", "old": null, "new": 19, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A defer before the loop, and the words in a comment or string, are fine.",
+        "files": [
+          {
+            "path": "internal/store/store.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package store", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "// Close releases the lock; do not defer inside a for loop.", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "func (s *Store) Close() {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    s.mu.Lock()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    defer s.mu.Unlock()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    msg := \"for { defer x() }\"", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    for _, c := range s.conns {", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "        c.Close()", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    _ = msg", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "go/ignored-error",
+    "pack": "go",
+    "severity": "note",
+    "title": "Call result discarded with _",
+    "rationale": "Heuristic: an assignment whose last target is `_` and whose value is a call (`_ = f()`, `n, _ := f()`, `_, _ = f()`) usually drops an error, which by Go convention is the last result. Calls known to return a bool, size or value last (sync.Map.Load, os.LookupEnv, strings.Cut, utf8.DecodeRune...) and map lookups, type assertions and channel receives are not reported. Test files are skipped.",
+    "hint": "Handle the error, or comment why dropping it is safe.",
+    "languages": [
+      "go"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "correctness",
+      "go"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pkg/report/write.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package report", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Save(path string, data []byte) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    _ = os.WriteFile(path, data, 0o644)", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A malformed value silently becomes 0.",
+        "files": [
+          {
+            "path": "pkg/limits/limits.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package limits", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func FromEnv() int {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    n, _ := strconv.Atoi(os.Getenv(\"MAX_CONNS\"))", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    return n", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Map lookups, type assertions, LookupEnv, sync.Map.Load and strings.Cut drop a bool, not an error.",
+        "files": [
+          {
+            "path": "pkg/limits/limits.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package limits", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func FromEnv(cache *sync.Map, m map[string]int, x any) int {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    v, _ := m[\"max\"]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    s, _ := x.(string)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    if raw, ok := os.LookupEnv(\"MAX\"); ok {", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "        _ = raw", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    cached, _ := cache.Load(\"max\")", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    before, _, _ := strings.Cut(s, \"=\")", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    _, _ = cached, before", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "    return v", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "",
+        "files": [
+          {
+            "path": "pkg/limits/limits.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package limits", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func FromEnv() (int, error) {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    n, err := strconv.Atoi(os.Getenv(\"MAX_CONNS\"))", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    if err != nil {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        return 0, err", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    // _ = os.Remove(\"x\") is wrong here", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    return n, nil", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "go/panic",
+    "pack": "go",
+    "severity": "warning",
+    "title": "panic in library code",
+    "rationale": "A panic in a library crashes every program that calls it unless the caller recovers; Go code returns errors instead. Not reported: package main (a program may stop itself), init functions, functions named Must... (whose contract is to panic), test files and test functions.",
+    "hint": "Return an error, or name the function Must... if panicking is its contract.",
+    "languages": [
+      "go"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "go",
+      "robustness"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pkg/config/config.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package config", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Port(env map[string]string) int {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    v, ok := env[\"PORT\"]", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    if !ok {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        panic(\"PORT not set\")", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    return parse(v)", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A panic in a goroutine of a library crashes the whole program.",
+        "files": [
+          {
+            "path": "pkg/cache/cache.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package cache", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func (c *Cache) Start() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    go func() {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "        if err := c.loop(); err != nil {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "            panic(err)", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "        }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }()", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A program may stop itself: package main is not reported.",
+        "files": [
+          {
+            "path": "cmd/server/main.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package main", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func main() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    cfg, err := load()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    if err != nil {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        panic(err)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    run(cfg)", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Must... functions panic by contract, and init has no caller to return to.",
+        "files": [
+          {
+            "path": "pkg/route/route.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package route", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "import \"regexp\"", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "func MustCompile(pattern string) *Route {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    r, err := Compile(pattern)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    if err != nil {", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "        panic(err)", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "    return r", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "func init() {", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "    if regexp.QuoteMeta(\"a\") != \"a\" {", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "        panic(\"broken regexp package\")", "hit": false},
+              {"op": "+", "old": null, "new": 16, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 17, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "go/print-debug",
+    "pack": "go",
+    "severity": "note",
+    "title": "Debug print in library code",
+    "rationale": "fmt.Print*, the print/println builtins and spew dumps in a library write to the program's stdout or stderr, usually left over from debugging. Package main (where printing is the program's output), test files and test functions are not reported; fmt.Fprint* to a chosen writer is fine.",
+    "hint": "Remove it, or log through the package's logger.",
+    "languages": [
+      "go"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "go",
+      "hygiene"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "",
+        "files": [
+          {
+            "path": "pkg/billing/invoice.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package billing", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Total(items []Item) int {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    sum := 0", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    for _, it := range items {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "        fmt.Printf(\"item %+v\\n\", it)", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "        sum += it.Price", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    }", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    return sum", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The println builtin writes to stderr and is meant for debugging only.",
+        "files": [
+          {
+            "path": "pkg/billing/tax.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package billing", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Tax(total int) int {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    println(\"tax for\", total)", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    return total / 5", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Printing is a program's output in package main.",
+        "files": [
+          {
+            "path": "cmd/report/main.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package main", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func main() {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    fmt.Println(\"report written\")", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Writing to a chosen writer or a logger is not a debug print.",
+        "files": [
+          {
+            "path": "pkg/billing/render.go",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package billing", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "func Render(w io.Writer, total int) error {", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    _, err := fmt.Fprintf(w, \"total: %d\\n\", total)", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    log.Printf(\"rendered %d\", total)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    return err", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

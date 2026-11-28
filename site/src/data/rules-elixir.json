@@ -1,0 +1,307 @@
+[
+  {
+    "id": "elixir/io-inspect",
+    "pack": "elixir",
+    "severity": "note",
+    "title": "IO.inspect left in code",
+    "rationale": "IO.inspect is the usual print-debugging call: it writes to standard output and returns its argument, so it slips into a pipeline unnoticed and ships. In production it bypasses Logger levels and metadata and can print request data or secrets. Test code is not reported.",
+    "hint": "Remove it, or log through Logger at debug level.",
+    "languages": [
+      "elixir"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "debug",
+      "elixir"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Print debugging left in a pipeline.",
+        "files": [
+          {
+            "path": "lib/shop/orders.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.Orders do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def place(attrs) do", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    attrs", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    |> Order.changeset()", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    |> IO.inspect(label: \"changeset\")", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    |> Repo.insert()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Prints passwords from the login form to standard output.",
+        "files": [
+          {
+            "path": "lib/shop_web/controllers/session_controller.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule ShopWeb.SessionController do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use ShopWeb, :controller", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def create(conn, params) do", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    IO.inspect(params)", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    Accounts.login(conn, params)", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Logger instead, and a docstring that mentions IO.inspect.",
+        "files": [
+          {
+            "path": "lib/shop/orders.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.Orders do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  require Logger", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  @doc \"\"\"", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "  Places an order. Use `IO.inspect/2` in iex to look at the result.", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  \"\"\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  def place(attrs) do", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    Logger.debug(\"placing order\")", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    attrs |> Order.changeset() |> Repo.insert()", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test code is not reported.",
+        "files": [
+          {
+            "path": "test/shop/orders_test.exs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.OrdersTest do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use Shop.DataCase", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  test \"place\" do", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    {:ok, order} = Shop.Orders.place(%{sku: \"A1\"}) |> IO.inspect()", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    assert order.sku == \"A1\"", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "elixir/string-to-atom",
+    "pack": "elixir",
+    "severity": "error",
+    "title": "String converted to an atom",
+    "rationale": "Atoms are never garbage-collected and the BEAM has a fixed atom table (about a million by default): once it is full the whole node crashes. Converting outside input to atoms with String.to_atom (or List.to_atom, :erlang.binary_to_atom) lets a caller fill it by sending new values. On request params this is an error; on other values it is a warning, since many only ever see a known set. A literal argument is not reported, nor are test code and Mix tasks (lib/mix/), which only see a developer's command-line input.",
+    "hint": "Use String.to_existing_atom, or map the allowed strings to atoms explicitly and keep anything else a string.",
+    "languages": [
+      "elixir"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "cwe-400",
+      "dos",
+      "elixir",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "Every new format value a client sends adds an atom that is never freed.",
+        "files": [
+          {
+            "path": "lib/shop_web/controllers/report_controller.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule ShopWeb.ReportController do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use ShopWeb, :controller", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def show(conn, params) do", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    format = String.to_atom(params[\"format\"])", "hit": true},
+              {"op": "+", "old": null, "new": 6, "text": "    render(conn, :show, report: Reports.build(format))", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "A pipeline written one stage per line is followed back to params.",
+        "files": [
+          {
+            "path": "lib/shop_web/live/filter_live.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule ShopWeb.FilterLive do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use ShopWeb, :live_view", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  def handle_event(\"sort\", params, socket) do", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    key =", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "      params[\"key\"]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "      |> String.to_atom()", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    {:noreply, assign(socket, sort: key)}", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Values from an uploaded file, not params: reported as a warning.",
+        "files": [
+          {
+            "path": "lib/shop/importer.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.Importer do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  def row_to_map(header, row) do", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "    header", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "    |> Enum.map(&String.to_atom/1)", "hit": true},
+              {"op": "+", "old": null, "new": 5, "text": "    |> Enum.zip(row)", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    |> Map.new()", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "An explicit mapping and to_existing_atom; the comment only mentions the call.",
+        "files": [
+          {
+            "path": "lib/shop_web/controllers/report_controller.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule ShopWeb.ReportController do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use ShopWeb, :controller", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  @formats %{\"csv\" => :csv, \"pdf\" => :pdf}", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "  # Not String.to_atom(params[\"format\"]): the atom table is finite.", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  def show(conn, %{\"format\" => format}) do", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    case Map.fetch(@formats, format) do", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "      {:ok, kind} -> render(conn, :show, report: Reports.build(kind))", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "      :error -> send_resp(conn, 400, \"unknown format\")", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "    end", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 13, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 14, "text": "  def kind(name), do: String.to_existing_atom(name)", "hit": false},
+              {"op": "+", "old": null, "new": 15, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "A literal argument makes one known atom.",
+        "files": [
+          {
+            "path": "lib/shop/schema.ex",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.Schema do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  @default String.to_atom(\"inserted_at\")", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "  def default_field, do: @default", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Test code is not reported.",
+        "files": [
+          {
+            "path": "test/shop/importer_test.exs",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "defmodule Shop.ImporterTest do", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "  use ExUnit.Case", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "  test \"keys\" do", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    assert String.to_atom(\"sku\") == :sku", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    assert Enum.map([\"a\"], &String.to_atom/1) == [:a]", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "  end", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "end", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

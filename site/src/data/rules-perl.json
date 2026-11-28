@@ -1,0 +1,272 @@
+[
+  {
+    "id": "perl/no-strict",
+    "pack": "perl",
+    "severity": "note",
+    "title": "New Perl file without use strict",
+    "rationale": "Without strict, a misspelt variable is a new global, a string can be used as a variable name and barewords pass as strings: typos run instead of failing at compile time. Only new scripts and modules are reported. use strict, use v5.12 or later, and modules that switch strict on for their caller (Moose, Moo, Mojo::Base, Modern::Perl, strictures and others) all count. Test files and modules below t/ and xt/ are not reported.",
+    "hint": "Start the file with use strict; use warnings; (or use v5.36;).",
+    "languages": [
+      "perl"
+    ],
+    "classes": [
+      "source"
+    ],
+    "tags": [
+      "correctness",
+      "perl"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A new module without use strict: a misspelt variable becomes a global.",
+        "files": [
+          {
+            "path": "lib/Shop/Cart.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Shop::Cart;", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "use warnings;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "sub new {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    my ($class, %args) = @_;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    return bless { items => [], %args }, $class;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "Commented out pragmas do not count.",
+        "files": [
+          {
+            "path": "script/cleanup.pl",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/usr/bin/perl", "hit": true},
+              {"op": "+", "old": null, "new": 2, "text": "# use strict;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "$dir = shift;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "opendir(D, $dir) || die;", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "unlink grep { -M \"$dir/$_\" > 30 } readdir(D);", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "use v5.12 and later enable strict.",
+        "files": [
+          {
+            "path": "lib/Shop/Cart.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Shop::Cart;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "use v5.36;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "sub new ($class, %args) {", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "    return bless { items => [], %args }, $class;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Moo, Moose, Mojo::Base and similar modules enable strict for the caller.",
+        "files": [
+          {
+            "path": "lib/Shop/Order.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Shop::Order;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "use Moo;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "has id    => (is => 'ro', required => 1);", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "has lines => (is => 'ro', default => sub { [] });", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Only new files are reported.",
+        "files": [
+          {
+            "path": "lib/Shop/Legacy.pm",
+            "old_path": null,
+            "status": "modified",
+            "kind": "text",
+            "old_mode": "100644",
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": " ", "old": 1, "new": 1, "text": "package Shop::Legacy;", "hit": false},
+              {"op": " ", "old": 2, "new": 2, "text": "", "hit": false},
+              {"op": "-", "old": 3, "new": null, "text": "sub total { 0 }", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "sub total { return 0 }", "hit": false},
+              {"op": " ", "old": 4, "new": 4, "text": "", "hit": false},
+              {"op": " ", "old": 5, "new": 5, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "perl/two-arg-open",
+    "pack": "perl",
+    "severity": "warning",
+    "title": "Two-argument open with an interpolated path",
+    "rationale": "Two-argument open reads the mode from the same string as the file name, so a name that starts with >, < or + or ends with | changes what open does: it truncates a file, or runs a command. With a variable in that string, whoever controls the name controls the mode. The three-argument form keeps the mode apart. A constant second argument (\">&STDERR\", \"-|\") has nothing to inject and is not reported.",
+    "hint": "Use three-argument open with a lexical handle: open(my $fh, '<', $path).",
+    "languages": [
+      "perl"
+    ],
+    "classes": null,
+    "tags": [
+      "cwe-78",
+      "perl",
+      "security"
+    ],
+    "non_waivable": false,
+    "default_enabled": true,
+    "examples": [
+      {
+        "kind": "bad",
+        "note": "A path ending in \"|\" runs a command; one starting with \">\" appends.",
+        "files": [
+          {
+            "path": "lib/Report/Writer.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Report::Writer;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "use strict;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "use warnings;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "sub save {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    my ($self, $path, $body) = @_;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    open(OUT, \">$path\") or die \"cannot write $path: $!\";", "hit": true},
+              {"op": "+", "old": null, "new": 8, "text": "    print OUT $body;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    close(OUT);", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "bad",
+        "note": "The whole argument is the mode and the path: rm -rf / | works as a file name.",
+        "files": [
+          {
+            "path": "bin/show-log.pl",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/usr/bin/perl", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "use strict;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "use warnings;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "my $file = shift @ARGV;", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "open my $fh, $file or die \"open $file: $!\";", "hit": true},
+              {"op": "+", "old": null, "new": 7, "text": "print while <$fh>;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Three-argument open keeps the mode apart from the path.",
+        "files": [
+          {
+            "path": "lib/Report/Writer.pm",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "package Report::Writer;", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "use strict;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "use warnings;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "sub save {", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "    my ($self, $path, $body) = @_;", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "    open(my $out, '>', $path) or die \"cannot write $path: $!\";", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "    print {$out} $body;", "hit": false},
+              {"op": "+", "old": null, "new": 9, "text": "    close($out) or die \"close: $!\";", "hit": false},
+              {"op": "+", "old": null, "new": 10, "text": "}", "hit": false},
+              {"op": "+", "old": null, "new": 11, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 12, "text": "1;", "hit": false}
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "good",
+        "note": "Constant dup and fork modes, a comment and a method named open.",
+        "files": [
+          {
+            "path": "bin/quiet.pl",
+            "old_path": null,
+            "status": "added",
+            "kind": "text",
+            "old_mode": null,
+            "new_mode": "100644",
+            "file_hit": false,
+            "lines": [
+              {"op": "+", "old": null, "new": 1, "text": "#!/usr/bin/perl", "hit": false},
+              {"op": "+", "old": null, "new": 2, "text": "use strict;", "hit": false},
+              {"op": "+", "old": null, "new": 3, "text": "use warnings;", "hit": false},
+              {"op": "+", "old": null, "new": 4, "text": "", "hit": false},
+              {"op": "+", "old": null, "new": 5, "text": "# open(OUT, \">$path\") was the old way", "hit": false},
+              {"op": "+", "old": null, "new": 6, "text": "open(my $saved, \">&STDOUT\") or die \"dup: $!\";", "hit": false},
+              {"op": "+", "old": null, "new": 7, "text": "my $pid = open(my $kid, '-|') // die \"fork: $!\";", "hit": false},
+              {"op": "+", "old": null, "new": 8, "text": "$self->open($path);", "hit": false}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]
