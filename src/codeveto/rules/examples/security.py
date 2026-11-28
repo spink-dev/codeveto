@@ -511,6 +511,15 @@ EXAMPLES = {
             'app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])\n',
             note="A public read-only API without credentials.",
         ),
+        bad(
+            "app/main.py",
+            "app.add_middleware(\n"
+            "    CORSMiddleware,\n"
+            '    allow_origin_regex=".*",  # expect\n'
+            "    allow_credentials=True,\n"
+            ")\n",
+            note="A regex that accepts every origin is the same as *.",
+        ),
     ],
     "security/debug-enabled": [
         bad("app/settings.py", 'DEBUG = True  # expect\nALLOWED_HOSTS = ["*"]\n'),

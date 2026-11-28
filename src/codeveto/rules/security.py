@@ -4024,6 +4024,13 @@ _CORS_PATS = (
     ),
     _Pat(
         _PY,
+        re.compile(r"\ballow_origin_regex\s*=\s*[rRuU]?[\"']\^?\.[*+]\$?[\"']"),
+        "CORS allows every origin with credentials",
+        view="text",
+        requires=_CREDENTIALS,
+    ),
+    _Pat(
+        _PY,
         re.compile(
             r"\bheaders\s*\[\s*[\"']Access-Control-Allow-Origin[\"']\s*\]\s*=\s*request\.headers(?:\.get\s*\(|\s*\[)\s*[\"']origin[\"']",
             re.I,
@@ -4119,7 +4126,8 @@ def permissive_cors(ctx: FileContext) -> Iterator[Hit]:
     credentials in one call: flask-cors ``supports_credentials=True`` without
     ``origins``, FastAPI ``allow_origins=["*"]`` with
     ``allow_credentials=True``, rs/cors, Spring ``allowedOrigins("*")`` and
-    ``@CrossOrigin(allowCredentials = "true")``. Global switches: Django
+    ``@CrossOrigin(allowCredentials = "true")``, FastAPI
+    ``allow_origin_regex=".*"`` with credentials. Global switches: Django
     ``CORS_ALLOW_ALL_ORIGINS = True``, gin ``AllowAllOrigins: true``.
 
     Ignores: a plain ``*`` without credentials (public APIs and assets),
