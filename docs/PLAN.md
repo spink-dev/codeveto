@@ -158,3 +158,22 @@ Severities are ceilings; a worker may lower one with a stated reason, never rais
 - **hygiene**: `blanket-suppression` and `quality-gate-weakened` for the new linters and compilers (`@SuppressWarnings("all")`, `#pragma warning disable` without codes, `# rubocop:disable all`, `phpcs:ignoreFile`, `swiftlint:disable all`, `ignore_for_file`, `TreatWarningsAsErrors` off, `-Werror` removed, PHPStan level lowered, RuboCop cops disabled), `commented-out-code` for the new comment syntaxes.
 - **agent**: `suppression-added` learns `@SuppressWarnings`, `@Suppress`, `NOLINT`/`NOLINTNEXTLINE`, `#pragma warning disable`, `[SuppressMessage(`, `rubocop:disable`, `phpcs:ignore`, `@phpstan-ignore`, `@psalm-suppress`, `swiftlint:disable`, Dart `ignore:`/`ignore_for_file:`, Perl `## no critic`, `credo:disable`, `# nolint`, PSScriptAnalyzer `SuppressMessageAttribute`, `tfsec:ignore`, `checkov:skip`, `trivy:ignore`, `codenarc-disable`, `scalastyle:off`, `@nowarn`.
 - **deps**: `registry-override`, `insecure-registry` (http repositories, `secure-http: false`, `allowInsecureProtocol`), `url-dependency` (git sources without a pinned ref), `install-script-added` (Composer script hooks, gemspec `extensions`), `lockfile-mismatch`, `lockfile-source-changed`, `unpinned-version` (`+`, `latest.release`, open ranges, `*`, `dev-master`, `any`), `new-dependency` for Maven, Gradle, NuGet, Composer, Bundler, SwiftPM, CocoaPods, pub, Mix, CPAN, R, LuaRocks and Terraform providers and modules.
+
+## Phase G: hardening (branch `hardening`, cut from `lang` at e7d67e9)
+
+Self-audit against SECURITY.md's threat model, differential fuzzing of the text layer, dependency and workflow patching, and new vulnerable-pattern rules from research. Each worker has its own worktree and branch (`hard-<area>`); the orchestrator reviews and merges into `hardening`. New rule IDs here do not duplicate phase F's F4a (existing security IDs for the 0.2.0 languages, `security/xml-external-entities`).
+
+| # | Task | Tier | Depends | Status |
+| --- | --- | --- | --- | --- |
+| G1 | Audit and fix Git intake, worktree mode, anchor, config trust | Heavy | — | running |
+| G2 | Audit and fix engine: introduced-only, inline ignores, long-line windows, budgets, coverage, redaction | Heavy | — | running |
+| G3 | Differential fuzzing of lexers, statements, yamlish, globs, languages; fix desyncs; `scripts/` fuzz harness | Heavy | — | running |
+| G4 | Audit and fix renderers, publishing, action, init templates, MCP, hooks, AI layer | Heavy | — | running |
+| G5 | Patch Python and npm dependencies; harden `.github/workflows`; site Markdown | Careful | — | running |
+| G6 | Research vulnerable coding patterns (CWE, OWASP, zizmor, Semgrep, CodeQL) against the catalogue | Heavy | — | running |
+| G7 | Probe existing rules for bypasses with real CLI runs | Heavy | — | running |
+| G8 | New security rules and sinks (from G6, G7) | Careful | G6, G7 | planned |
+| G9 | New ci and deps rules (from G6, G7) | Careful | G6, G7 | planned |
+| G10 | New sql, docker, secrets rules (from G6, G7) | Medium | G6, G7 | planned |
+| G11 | Coverage gaps in security-critical modules | Medium | G1–G5 | planned |
+| G12 | Precision pass on the new rules (`docs/precision.md`) | Careful | G8–G10 | planned |
