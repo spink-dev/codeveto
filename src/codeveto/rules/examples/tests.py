@@ -31,6 +31,24 @@ EXAMPLES = {
             note="Reported once, at the first changed source file.",
         ),
         Example(
+            kind="bad",
+            files={
+                "src/shop/cart.py": Change(
+                    old="def total(items):\n    return sum(items)\n",
+                    new="def total(items):\n    return round(sum(items), 2)\n",
+                ),
+                "tests/test_cart.py": Change(
+                    old="def test_total():\n    assert total([1]) == 1\n", new=None
+                ),
+                "tests/test_tax.py": Change(
+                    old="def test_tax():\n    assert tax(1) == 0.2\n",
+                    new="def test_tax():\n    assert  tax(1)  ==  0.2  # rounded\n",
+                ),
+            },
+            expect=(("src/shop/cart.py", 2, "new"),),
+            note="Deleting a test file and re-spacing a test line are not test changes.",
+        ),
+        Example(
             kind="good",
             files={
                 "src/shop/cart.py": Change(
