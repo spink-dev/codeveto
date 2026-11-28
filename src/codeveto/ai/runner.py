@@ -20,7 +20,9 @@ order and verifies every answer as it arrives:
 - Outcomes map to packet statuses: an answer that verifies (even with every
   finding rejected) is ``verified``; an unusable answer, an error, an
   unexpected stop or an abort is ``error``; ``truncated`` and ``refused`` keep
-  their names. An ``abort`` stops the pass: the remaining packets are skipped.
+  their names. An ``abort`` stops the pass: the remaining packets are skipped,
+  and when no packet had verified yet the pass counts as not ``started`` (the
+  AI was unavailable, like a failed capability step).
 - Usage adds up every outcome's counters. The pass is ``complete`` when every
   packet verified and nothing was left out for a non-deliberate reason,
   ``failed`` when no packet verified, else ``partial``.
@@ -236,6 +238,9 @@ def run(
     result.status = pass_status(result.packets, packets)
     if aborted:
         result.problem = aborted[0]
+        # Rejected credentials, an unknown model or a rejected request before any
+        # packet verified: the AI was unavailable, as if the capability step failed.
+        result.started = any(r.status == "verified" for r in result.packets)
     return result
 
 

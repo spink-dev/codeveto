@@ -220,6 +220,7 @@ def test_an_abort_on_packet_one_stops_the_pass() -> None:
     assert result.status == "failed" and result.problem == "refused the credentials (HTTP 401)"
     assert [p.status for p in result.packets] == ["error", "skipped", "skipped", "skipped"]
     assert result.packets[1].reason == "the AI pass was aborted"
+    assert not result.started  # the AI was unavailable, like a failed capability step
 
 
 def test_an_abort_later_makes_the_pass_partial() -> None:
@@ -231,7 +232,7 @@ def test_an_abort_later_makes_the_pass_partial() -> None:
         return echo_empty()(request)
 
     result = runner.run(FakeProvider(respond), packets, settings(concurrency=1))
-    assert result.status == "partial" and result.problem is not None
+    assert result.status == "partial" and result.problem is not None and result.started
     assert [p.status for p in result.packets] == ["verified", "error", "skipped", "skipped"]
 
 
