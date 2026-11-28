@@ -851,7 +851,71 @@ _EXAMPLES_0_2 = {
     ],
 }
 
+_PRE_COMMIT = """repos:
+  - repo: {url}
+    rev: 24.10.0
+    hooks:
+      - id: black
+"""
+
 _EXAMPLES_HARDENING: dict[str, list[Example]] = {
+    "deps/registry-override": [
+        bad("bunfig.toml", '[install]\nregistry = "https://npm.example-mirror.net/"  # expect\n'),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    env:\n"
+            "      PIP_INDEX_URL: https://pypi.example-mirror.net/simple  # expect\n"
+            "    steps:\n      - run: pip install -r requirements.txt\n",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM python:3.12-slim\n"
+            "RUN pip install --extra-index-url https://pypi.example.net/simple tool  # expect\n",
+            note="An extra index lets a same-named package from it win (dependency confusion).",
+        ),
+        bad(
+            "scripts/setup.sh",
+            "#!/bin/sh\nnpm config set registry https://npm.example.net/  # expect\n",
+        ),
+        bad(
+            "environment.yml",
+            "name: shop\nchannels:\n  - https://conda.example.net/main  # expect\n"
+            "dependencies:\n  - numpy\n",
+        ),
+        good("bunfig.toml", '[install]\nregistry = "https://registry.npmjs.org/"\n'),
+        good(
+            "Dockerfile",
+            "FROM python:3.12-slim\nRUN pip install --index-url https://pypi.org/simple requests\n",
+        ),
+        good(
+            "scripts/setup.sh",
+            '#!/bin/sh\nexport PIP_INDEX_URL="$CI_PACKAGE_INDEX"\n'
+            "pip install -r requirements.txt\n",
+            note="A value from the environment is not judged.",
+        ),
+        good(
+            "environment.yml", "name: shop\nchannels:\n  - conda-forge\ndependencies:\n  - numpy\n"
+        ),
+    ],
+    "deps/insecure-registry": [
+        bad(
+            ".pre-commit-config.yaml",
+            _PRE_COMMIT.format(url="http://github.com/psf/black  # expect"),
+            note="pre-commit clones the hook repository and runs its code.",
+        ),
+        bad(".pre-commit-config.yaml", _PRE_COMMIT.format(url="git://example.org/hooks  # expect")),
+        bad(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    env:\n"
+            "      GOSUMDB: 'off'  # expect\n    steps:\n      - run: go build ./...\n",
+        ),
+        good(".pre-commit-config.yaml", _PRE_COMMIT.format(url="https://github.com/psf/black")),
+        good(
+            ".pre-commit-config.yaml",
+            "repos:\n  - repo: local\n    hooks:\n      - id: lint\n        name: lint\n"
+            "        entry: make lint\n        language: system\n",
+        ),
+    ],
     "deps/url-dependency": [
         bad(
             "package.json",

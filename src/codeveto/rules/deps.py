@@ -3137,6 +3137,208 @@ def _cpanfile_settings(lines: tuple[str, ...]) -> Iterator[Setting]:
             yield Setting(number, "mirror", mirror, "url", scoped=True)
 
 
+def _bunfig_settings(ctx: FileContext) -> Iterator[Setting]:
+    """``bunfig.toml`` ``[install] registry`` (a URL or ``{ url = ... }``) and scoped
+    registries under ``[install.scopes]``."""
+    install = _dict(_dict(ctx.toml).get("install"))
+    index = TomlLines(ctx.lines)
+    entries = [(("install",), "registry", install.get("registry"), False)]
+    entries += [
+        (("install", "scopes"), name, value, True)
+        for name, value in _dict(install.get("scopes")).items()
+    ]
+    for path, key, value, scoped in entries:
+        url = value if isinstance(value, str) else _dict(value).get("url")
+        if isinstance(url, str) and url.strip() and not _placeholder(url):
+            line = index.locate(path, key)
+            if line is not None:
+                yield Setting(line, "registry", url.strip(), "url", scoped)
+
+
+_CONDA_HOSTS = frozenset(
+    {"conda.anaconda.org", "repo.anaconda.com", "anaconda.org", "conda.anaconda.com"}
+)
+
+
+def _conda_settings(ctx: FileContext) -> Iterator[Setting]:
+    """Conda ``channels`` given as URLs (other than anaconda.org), ``.condarc``
+    ``channel_alias`` and ``ssl_verify: false``."""
+    for document in ctx.yaml.documents if ctx.yaml is not None else ():
+        root = document.root
+        if not isinstance(root, YamlMap):
+            continue
+        for key in ("channels", "default_channels"):
+            channels = root.get(key)
+            for item in channels.items if isinstance(channels, YamlSeq) else ():
+                if isinstance(item, YamlScalar) and "://" in item.value:
+                    url = item.value.strip()
+                    if url_host(url) not in _CONDA_HOSTS and not _placeholder(url):
+                        yield Setting(item.start_line, "channel", url, "url")
+        alias = root.get("channel_alias")
+        if isinstance(alias, YamlScalar) and "://" in alias.value:
+            url = alias.value.strip()
+            if url_host(url) not in _CONDA_HOSTS and not _placeholder(url):
+                yield Setting(alias.start_line, "channel_alias", url, "url")
+        ssl = root.get("ssl_verify")
+        if isinstance(ssl, YamlScalar) and ssl.value.strip().lower() in ("false", "no"):
+            yield Setting(ssl.start_line, "ssl_verify", "false", "insecure")
+
+
+def _pre_commit_settings(ctx: FileContext) -> Iterator[Setting]:
+    """``.pre-commit-config.yaml`` hook repositories fetched over ``http://`` or ``git://``
+    (only the insecure ones: a hook repository is no package registry)."""
+    for document in ctx.yaml.documents if ctx.yaml is not None else ():
+        root = document.root
+        repos = root.get("repos") if isinstance(root, YamlMap) else None
+        for item in repos.items if isinstance(repos, YamlSeq) else ():
+            repo = item.get("repo") if isinstance(item, YamlMap) else None
+            if isinstance(repo, YamlScalar):
+                url = repo.value.strip()
+                if is_plain_http(url) or url.lower().startswith("git://"):
+                    yield Setting(repo.start_line, "repo", url, "insecure")
+
+
+# Environment variables that pick a registry or turn a check off, set in a CI file,
+# a Dockerfile (ENV, ARG) or a script.
+_ENV_URL = (
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+    "UV_INDEX_URL",
+    "UV_EXTRA_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX",
+    "UV_FIND_LINKS",
+    "NPM_CONFIG_REGISTRY",
+    "npm_config_registry",
+    "YARN_NPM_REGISTRY_SERVER",
+    "YARN_REGISTRY",
+    "BUN_CONFIG_REGISTRY",
+    "GOPROXY",
+)
+_ENV_INSECURE = (
+    "PIP_TRUSTED_HOST",
+    "UV_INSECURE_HOST",
+    "NPM_CONFIG_STRICT_SSL",
+    "npm_config_strict_ssl",
+    "YARN_ENABLE_STRICT_SSL",
+    "GOINSECURE",
+    "GOSUMDB",
+    "GONOSUMDB",
+    "GONOSUMCHECK",
+    "GOFLAGS",
+)
+_ENV_NAMES = "|".join(_ENV_URL + _ENV_INSECURE)
+_ENV_ASSIGN = re.compile(r"(?<![\w$.{-])(" + _ENV_NAMES + r")\s{0,10}[:=]\s{0,10}(.{0,2000})")
+_ENV_DOCKER = re.compile(r"\s{0,40}(?:ENV|ARG)\s{1,10}(" + _ENV_NAMES + r")\s{1,10}(.{1,2000})")
+_ENV_HINTS = ("PIP_", "UV_", "GOPROXY", "GOSUMDB", "GONOSUM", "GOINSECURE", "GOFLAGS", "BUN_")
+_ENV_HINTS_CI = ("npm_config", "NPM_CONFIG", "YARN_")
+_GO_DEFAULT_PROXY = frozenset({"proxy.golang.org"})
+_NPM_SET = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s{1,10}(?:config\s{1,10})?set\s{1,10}"
+    r"(?:-{1,2}[\w-]{1,40}\s{1,10}){0,3}"
+    r"([@\w./:-]{1,200}?)(?:\s{1,10}|=)[\"']?([^\s;&|\"']{1,2000})"
+)
+_PIP_CONFIG_SET = re.compile(
+    r"\bpip[0-9.]{0,5}\s{1,10}config\s{1,10}(?:-{1,2}[\w-]{1,40}\s{1,10}){0,3}set\s{1,10}"
+    r"([\w.-]{1,100})\s{1,10}[\"']?([^\s;&|\"']{1,2000})"
+)
+_REGISTRY_FLAG = re.compile(r"(?:^|\s)--registry(?:=|\s{1,10})[\"']?([^\s;&|\"']{1,2000})")
+_NPM_COMMAND = re.compile(r"\b(?:npm|npx|pnpm|pnpx|yarn|bun|bunx)\s")
+_PIP_FLAG = re.compile(
+    r"(?:^|\s)(-i|--index-url|--extra-index-url|-f|--find-links|--trusted-host)"
+    r"(?:\s{1,10}|=)[\"']?([^\s\"']{1,4000})"
+)
+
+
+def _env_value(raw: str) -> str:
+    """The value at the start of ``raw``: quoted, or up to whitespace or a shell separator."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        end = raw.find(raw[0], 1)
+        return raw[1:end] if end > 0 else raw[1:]
+    return re.split(r"[\s;&|]", raw, maxsplit=1)[0]
+
+
+def _env_settings(number: int, name: str, value: str) -> Iterator[Setting]:
+    value = value.strip()
+    if not value or _placeholder(value):
+        return
+    lower = value.lower()
+    if name == "GOPROXY":
+        for part in re.split(r"[,|]", value):
+            part = part.strip()
+            if "://" in part and url_host(part) not in _GO_DEFAULT_PROXY:
+                # the checksum database still checks what a proxy serves: a warning
+                yield Setting(number, name, part, "url", level="warning")
+    elif name in _ENV_URL:
+        for part in value.split():
+            part = part.split("=", 1)[1] if name == "UV_INDEX" and "=" in part else part
+            if "://" in part and not _placeholder(part):
+                yield Setting(number, name, part, "url")
+    elif name in ("PIP_TRUSTED_HOST", "UV_INSECURE_HOST", "GOINSECURE"):
+        yield Setting(number, name, value, "insecure")
+    elif name in ("NPM_CONFIG_STRICT_SSL", "npm_config_strict_ssl", "YARN_ENABLE_STRICT_SSL"):
+        if lower in ("false", "0", "no"):
+            yield Setting(number, name, value, "insecure")
+    elif name == "GOSUMDB":
+        if lower == "off":
+            yield Setting(number, name, value, "insecure")
+    elif name == "GONOSUMDB":
+        if any(p.strip() == "*" or "/" not in p for p in value.split(",") if p.strip()):
+            yield Setting(number, name, value, "insecure")
+    elif name == "GONOSUMCHECK":
+        if lower in ("1", "true"):
+            yield Setting(number, name, value, "insecure")
+    elif name == "GOFLAGS" and re.search(r"(?:^|\s)-insecure\b", value):
+        yield Setting(number, name, value, "insecure")
+
+
+def _command_settings(ctx: FileContext) -> Iterator[Setting]:
+    """Registry environment variables and registry flags of package-manager commands in
+    a shell script, Dockerfile or CI file."""
+    docker = ctx.language == "dockerfile"
+    hints = _ENV_HINTS + _ENV_HINTS_CI
+    for number, line in enumerate(ctx.lines, start=1):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#") or len(line) > 8000:
+            continue
+        if any(h in line for h in hints):
+            matches = list(_ENV_ASSIGN.finditer(line))
+            if docker and not matches:
+                m = _ENV_DOCKER.match(line)
+                matches = [m] if m is not None else []
+            for m in matches:
+                yield from _env_settings(number, m.group(1), _env_value(m.group(2)))
+        if " set" in line:
+            for m in _NPM_SET.finditer(line):
+                key, value = m.group(1).lower(), m.group(2)
+                if key.endswith("registry") or key == "npmregistryserver":
+                    if "://" in value and not _placeholder(value):
+                        yield Setting(number, key, value, "url", scoped=key.startswith("@"))
+                elif key in ("strict-ssl", "enablestrictssl") and value.lower() == "false":
+                    yield Setting(number, key, value, "insecure")
+            for m in _PIP_CONFIG_SET.finditer(line):
+                key, value = m.group(1).rsplit(".", 1)[-1].lower(), m.group(2)
+                if key in ("index-url", "extra-index-url", "find-links"):
+                    if "://" in value and not _placeholder(value):
+                        yield Setting(number, key, value, "url")
+                elif key == "trusted-host":
+                    yield Setting(number, key, value, "insecure")
+        if "--registry" in line and _NPM_COMMAND.search(line):
+            for m in _REGISTRY_FLAG.finditer(line):
+                if "://" in m.group(1) and not _placeholder(m.group(1)):
+                    yield Setting(number, "--registry", m.group(1), "url")
+    for args, offset, starts in _pip_commands(ctx):
+        for m in _PIP_FLAG.finditer(args):
+            key, value = m.group(1), m.group(2)
+            line, _column = _offset_line(starts, offset + m.start(2))
+            if key == "--trusted-host":
+                yield Setting(line, key, value, "insecure")
+            elif "://" in value and not _placeholder(value):
+                yield Setting(line, key, value, "url")
+
+
 def registry_settings(ctx: FileContext) -> Iterator[Setting]:
     """Every registry or index setting of a registry config file or manifest."""
     path, name = ctx.path, _base(ctx.path)
@@ -3180,6 +3382,14 @@ def registry_settings(ctx: FileContext) -> Iterator[Setting]:
                 # source "..." do ... end serves only the gems inside the block
                 scoped = bool(re.search(r"\bdo\s{0,10}(?:\|[^|]{0,100}\|)?\s{0,10}\Z", raw))
                 yield Setting(number, "source", m.group(1), "url", scoped)
+    elif name == "bunfig.toml":
+        yield from _bunfig_settings(ctx)
+    elif name in ("environment.yml", "environment.yaml", ".condarc"):
+        yield from _conda_settings(ctx)
+    elif name in (".pre-commit-config.yaml", ".pre-commit-config.yml"):
+        yield from _pre_commit_settings(ctx)
+    elif _runs_commands(ctx):
+        yield from _command_settings(ctx)
 
 
 @rule(
