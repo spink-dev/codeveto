@@ -13,13 +13,14 @@ test input in ``testdata``).
 JSON with comments: files the language table calls ``jsonc`` (``*.jsonc``,
 ``tsconfig*.json``, ``jsconfig*.json``, ``.vscode/**``, dev container files)
 and a few tools that read their ``.json`` config as JSON with comments
-(:data:`JSONC_NAMES`) may hold ``//`` and ``/* */`` comments and trailing
-commas. Everything else must be strict JSON, except that a TypeScript
-config under another name (a strict-JSON failure that parses as JSONC and
-has ``compilerOptions``, such as a shared ``tsconfigs/base.json``) is left
-alone, and a file that holds several complete JSON values one after the
-other (JSON Lines or a JSON stream named ``.json``) is a warning, not an
-error, unless it is a manifest, lockfile or agent configuration.
+(:data:`JSONC_NAMES`, ASP.NET Core ``appsettings*.json``) may hold ``//``
+and ``/* */`` comments and trailing commas. Everything else must be strict
+JSON, except that a TypeScript config under another name (a strict-JSON
+failure that parses as JSONC and has ``compilerOptions``, such as a shared
+``tsconfigs/base.json``) is left alone, and a file that holds several
+complete JSON values one after the other (JSON Lines or a JSON stream named
+``.json``) is a warning, not an error, unless it is a manifest, lockfile or
+agent configuration.
 
 YAML is read with :mod:`codeveto.yamlish`, whose errors are only the hard
 syntax errors a YAML parser certainly rejects. Templated YAML (Helm charts,
@@ -51,9 +52,13 @@ JSONC_NAMES = frozenset(
         "api-extractor.json",
         "tsdoc-metadata.json",
         "tslint.json",
+        ".markdownlint.json",
+        "bundleconfig.json",
     }
 )
 """``.json`` files whose tools accept comments and trailing commas."""
+_APPSETTINGS = re.compile(r"appsettings(?:\.[\w-]{1,64})?\.json\Z")
+"""ASP.NET Core settings (``appsettings.Production.json``): its JSON provider skips comments."""
 
 _PARSE_CLASSES = frozenset(languages.FILE_CLASSES) - {"test", "vendored"}
 _FIXTURE_DIRS = frozenset({"testdata", "_testdata", "test-data", "test_data", "__fixtures__"})
@@ -77,7 +82,8 @@ _MAX_PATH = 64
 
 def is_jsonc(path: str, language: str) -> bool:
     """Does ``path`` hold JSON with comments (by the language table or :data:`JSONC_NAMES`)?"""
-    return language == "jsonc" or path.rsplit("/", 1)[-1] in JSONC_NAMES
+    name = path.rsplit("/", 1)[-1]
+    return language == "jsonc" or name in JSONC_NAMES or _APPSETTINGS.match(name) is not None
 
 
 def strip_jsonc(text: str) -> str:

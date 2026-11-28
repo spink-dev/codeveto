@@ -1095,6 +1095,17 @@ _NOTE_CLASSES = frozenset({"test", "docs"})
 """Classes where fixtures and samples are common: heuristic rules report less there."""
 
 
+def _doc_comment_lines(ctx: FileContext) -> frozenset[int]:
+    """Lines inside documentation comments (Javadoc, ``///``, Perl POD, comment-based help)."""
+    index = ctx.line_index
+    return frozenset(
+        n
+        for c in ctx.comments()
+        if c.kind == "doc"
+        for n in range(index.line_of(c.start), index.line_of(max(c.start, c.end - 1)) + 1)
+    )
+
+
 @rule(
     id="secrets/url-credentials",
     severity="error",
@@ -1104,8 +1115,8 @@ _NOTE_CLASSES = frozenset({"test", "docs"})
         "error reports. Placeholders, references (${VAR}, $VAR, {password}, %s), a password equal "
         "to the user name, anonymous logins, documentation defaults and loopback or example hosts "
         "are not reported; on a single-label service host (a compose or cluster name) only a "
-        "strong password is. In test and documentation files, where URL fixtures and samples are "
-        "common, a hit is a warning."
+        "strong password is. In test and documentation files and in documentation comments "
+        "(Javadoc, Perl POD), where URL fixtures and samples are common, a hit is a warning."
     ),
     hint="Pass the password separately (an environment variable, a secret store, a .netrc).",
     tags={"secrets", "cwe-798"},
@@ -1113,6 +1124,7 @@ _NOTE_CLASSES = frozenset({"test", "docs"})
 def url_credentials(ctx: FileContext) -> Iterator[Hit]:
     """``scheme://user:password@host`` with a literal, non-placeholder password."""
     covered: dict[int, list[tuple[int, int]]] | None = None
+    docs: frozenset[int] | None = None
     for number, _, match in _line_matches(ctx, URL_CREDENTIALS, ("@",)):
         if not real_url_password(match):
             continue
@@ -1122,13 +1134,16 @@ def url_credentials(ctx: FileContext) -> Iterator[Hit]:
             covered = _provider_spans(ctx)
         if any(lo < end and start < hi for lo, hi in covered.get(number, ())):
             continue  # a provider token in the URL: its own rule reports it
+        if docs is None:
+            docs = _doc_comment_lines(ctx)
+        sample = ctx.file_class in _NOTE_CLASSES or number in docs
         yield Hit(
             number,
             column=match.start() + 1,
             message=f"Password in a {match.group('scheme')} URL",
             evidence=f"url-password {fingerprint(value)}",
             redact=((number, match.start("password") + 1, match.end("password") + 1),),
-            severity="warning" if ctx.file_class in _NOTE_CLASSES else None,
+            severity="warning" if sample else None,
         )
 
 

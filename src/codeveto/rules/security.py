@@ -2138,6 +2138,8 @@ _SHELL_ARRAY_OK = frozenset(
     {"popen", "capture2", "capture2e", "capture3", "popen2", "popen2e", "popen3", "spawn"}
 )
 """Ruby calls that take an argument array as readily as a command string."""
+_RUBY_WORDS = re.compile(r"\s*%[wWiI][^\w\s]")
+"""A Ruby word array (``%W[git log #{ref}]``): an argument vector, never a shell line."""
 
 
 def _shell_value_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | None:
@@ -2145,10 +2147,18 @@ def _shell_value_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str |
     code = view.code[a:b]
     if _QUOTED_TEXT.search(code) or _QUOTED_NEW.search(view.text[a:b]):
         return None
+    if f.lang == "ruby" and _RUBY_WORDS.match(view.text[a:b]):
+        return None
     e = _expr(f, view, a, b)
     kind = _lkind(f, e)
     if kind == "variable":
         pieces = env.lookup(e.rest.strip())
+        if pieces and f.lang == "ruby":
+            pieces = [
+                p for p in pieces if not _RUBY_WORDS.match(f.view(p.stmt).text[p.start : p.end])
+            ]
+            if not pieces:
+                return None
         if pieces:
             built = [k for k in (_lkind(f, x) for x in _binding_exprs(f, pieces)) if k is not None]
             if not built:
@@ -2219,10 +2229,12 @@ def _backtick_hits(f: _File, view: _View) -> Iterator[Hit]:
 
 
 _PS_SHELL_CALL = re.compile(
-    r"(?:^|(?<=[&;=|({]))\s*&?\s*(cmd(?:\.exe)?|bash|sh|powershell(?:\.exe)?|pwsh)\s+"
+    r"(?:^|(?<=[&;=|({]))\s*(?:&\s*)?(cmd(?:\.exe)?|bash|sh|powershell(?:\.exe)?|pwsh)\s+"
     r"(?:/[cCkK]|-c|-Command)\s+(?=[\"'@$])",
     re.I,
 )
+"""``cmd /c`` and friends; ``\\s*(?:&\\s*)?``, not ``\\s*&?\\s*``, which backtracks
+quadratically over the long blank runs that masked here-strings leave."""
 _PS_START_PROCESS = re.compile(
     r"\bStart-Process\s+(?:-FilePath\s+)?[\"']?(cmd(?:\.exe)?|bash|sh|powershell(?:\.exe)?|"
     r"pwsh)\b[\"']?[^|;\n]{0,200}?-ArgumentList\s+(?=[\"'@$])",

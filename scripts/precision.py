@@ -36,6 +36,13 @@ and masked line text: secret spans the rule marked are already replaced by
 as escapes, and the text is cut at 200 characters. ``summary`` merges
 several JSON reports into one Markdown table (stdout or ``--output``).
 
+Every count is also split by language (``languages`` in the JSON report:
+files, changed lines, coverage and its reasons, findings by severity and by
+rule, engine issues, with every partial file listed), the language being the one
+the engine gives the file with the default policy; error entries carry it
+too. Corpora mix languages, and the lexer quality bar is per language (SPEC
+14.2).
+
 The output is deterministic for the same inputs, rules and Python version:
 no timestamps or durations (``scripts/bench.py`` measures time).
 Standard library only.
@@ -57,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from codeveto import __version__, engine
+from codeveto import __version__, engine, languages
 from codeveto import git as gitmod
 from codeveto.config import load_config
 from codeveto.engine import EngineResult, Policy
@@ -320,6 +327,18 @@ def _per_kloc(count: int, lines: int) -> float:
     return round(1000.0 * count / lines, 3) if lines else 0.0
 
 
+_EXECUTABLE = "100755"
+_LANGUAGE_COUNTS = ("files", "text_files", "changed_lines", "checked", "partial", "skipped")
+_SEVERITIES = ("error", "warning", "note")
+
+
+def language_of(change: FileChange) -> str:
+    """The language the engine gives ``change`` under the default policy."""
+    text = change.new_text if change.new_text is not None else change.old_text
+    mode = change.new_mode if change.new_mode is not None else change.old_mode
+    return languages.classify(change.path, text=text, executable=mode == _EXECUTABLE).language
+
+
 @dataclass
 class Accumulator:
     """Counts over every review of one corpus."""
@@ -346,6 +365,17 @@ class Accumulator:
     rule_files: defaultdict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     errors: list[dict[str, Any]] = field(default_factory=list)
     reviews_detail: list[dict[str, Any]] = field(default_factory=list)
+    lang: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    lang_reasons: defaultdict[str, Counter[str]] = field(
+        default_factory=lambda: defaultdict(Counter)
+    )
+    lang_issues: defaultdict[str, Counter[str]] = field(
+        default_factory=lambda: defaultdict(Counter)
+    )
+    lang_rules: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    lang_partial: defaultdict[str, list[dict[str, Any]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
 
     def _excluded(self, path: str) -> bool:
         return bool(self.excludes) and match_any(self.excludes, path)
@@ -354,30 +384,45 @@ class Accumulator:
         self.reviews += 1
         self.verdicts[result.verdict.value] += 1
         coverage = {c.path: c for c in result.coverage}
+        language: dict[str, str] = {}
         for change in changeset.files:
             if self._excluded(change.path):
                 self.excluded_files += 1
                 self.excluded_lines += len(change.added_lines)
                 continue
+            lang = language.setdefault(change.path, language_of(change))
+            stats = self.lang[lang]
             self.files += 1
+            stats["files"] += 1
             size = change.new_size if change.new_size is not None else change.old_size
             self.bytes += size or 0
             if change.kind is FileKind.TEXT and (change.new_text or change.old_text) is not None:
                 self.text_files += 1
+                stats["text_files"] += 1
             self.changed_lines += len(change.added_lines)
+            stats["changed_lines"] += len(change.added_lines)
             self.removed_lines += len(change.removed_lines)
             cov = coverage.get(change.path)
             if cov is None:
                 continue
             self.status[cov.status.value] += 1
+            stats[cov.status.value] += 1
             if cov.benign:
                 self.benign += 1
             for reason in cov.reasons:
                 self.reasons[f"{cov.status.value}: {_reason_key(reason)}"] += 1
+                self.lang_reasons[lang][f"{cov.status.value}: {_reason_key(reason)}"] += 1
+            if cov.status.value == "partial":
+                entry = {"path": change.path, "reasons": list(cov.reasons)}
+                if label is not None:
+                    entry["commit"] = label
+                self.lang_partial[lang].append(entry)
         for issue in result.issues:
             if issue.path is not None and self._excluded(issue.path):
                 continue
             self.issues[issue.kind] += 1
+            if issue.path is not None and issue.path in language:
+                self.lang_issues[language[issue.path]][issue.kind] += 1
             if issue.rule is not None:
                 self.issue_rules[f"{issue.kind} {issue.rule}"] += 1
         errors = 0
@@ -389,10 +434,14 @@ class Accumulator:
             kept += 1
             self.findings[(finding.rule, finding.severity.value)] += 1
             self.rule_files[finding.rule].add(finding.path)
+            lang = language.get(finding.path, "")
+            self.lang[lang][finding.severity.value] += 1
+            self.lang_rules[lang][f"{finding.rule} {finding.severity.value}"] += 1
             if finding.severity is Severity.ERROR:
                 errors += 1
                 entry = {
                     "rule": finding.rule,
+                    "language": lang,
                     "path": finding.path,
                     "line": finding.line,
                     "side": finding.side.value,
@@ -492,6 +541,24 @@ class Accumulator:
             "rules": rules,
             "errors": self.errors,
             "reviews": self.reviews_detail,
+            "languages": {lang: self._language_report(lang) for lang in sorted(self.lang)},
+        }
+
+    def _language_report(self, lang: str) -> dict[str, Any]:
+        stats = self.lang[lang]
+        files, lines = stats["files"], stats["changed_lines"]
+        found = {level: stats[level] for level in _SEVERITIES}
+        partial = sorted(self.lang_partial[lang], key=lambda e: (e["path"], e.get("commit", "")))
+        reasons = self.lang_reasons[lang]
+        return {
+            **{key: stats[key] for key in _LANGUAGE_COUNTS},
+            "partial_rate": round(stats["partial"] / files, 5) if files else 0.0,
+            "reasons": dict(sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "findings": found,
+            "per_kloc": {level: _per_kloc(n, lines) for level, n in found.items()},
+            "issues": dict(sorted(self.lang_issues[lang].items())),
+            "rules": dict(sorted(self.lang_rules[lang].items(), key=lambda kv: (-kv[1], kv[0]))),
+            "partial_files": partial,
         }
 
 
@@ -519,6 +586,24 @@ def review_all(
 
 def _code(value: object) -> str:
     return safe.md_code(value, table=True)
+
+
+def _language_rows(table: dict[str, dict[str, Any]]) -> list[str]:
+    """Per-language rows: files, changed lines, partial files and rate, findings per 1k lines."""
+    out = [
+        "| Language | Files | Changed lines | Partial | Partial rate | Errors "
+        "| E / W / N per 1k lines | Engine issues |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
+    ]
+    for lang, row in sorted(table.items()):
+        lines, found = row["changed_lines"], row["findings"]
+        rates = " / ".join(f"{_per_kloc(found.get(s, 0), lines):.3f}" for s in _SEVERITIES)
+        rate = row["partial"] / row["files"] if row["files"] else 0.0
+        out.append(
+            f"| {lang or '(none)'} | {row['files']} | {lines} | {row['partial']} | {rate:.2%} "
+            f"| {found.get('error', 0)} | {rates} | {sum(row['issues'].values())} |"
+        )
+    return out
 
 
 def markdown(report: dict[str, Any], *, error_limit: int = 200) -> str:
@@ -558,6 +643,7 @@ def markdown(report: dict[str, Any], *, error_limit: int = 200) -> str:
         out += [f"| {_code(k)} | {n} |" for k, n in report["issue_rules"].items()]
         out += [f"| {_code(k)} | {n} |" for k, n in report["issues"].items()]
         out.append("")
+    out += ["## Languages", "", *_language_rows(report["languages"]), ""]
     out += [
         "## Packs",
         "",
@@ -602,8 +688,23 @@ def markdown(report: dict[str, Any], *, error_limit: int = 200) -> str:
     return "\n".join(out)
 
 
+def _merged_languages(reports: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for r in reports:
+        for lang, row in r["languages"].items():
+            into = merged.setdefault(
+                lang,
+                {"findings": Counter(), "issues": Counter(), **dict.fromkeys(_LANGUAGE_COUNTS, 0)},
+            )
+            for key in _LANGUAGE_COUNTS:
+                into[key] += row[key]
+            into["findings"].update(row["findings"])
+            into["issues"].update(row["issues"])
+    return merged
+
+
 def summary(reports: Sequence[dict[str, Any]]) -> str:
-    """One table of corpora and one of every rule across them."""
+    """One table of corpora, one of languages and one of every rule across them."""
     names = [r["corpus"]["name"] for r in reports]
     out = [
         "| Corpus | Mode | Files | Changed lines | Partial | Skipped | Findings | Errors "
@@ -620,6 +721,7 @@ def summary(reports: Sequence[dict[str, Any]]) -> str:
             f"| {totals['findings']} | {totals['errors']} "
             f"| {_per_kloc(totals['findings'], size['changed_lines']):.3f} |"
         )
+    out += ["", *_language_rows(_merged_languages(reports))]
     packs: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     rules: dict[str, dict[str, Any]] = {}
     for r in reports:

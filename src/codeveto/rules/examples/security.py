@@ -886,6 +886,15 @@ _SHELL_NEW = [
         "end\n",
         note="Ruby: an argument vector runs without a shell; Shellwords quotes.",
     ),
+    good(
+        "tools/announce.rb",
+        "def commit_for(cve, ref)\n"
+        "  IO.popen(%W[git log --format=%H --grep=#{cve}], &:read)\n"
+        "  args = %W[git show #{ref}]\n"
+        "  system(args)\n"
+        "end\n",
+        note="Ruby: a %W word array is an argument vector, also through a variable.",
+    ),
     bad(
         "script/backup.pl",
         'my $dir = shift;\nsystem("tar czf backup.tgz $dir");  # expect\n',

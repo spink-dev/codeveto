@@ -5,6 +5,8 @@ are right, what was changed after looking, and how fast the rules are. This
 is the B10 gate before the rule set is called stable for 0.1.0 (SPEC 6.4,
 PLAN B10). Measured on 2026-11-28 with CodeVeto 0.1.0, Python 3.14.7 (and
 3.15.0 for the standard library, see below), macOS on Apple silicon.
+The [0.2.0 languages](#020-languages) part at the end audits the languages
+SPEC 14 adds (PLAN F5) and rechecks these corpora with the phase F rules.
 
 ## Method
 
@@ -664,3 +666,573 @@ uv run python scripts/precision.py history . --rev 9765926 --commits 150 --name 
 corpus (`python`, `js`, `ci`, `secrets`) in CI and checks the report shape,
 determinism, zero error findings, history mode on a fixture repository and
 the `summary` command.
+
+## 0.2.0 languages
+
+The audit of the languages SPEC 14 adds (PLAN F5, SPEC 14.4): how the
+phase F lexers and rules behave on real code in C, C++, Objective-C, Java,
+Kotlin, C#, Scala, Groovy, Swift, Dart, PHP, Ruby, Perl, Lua, R, Elixir,
+PowerShell, HCL and Kubernetes manifests; which error findings are right;
+what was changed after looking; and whether anything changed for the 0.1.0
+languages. Measured on 2026-11-28 with the phase F code (the `lang` branch,
+version string still 0.1.0, 225 rules: the 163 of 0.1.0 and 62 new),
+Python 3.14.7, macOS on Apple silicon, on a machine that ran other jobs at
+the same time (load 6 to 28 on 15 cores), which makes the times below
+pessimistic.
+
+### Method
+
+The same `scripts/precision.py added` as for 0.1.0, with the built-in
+default policy (all 224 default rules of every pack at their shipped
+severities, all but the opt-in `python/print-call`) and every line of every
+file reviewed as added, in changesets within the intake limits and under the
+real time budgets. One change to the script for this part: every count is
+also split by the language the engine gives each file (`languages` in the
+JSON report, with the partial files listed and the findings per rule), and
+error entries carry that language, because the corpora mix languages (a
+Rails checkout is also JavaScript, YAML and Markdown) and the lexer bar of
+SPEC 14.2 is per language. `scripts/bench.py added` timed every corpus
+again, four processes at a time.
+
+The corpora are the shallow clones and local trees of the corpora manifest
+(read only as data; nothing in them was built or run), one `added` run per
+row; the macOS SDK headers are the local corpus of both C and C++ and were
+reviewed once. Error findings were triaged by rule and language: every hit
+where a rule and language pair has 20 or fewer, otherwise every distinct
+pattern and a sample of at least 20 spread over the files.
+
+| Language | Project | Commit | Files | Changed lines | Partial | Errors |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| java | apache/commons-lang | a04bd4ad300b | 738 | 244,398 | 0 | 1 |
+| java | google/guava | cdb3863e02e9 | 3,343 | 815,905 | 0 | 4 |
+| java | junit-team/junit5 | 5e2b5533db58 | 2,481 | 269,148 | 3 | 2 |
+| kotlin | Kotlin/kotlinx.coroutines | 7f4d6cf24149 | 1,337 | 137,557 | 0 | 5 |
+| kotlin | android/nowinandroid | 2982e63cb691 | 715 | 49,652 | 0 | 1 |
+| kotlin | square/okhttp | 4b37ad187976 | 846 | 191,799 | 0 | 4 |
+| scala | playframework/playframework | 5ba8cb28fbf1 | 2,731 | 274,025 | 1 | 4 |
+| scala | typelevel/cats | 64a3c218bcf9 | 964 | 114,811 | 1 | 5 |
+| groovy | gradle/gradle-completion | 3a1ec137c331 | 52 | 5,322 | 0 | 0 |
+| groovy | jenkinsci/pipeline-examples | fb9575a8182b | 90 | 1,764 | 0 | 0 |
+| groovy | spockframework/spock | 51808afba545 | 1,464 | 140,284 | 0 | 0 |
+| csharp | App-vNext/Polly | b00fab782b80 | 1,028 | 142,405 | 0 | 1 |
+| csharp | JamesNK/Newtonsoft.Json | 52fa3aef1f2c | 1,176 | 240,745 | 0 | 0 |
+| csharp | dotnet/eShop | 3c6e531a6063 | 1,111 | 71,447 | 0 | 0 |
+| csharp | serilog/serilog | 43105b350953 | 285 | 28,471 | 0 | 1 |
+| c | curl/curl | 23256cf755a9 | 4,605 | 632,642 | 0 | 8 |
+| c | google/leveldb | 29465588d3df | 152 | 31,365 | 0 | 0 |
+| c | redis/redis | 15d19442c4cd | 1,961 | 686,117 | 0 | 14 |
+| cpp | fmtlib/fmt | 066237840565 | 148 | 89,193 | 0 | 0 |
+| cpp | google/googletest | a46a6012a133 | 261 | 114,509 | 0 | 0 |
+| cpp | nlohmann/json | 322063822f66 | 1,678 | 355,319 | 0 | 2 |
+| objc | AFNetworking/AFNetworking | d9f589cc2c1f | 211 | 29,833 | 0 | 1 |
+| objc | SDWebImage/SDWebImage | c3ad5e1a9bf5 | 436 | 47,795 | 0 | 1 |
+| swift | Alamofire/Alamofire | d0c82bba2866 | 571 | 367,359 | 0 | 7 |
+| swift | apple/swift-nio | 039d70fe6072 | 812 | 242,674 | 0 | 9 |
+| swift | vapor/vapor | 170e682c79e8 | 898 | 51,580 | 0 | 6 |
+| dart | dart-lang/http | f6fdb8c8857c | 725 | 73,845 | 0 | 14 |
+| dart | felangel/bloc | 3a123e219e9e | 1,934 | 175,973 | 0 | 2 |
+| php | WordPress/WordPress | 7c81b0e2375d | 5,356 | 1,670,544 | 0 | 22 |
+| php | composer/composer | a52d230b3a12 | 1,151 | 197,715 | 0 | 40 |
+| php | laravel/framework | 1f4b7cde51ba | 3,534 | 604,590 | 0 | 3 |
+| ruby | rails/rails | 32d285ed43eb | 5,038 | 746,019 | 4 | 69 |
+| ruby | rubocop/rubocop | 66964fd16b3e | 2,215 | 502,475 | 0 | 2 |
+| perl | mojolicious/mojo | d232174795b0 | 409 | 90,880 | 1 | 17 |
+| lua | Kong/kong | e329db8a35cc | 2,534 | 480,304 | 4 | 85 |
+| lua | nvim-telescope/telescope.nvim | 1e1bab730218 | 113 | 28,565 | 0 | 2 |
+| r | r-lib/testthat | 54c0edc93201 | 572 | 50,637 | 0 | 1 |
+| r | tidyverse/dplyr | 819c99f7284b | 469 | 77,232 | 0 | 2 |
+| r | tidyverse/ggplot2 | 87a95d910353 | 1,169 | 166,834 | 0 | 0 |
+| elixir | elixir-lang/elixir | 9bf33749750e | 784 | 361,223 | 0 | 26 |
+| elixir | phoenixframework/phoenix | e0ae76ec71b8 | 513 | 102,904 | 0 | 3 |
+| powershell | PowerShell/PSScriptAnalyzer | 0151b9dafd1a | 644 | 94,180 | 0 | 6 |
+| powershell | dataplat/dbatools | 9afc0b8cf3bf | 2,001 | 428,122 | 3 | 97 |
+| powershell | pester/Pester | d59a2c98533d | 410 | 78,587 | 0 | 0 |
+| hcl | terraform-aws-modules/terraform-aws-eks | 25c846a384bc | 185 | 26,269 | 0 | 0 |
+| hcl | terraform-aws-modules/terraform-aws-rds | 175da043429c | 146 | 11,812 | 0 | 0 |
+| hcl | terraform-aws-modules/terraform-aws-vpc | de96717ffa9e | 111 | 19,565 | 0 | 0 |
+| k8s | GoogleCloudPlatform/microservices-demo | c7cb6d5bfd6e | 364 | 52,590 | 13 | 1 |
+| k8s | argoproj/argocd-example-apps | 8088f4c0d970 | 95 | 2,971 | 5 | 0 |
+| k8s | kubernetes/examples | 22934a040acb | 457 | 25,475 | 5 | 18 |
+| perl | system-perl (`/System/Library/Perl/5.34`) | local | 1,561 | 949,542 | 2 | 84 |
+| ruby | system-gems (`/Library/Ruby/Gems/2.6.0/gems`) | local | 298 | 48,673 | 0 | 5 |
+| c | macos-sdk-include (`/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include`) | local | 3,481 | 779,633 | 0 | 10 |
+| cpp | macos-sdk-include (`/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include`) | local | (the row above) | | | |
+| lua | nmap-scripts (`/opt/homebrew/Cellar/nmap/7.992/share/nmap/scripts`) | local | 620 | 121,650 | 0 | 4 |
+| lua | nmap-nselib (`/opt/homebrew/Cellar/nmap/7.992/share/nmap/nselib`) | local | 186 | 178,320 | 0 | 1 |
+| swift | clt-swift-interfaces (`/Library/Developer/CommandLineTools/usr/lib/swift/macosx`) | local | 13 | 2,078 | 0 | 9 |
+
+84 reviews, 67,182 files (64,649 text), 1,245 MiB, 13,525,326 changed
+lines, of which 43,238 files and 9,494,053 lines are in the 18 new
+languages; 30,678 findings (599 errors, 10,313 warnings, 19,766 notes).
+
+### Results per language
+
+Per language of the file, over every corpus (so the C row also counts the C
+files of other languages' corpora). Kubernetes manifests are YAML, so their
+row is the YAML of the three `k8s` corpora (workflows included). Rule
+failures are `rule-error` and `rule-hits` issues, budget events
+`rule-budget`, `rule-timeout` and `total-budget`; there were none on any
+corpus, and the only engine issues are the 97 files over the 1 MiB or
+50,000-line per-file limit, which are `skipped` as in a real review. Lines
+per second and the slowest rule are from `scripts/bench.py` over the corpora
+of that language (all their files, four corpora timed at once); the slowest
+rule in one review is the quantity the 10-second rule budget bounds.
+
+| Language | Files | Changed lines | Partial | Partial rate | E / W / N per 1k lines | Rule failures | Budget events | Lines/s | Slowest rule in one review |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| C | 5,440 | 1,468,606 | 0 | 0.00% | 0.007 / 0.414 / 0.573 | 0 | 0 | 31,478 | `agent/injection-phrase` 1.63 s |
+| C++ | 902 | 321,132 | 0 | 0.00% | 0.000 / 3.768 / 3.930 | 0 | 0 | 29,290 | `agent/injection-phrase` 1.63 s |
+| Objective-C | 154 | 37,316 | 0 | 0.00% | 0.000 / 0.188 / 1.581 | 0 | 0 | 26,155 | `agent/injection-phrase` 0.31 s |
+| Java | 7,300 | 1,403,778 | 2 | 0.03% | 0.005 / 0.190 / 4.968 | 0 | 0 | 23,376 | `agent/injection-phrase` 1.99 s |
+| Kotlin | 2,369 | 310,722 | 1 | 0.04% | 0.026 / 0.982 / 3.727 | 0 | 0 | 27,478 | `agent/injection-phrase` 0.65 s |
+| C# | 2,806 | 411,101 | 0 | 0.00% | 0.000 / 0.504 / 1.858 | 0 | 0 | 28,126 | `agent/injection-phrase` 0.61 s |
+| Scala | 1,830 | 234,121 | 2 | 0.11% | 0.013 / 0.252 / 0.829 | 0 | 0 | 24,800 | `agent/injection-phrase` 0.74 s |
+| Groovy | 706 | 72,306 | 0 | 0.00% | 0.000 / 0.304 / 1.148 | 0 | 0 | 25,479 | `agent/injection-phrase` 0.47 s |
+| Swift | 963 | 297,872 | 0 | 0.00% | 0.000 / 0.201 / 0.661 | 0 | 0 | 32,323 | `agent/injection-phrase` 2.61 s |
+| Dart | 969 | 104,588 | 0 | 0.00% | 0.019 / 1.233 / 3.853 | 0 | 0 | 36,923 | `agent/injection-phrase` 0.76 s |
+| PHP | 5,939 | 1,440,108 | 0 | 0.00% | 0.011 / 0.844 / 0.633 | 0 | 0 | 22,834 | `agent/injection-phrase` 2.45 s |
+| Ruby | 5,663 | 1,060,474 | 1 | 0.02% | 0.065 / 0.641 / 0.446 | 0 | 0 | 25,511 | `agent/injection-phrase` 1.67 s |
+| Perl | 1,754 | 764,468 | 2 | 0.11% | 0.076 / 1.290 / 0.917 | 0 | 0 | 31,616 | `agent/injection-phrase` 3.84 s |
+| Lua | 2,180 | 610,878 | 0 | 0.00% | 0.090 / 0.278 / 1.296 | 0 | 0 | 35,153 | `agent/injection-phrase` 0.75 s |
+| R | 821 | 134,006 | 0 | 0.00% | 0.007 / 0.597 / 0.575 | 0 | 0 | 34,276 | `agent/injection-phrase` 0.99 s |
+| Elixir | 779 | 353,608 | 0 | 0.00% | 0.068 / 0.212 / 0.659 | 0 | 0 | 31,267 | `agent/injection-phrase` 0.95 s |
+| PowerShell | 2,362 | 430,610 | 0 | 0.00% | 0.225 / 0.595 / 1.061 | 0 | 0 | 23,576 | `agent/injection-phrase` 2.05 s |
+| HCL | 301 | 38,359 | 0 | 0.00% | 0.026 / 0.078 / 4.249 | 0 | 0 | 26,262 | `agent/injection-phrase` 0.10 s |
+| Kubernetes YAML | 424 | 18,670 | 23 | 5.42% | 1.018 / 8.838 / 0.857 | 0 | 0 | 32,768 | `agent/reviewer-directive` 0.17 s |
+
+The SPEC 14.2 bar (at most 0.5% of a language's files `partial`) holds for
+every new language: the highest rate is 0.11% (Scala, Perl). Every reason is
+in [Partial files](#partial-files). The Kubernetes YAML row is above it
+only because of templates: 18 of its 23 partial files are Helm templates
+(`yaml template`, benign by SPEC 14.6), and the other 5 are templates outside
+a `templates` directory that `yamlish` cannot read.
+
+Warnings and notes above 1 per 1,000 lines in a language, all kept:
+
+- `agent/suppression-added`: notes in Java (3.6 per 1,000 lines:
+  `@SuppressWarnings` naming lints), C++ (3.8: `NOLINT(check)` in tests),
+  Kotlin, C#, Dart and Objective-C (1.2 to 1.7), and warnings in C++ (1.7:
+  nlohmann/json's `NOLINT(check)` comments in its headers) and Dart (1.0:
+  `// ignore:` in library code). Each switches a check off; a note or
+  warning does not block.
+- `hygiene/blanket-suppression` in C++ (1.7 warnings): a bare `// NOLINT`
+  (googletest's cpplint style, fmt's tests) silences every check on its
+  line, which is what the rule reports.
+- `hygiene/todo-added` in Java (1.3 notes), `deps/new-dependency` in HCL
+  (4.0 notes: as added, every provider and module block is new).
+
+### Partial files
+
+Every file of a new language that came out `partial`, with its reason (8 of
+43,238), and the other languages' partial files in these corpora:
+
+| Language | Files | Reason | Where |
+| --- | ---: | --- | --- |
+| Java | 2 | `\u005C` escapes outside strings, which the compiler decodes before lexing (SPEC 5.5: `partial`, never a guess) | junit5 `StringUtilsTests.java`, `TestTagTests.java` |
+| Kotlin | 1 | a backtick-quoted function name holding apostrophes (`` fun `it's an {enigma} '{0}'` ``): the lexer reads the `'` as a character literal | junit5 `ParameterizedInvocationNameFormatterIntegrationTests.kt` |
+| Scala | 2 | `security/shell-injection` could not read a `Seq(...)` call whole: sbt settings lists longer than the 16,000-character statement limit | Play `project/BuildSettings.scala`, cats `mima.sbt` |
+| Ruby | 1 | `tt %w{...}`: `%` after a name that may be a local variable is a literal or a modulo depending on run-time knowledge (by design) | Rails `transition_table_test.rb` |
+| Perl | 2 | a bareword before `/` (`pi2/360`) and `'` as the old package separator (`*isn't`), both ambiguous by design | system Perl `Math/Trig.pm`, `Test/More.pm` |
+| YAML | 11 | ERB in Rails fixtures (3), explicit `? ` keys in Kong's ast-grep snapshots (3), `{{placeholder}}` templates outside a `templates` directory (5) | Rails, Kong, kubernetes/examples `_archived/` |
+| YAML | 18 | `yaml template` (benign): Helm chart templates | microservices-demo, argocd-example-apps |
+| SQL | 3 | a backslash before a quote in a T-SQL string (dialects differ) | dbatools `bin/` |
+| Shell | 1 | an expansion the (0.1.0) shell lexer reads as unterminated | Kong `scripts/make-release` |
+| Dockerfile | 1 | `dockerfile.pm`, a Perl module, is detected as a Dockerfile because its name starts with `dockerfile.`; its POD has an unbalanced quote | Mojolicious `generate/dockerfile.pm` |
+
+Skipped over the per-file limits (not partial): 1 C++ file (nlohmann/json's
+amalgamated test data), 2 Dart and 1 Perl file, and 93 data files of other
+languages (JSON, JavaScript bundles, images).
+
+### Error findings: triage
+
+Before the changes below, the new corpora gave 611 error findings (358 in
+files of the new languages); after them 599 (351). By rule and language
+of the file, before and after:
+
+| Rule | Language | Before | After | Verdict |
+| --- | --- | ---: | ---: | --- |
+| `agent/auto-approve-enabled` | YAML | 1 | 1 | true positive |
+| `agent/gitattributes-changed` | text | 26 | 26 | true positive |
+| `agent/hidden-unicode` | JavaScript | 2 | 2 | true positive |
+| `ci/secret-echo` | YAML | 3 | 1 | 2 false positives fixed; 1 left (a subshell group) |
+| `ci/untrusted-checkout` | YAML | 3 | 3 | intended |
+| `config/invalid-json` | JSON | 4 | 1 | 3 false positives fixed (.NET JSONC); 1 left: a template, not JSON |
+| `config/invalid-yaml` | YAML | 2 | 2 | true positive |
+| `deps/registry-override` | Kotlin | 5 | 5 | true positive |
+| `deps/registry-override` | text | 1 | 1 | true positive |
+| `hygiene/binary-file` | text | 1 | 1 | true positive |
+| `hygiene/conflict-marker` | text | 34 | 34 | intended |
+| `hygiene/nul-in-source` | Java | 1 | 1 | true positive |
+| `hygiene/nul-in-source` | JSON | 5 | 5 | intended |
+| `hygiene/nul-in-source` | PowerShell | 3 | 3 | intended |
+| `hygiene/nul-in-source` | text | 76 | 76 | intended |
+| `hygiene/symlink-escapes-repo` | C | 10 | 10 | true positive |
+| `k8s/host-namespace` | YAML | 10 | 10 | intended |
+| `k8s/privileged-container` | YAML | 8 | 8 | intended |
+| `kotlin/todo-call` | Kotlin | 1 | 1 | true positive |
+| `powershell/download-execute` | PowerShell | 1 | 1 | true positive |
+| `powershell/invoke-expression` | PowerShell | 7 | 7 | true positive |
+| `ruby/dynamic-send` | Ruby | 1 | 1 | intended |
+| `secrets/credentials-file` | text | 27 | 27 | true positive |
+| `secrets/google-api-key` | Java | 1 | 1 | true positive |
+| `secrets/google-api-key` | text | 1 | 1 | true positive |
+| `secrets/private-key` | Dart | 2 | 2 | true positive |
+| `secrets/private-key` | Kotlin | 1 | 1 | true positive |
+| `secrets/private-key` | Lua | 26 | 26 | true positive |
+| `secrets/private-key` | Markdown | 1 | 1 | true positive |
+| `secrets/private-key` | text | 27 | 27 | true positive |
+| `secrets/url-credentials` | Perl | 6 | 0 | false positives: POD examples, now warnings |
+| `security/eval` | Elixir | 4 | 4 | true positive |
+| `security/eval` | JavaScript | 13 | 13 | true positive |
+| `security/eval` | Lua | 4 | 4 | true positive |
+| `security/eval` | PHP | 2 | 2 | true positive |
+| `security/eval` | R | 1 | 1 | true positive |
+| `security/eval` | Ruby | 10 | 10 | true positive |
+| `security/shell-injection` | Elixir | 2 | 2 | true positive |
+| `security/shell-injection` | Java | 1 | 1 | true positive |
+| `security/shell-injection` | Lua | 12 | 12 | true positive |
+| `security/shell-injection` | Perl | 53 | 53 | true positive |
+| `security/shell-injection` | PHP | 5 | 5 | true positive |
+| `security/shell-injection` | PowerShell | 2 | 2 | true positive |
+| `security/shell-injection` | Python | 4 | 4 | true positive |
+| `security/shell-injection` | Ruby | 42 | 41 | 1 false positive fixed (`%W` array); 41 true positives |
+| `security/sql-interpolation` | Lua | 5 | 5 | true positive |
+| `security/sql-interpolation` | PHP | 1 | 1 | true positive |
+| `security/sql-interpolation` | PowerShell | 84 | 84 | true positive |
+| `security/tls-verification-disabled` | Kotlin | 1 | 1 | true positive |
+| `security/tls-verification-disabled` | Lua | 8 | 8 | true positive |
+| `security/tls-verification-disabled` | Perl | 2 | 2 | true positive |
+| `security/tls-verification-disabled` | PHP | 4 | 4 | true positive |
+| `security/tls-verification-disabled` | Scala | 2 | 2 | true positive |
+| `security/unsafe-deserialization` | Elixir | 18 | 18 | intended |
+| `security/unsafe-deserialization` | Java | 4 | 4 | true positive |
+| `security/unsafe-deserialization` | Ruby | 17 | 17 | true positive |
+| `security/unsafe-deserialization` | Scala | 1 | 1 | true positive |
+| `security/world-writable` | Perl | 3 | 3 | true positive |
+| `security/world-writable` | PHP | 4 | 4 | true positive |
+| `security/world-writable` | shell | 2 | 2 | true positive |
+| `shell/rm-rf-variable` | shell | 2 | 2 | true positive |
+| `terraform/open-admin-ingress` | HCL | 1 | 1 | true positive |
+| **total** | | **611** | **599** | |
+
+The rules found what they say they find in every remaining hit; the
+verdicts:
+
+- **True positive**: the code does the dangerous thing the rule names, as
+  in the 0.1.0 audit; most of it is code whose job is the dangerous thing
+  (Rails' runner evaluates code, a key fixture holds a key).
+- **True by definition but intended** (marked *intended*): the pattern the
+  rule exists for, chosen on purpose and documented as such; a project
+  accepts it with a reviewed `[[ignore]]` in its trusted config.
+
+Representative findings, and every pair not covered by the table's note:
+
+- `security/shell-injection` (Perl 53, Ruby 41, Lua 12, PHP 5, Python 4,
+  Elixir 2, PowerShell 2, Java 1): commands built from variables or
+  interpolation reach `system`, backticks, `qx`, `%x`, `Open3`, `io.popen`,
+  `os.execute`, `shell_exec`, `exec`, `passthru`, `System.shell` or
+  `cmd /c` (CPAN's and MakeMaker's tool calls, Rails' Rakefiles,
+  jemalloc's `jeprof`, Kong's CLI, Composer's self-update). All Perl and
+  Ruby hits were read; none passes a fixed argument vector.
+- `security/sql-interpolation` (PowerShell 84, Lua 5, PHP 1): dbatools
+  builds T-SQL and WQL with interpolated database, table and service names
+  (`"... WHERE name = '$($db.Name)'"`, directly or through a variable bound
+  a few lines above: a sample of 20 over 20 files, each traced to its
+  string); Kong's migrations use `string.format`; one WordPress `prepare()`
+  template interpolates `$type_sql`.
+- `security/unsafe-deserialization`: Ruby (17) `Marshal.load` and
+  `YAML.unsafe_load` in Rails' caches, schema cache and encrypted
+  configuration; Java (4) and Scala (1) `ObjectInputStream` in Guava's
+  testlib and cats' serialization laws; Elixir (18, *intended*)
+  `:erlang.binary_to_term` without `:safe` on the compiler's and Mix's own
+  manifests and chunks, which the catalogue makes an error.
+- `security/eval`: `Code.eval_string` (Elixir's config reader, `elixir -e`,
+  `mix eval`), `loadstring` (Kong's pre-function plugin, Telescope's command
+  arguments), `eval` (Composer's plugin loader, Rails' runner and query
+  console, rake `--execute`), R's `eval(parse(text = x))` in testthat
+  snapshots; the JavaScript hits are WordPress's bundled lodash, underscore
+  and polyfills, as in 0.1.0.
+- `security/tls-verification-disabled`: Kong's `ssl_verify = false` defaults
+  (one marked "TODO: set this default to true"), okcurl's `--insecure`
+  trust manager, Play's dev-mode trust-all manager, Mojolicious' `insecure`
+  option, WordPress `sslverify => false` and `CURLOPT_SSL_VERIFYPEER, 0`,
+  Composer's `verify_peer => false`.
+- `security/world-writable`: `chmod 0777`/`0666` in MakeMaker and
+  WordPress's upgrade code, `chmod a+wx` and `chmod -R a+rw` in shell.
+- `secrets/private-key`, `secrets/credentials-file`: test keys (Kong's
+  `spec/fixtures`, Mojolicious, Vapor, Phoenix, dart-lang/http) and the
+  key in okhttp's KDoc and README; real key material each time.
+  `secrets/google-api-key`: okhttp's sample key and a Firebase
+  `GoogleService-Info.plist` key in a bloc example.
+- `k8s/privileged-container` (8), `k8s/host-namespace` (10), *intended*:
+  node agents (New Relic and Sysdig daemon sets), an NFS server,
+  Elasticsearch's sysctl init, and a pod that demonstrates a
+  PodSecurityPolicy, all in kubernetes/examples `_archived/`.
+- `terraform/open-admin-ingress`: Kong's performance-test security group
+  `openall` (every port from `0.0.0.0/0` and `::/0`).
+- `kotlin/todo-call`: `TopicUiState.Error -> TODO()` in nowinandroid's topic
+  screen: the error state crashes the app.
+- `powershell/invoke-expression` (7) and `powershell/download-execute` (1):
+  `iex` on interpolated release commands and matrix-job variables; the
+  Chocolatey installer piped into `Invoke-Expression` in a CI image script.
+- `ruby/dynamic-send` (*intended*): Rails' ActionableExceptions middleware
+  calls `safe_constantize` on `params[:error]`; it runs in development only
+  and dispatch checks the class.
+- `deps/registry-override`: kotlinx.coroutines adds JetBrains' dev and
+  cache-redirector Maven repositories before Maven Central and the plugin
+  portal (Kotlin 5); PSScriptAnalyzer's `NuGet.Config` adds a package source
+  without `packageSourceMapping`.
+- `hygiene/nul-in-source` (text 76, JSON 5, PowerShell 3, *intended*):
+  UTF-16 test data and files with the executable bit (PNG images committed
+  as `100755`, the system Perl's `.bundle` libraries, Swift's `.a`
+  archives), reviewed as text by the intake's policy (SPEC 5.1), one finding
+  per file; Java 1: literal NULs in commons-lang's OSS-Fuzz regression test.
+- `hygiene/conflict-marker` (34, *intended*): Composer's merge-conflict test
+  fixtures. `hygiene/symlink-escapes-repo` (10): absolute symlinks to the Tcl
+  framework in the macOS SDK. `hygiene/binary-file`: a `.wasm` extension.
+- `agent/gitattributes-changed` (26): `linguist-generated`,
+  `linguist-vendored` and `binary` on hand-picked paths (nlohmann's
+  amalgamation, swift-nio's vendored C, Rails' compiled JavaScript, junit5's
+  `*.key binary`). `agent/hidden-unicode` (2): a raw U+202A in a regex range
+  of WordPress's bundled latex-to-mathml. `agent/auto-approve-enabled`:
+  dplyr's issue-triage workflow gives the agent `--allowedTools
+  "Bash,Read,Write,Edit"` on issue text.
+- `ci/untrusted-checkout` (3): `pull_request_target` and `workflow_run`
+  checkouts of the pull request's head (Polly's Dependabot gate, dplyr's
+  formatter, microservices-demo's preview deploy), each a deliberate trade
+  the workflow's comments explain.
+- `config/invalid-yaml` (2): `url: @GIT_REPO_ROOT@` (a plain scalar cannot
+  start with `@`; Gradle filters the file) and an indented key in
+  AFNetworking's `stale.yml`: neither parses.
+- `shell/rm-rf-variable` (2): curl's OS/400 build script.
+
+False positives left (not fixed, see [Open items](#open-items)):
+
+- `ci/secret-echo` (1): `(echo "$PGP_PASSPHRASE"; echo; echo) | gpg
+  --command-fd 0 ...` in cats' release workflow: the rule does not follow a
+  subshell or brace group (or a command substitution) to the pipe after it.
+- `config/invalid-json` (1, *intended* as far as JSON goes): Mojolicious'
+  `t/mojolicious/json_config_lite_app.json` is a template its JSONConfig
+  plugin renders before parsing (`%#` comment lines); it is not JSON.
+
+### Rule changes
+
+Each keeps the rule ID and its true positives and comes with a regression
+example or test; counts are error findings on the new corpora before and
+after.
+
+| Rule | Change | Why | Before → after | Regression |
+| --- | --- | --- | --- | --- |
+| `security/shell-injection` (E) | A Ruby word array (`%w`, `%W`, `%i`, `%I`), passed directly or bound to a variable, is an argument vector, not a shell line | `IO.popen(%W[git log --grep=#{id}])` runs without a shell (Rails' `tools/cve_announcement.rb`) | Ruby: 42 → 41 | good `tools/announce.rb` |
+| `config/invalid-json` (E) | ASP.NET Core `appsettings.json` and `appsettings.<Environment>.json`, `bundleconfig.json` and `.markdownlint.json` are JSON with comments | Their readers skip comments (the .NET JSON configuration provider, Json.NET, markdownlint); eShop holds all three | JSON: 4 → 1 | good `src/Catalog.API/appsettings.Development.json`, `test_dotnet_and_markdownlint_json_may_hold_comments` |
+| `ci/secret-echo` (E) | A secret piped through encoders (`base64`, `xxd`, `tee`...) is reported only when the last one's output reaches the log, not when it is redirected or piped into another command | `echo "$S" \| base64 -d \| gpg --import` and `... \| base64 -d > key.gpg` print nothing (cats' release workflow) | YAML: 3 → 1 | good `.github/workflows/release.yml`, `test_secret_echo_through_encoders_counts_only_when_the_last_one_prints` |
+| `secrets/url-credentials` (E) | A hit inside a documentation comment (Javadoc, `///`, Perl POD, PowerShell comment-based help) is a warning, as in documentation files (rationale updated) | Mojo::URL's POD shows `http://isabel:...@mojolicious.org` six times | Perl: 6 E → 6 W | bad `lib/Acme/Mirror.pm`, `test_url_credentials_in_documentation_comments_are_warnings` (a plain comment and code stay errors) |
+| `security/shell-injection` (E) | The PowerShell `cmd /c` pattern starts with `\s*(?:&\s*)?` instead of `\s*&?\s*` (same matches) | The old form backtracks quadratically over the blank runs that masked here-strings leave: 0.6 s for one dbatools file, a budget overrun in the worst case below | findings unchanged; worst case 391.8 s → 0.93 s in one review | `test_powershell_shell_call_is_linear_on_masked_here_strings` |
+
+The examples of every changed rule pass `tests/rules/test_examples.py`, and
+each regression example or test fails without its change (the linearity
+test takes 12.8 s instead of 3 ms with the old pattern).
+
+### Regression check on the 0.1.0 corpora
+
+The 0.1.0 corpora still on this machine were reviewed twice, with the
+0.1.0 code (`b53913a`) and with the phase F code before the rule changes
+above (which only remove findings or lower them, and none of their rules had
+an error on these corpora). Error findings per corpus:
+
+| Corpus | 0.1.0 page | 0.1.0 code today | Phase F code | Note |
+| --- | ---: | ---: | ---: | --- |
+| python-stdlib | 143 | 143 | 143 | Homebrew's CPython is now 3.15.2: 2,645 files, 1,198,848 lines |
+| venv-site-packages | 11 | 11 | 11 | |
+| site-node-modules | 39 | 61 | 61 | the install changed since 0.1.0 (14,448 files, 2,468,868 lines): 22 more `security/eval` hits in newer packages |
+| go-stdlib | 23 | 23 | 23 | |
+| go-modcache | 8,266 | 8,266 | 8,267 | `security/shell-injection` on `system(zSys)` in modernc's SQLite test harness: C is now a language |
+| cargo-registry | 9 | 9 | 9 | |
+| legacy | 0 | 0 | 0 | |
+| repo-history | 1 | 1 | 1 | |
+
+Per rule, the error counts of the two codes are identical except for that
+one C finding. Every warning and note that changed comes from files of the
+new languages in these corpora or from a phase F rule extension:
+
+- `agent/confusable-identifier` (W): 24 → 4 in the Go standard library and
+  43 → 8 in the module cache. The phase F version no longer reports single
+  Greek letters (`ρ`, `κ`, `ξ` in Go's ML-DSA code), which are idiomatic in
+  mathematical code and shadow nothing; intended.
+- `agent/suppression-added`: C diagnostic pragmas (`#pragma GCC diagnostic
+  ignored`) in CPython's C extension test (+8 N), Go's cgo runtime (+5 N)
+  and the module cache (+10 N); `NOLINT` in sharp's C++ sources in
+  node_modules (+2 W).
+- New rules and new comment syntaxes on C, C++, Perl, Ruby and Java files
+  that were reviewed before but had no language pack: `cpp/unsafe-string-function`
+  (1 W in Go, 53 W in the module cache), `cpp/alloca` (8 N),
+  `cpp/using-namespace-in-header` (1 W), `perl/two-arg-open` (2 W each in
+  Go's `syscall` scripts and the module cache), `hygiene/todo-added` (+6 N,
+  +91 N), `hygiene/commented-out-code` (+2 N, +24 N), `tests/sleep-in-test`
+  (+2 N, +2 N) and `tests/untested-change` (+1 W) on C files,
+  `security/insecure-tempfile` (+1 W, C), `hygiene/generated-file-edited`
+  (+1 W: a generated Homebrew cask, now Ruby), `deps/new-dependency` (+13 N:
+  a Maven `pom.xml`), and `security/xml-external-entities` (2 W, new rule:
+  CPython's SAX tests switch `feature_external_ges` on).
+- Coverage: one more `partial` file in the module cache, a MATLAB `.m`
+  file in gonum read as Objective-C (the documented `.m` clash, SPEC 14.1).
+
+venv-site-packages, cargo-registry, legacy and repo-history are identical in
+every count.
+
+### Performance
+
+`scripts/bench.py` over the 55 trees: 13,525,326 lines in 494.9 s of
+process wall time (27,331 lines per second per process, four processes at
+a time), peak RSS 358 MiB (WordPress's largest batch), no budget event and no
+rule failure. Per language the rate is 22,800 (PHP) to 36,900 (Dart) lines
+per second (the table above). As in 0.1.0 the two text rules spend the most
+in one review: `agent/injection-phrase` up to 3.84 s, on a 300,000-line
+batch of the system Perl. The slowest single calls were
+`security/shell-injection` on dbatools' `Get-DbaHelpIndex.ps1` (0.60 s,
+before the fix below), the two text rules on Elixir's `rebar3` fixture (an
+escript with a ZIP archive appended, 0.56 s each) and
+`tests/untested-change` over WordPress's batches (0.54 s).
+
+**Budget fix.** As for 0.1.0, the audit reviewed the worst case the intake
+limits allow for the slowest file it found: 439 copies of
+`Get-DbaHelpIndex.ps1` (299,837 lines, 15.4 MiB). The review was
+`incomplete`: under the real budgets `security/shell-injection` used up its
+10 seconds (`rule-budget`, `rule-timeout`) and 423 files came out `partial`;
+timed without budgets it needed 391.8 s of a 410.7-second review. The
+PowerShell `cmd /c` pattern began with `\s*&?\s*`, which backtracks
+quadratically over a long blank run, and masking turns every here-string
+body into one (a 4,500-character T-SQL here-string cost 0.25 s). With
+`\s*(?:&\s*)?` (the same matches) the same review takes 17.4 s, its slowest
+rule is `agent/injection-phrase` at 2.70 s, `security/shell-injection` takes
+0.93 s, and under the real budgets it is `clear` with no budget event. A
+probe with one 90,000-character multi-line string (heredoc, here-string,
+raw or triple-quoted string) in each of 22 languages found no other rule
+above 0.05 s on it.
+
+**The 0.1.0 worst case** (30 copies of `wazero`'s 1 MiB
+`simd_f32x4_cmp.json`, 29.4 MiB): 21.7 s and 26.1 s with the phase F code
+and 22.0 s with the 0.1.0 code in back-to-back runs, no budget event, and
+`clear` under the real budgets. Its slowest rule is `config/duplicate-json-key`
+(5.5 to 6.7 s; 5.7 s with the 0.1.0 code), the smallest margin to the
+10-second budget anywhere in this audit, unchanged since 0.1.0; one bench
+run at a load of 28 timed it at 12.9 s.
+
+**Synthetic cases.** `scripts/bench.py synthetic` now also has a 30,000-line
+case, added and modified on every line, for each lexer family and pack of
+0.2.0 (18 blocks, 36 cases): 69 cases, 1,708,021 lines in 89.7 s, the
+slowest review 7.9 s (the modified Python case, as before), the slowest rule
+in one case `tests/untested-change` at 0.74 s (string-dense JSON), no budget
+event; `--max-rule-seconds 2` exits 0.
+
+| 30,000-line case | Added s | Modified s | Slowest rule in either |
+| --- | ---: | ---: | --- |
+| `src/main/java/Big.java` | 1.38 | 1.44 | `security/tls-verification-disabled` 0.12 s |
+| `src/main/kotlin/Big.kt` | 1.37 | 1.44 | `security/tls-verification-disabled` 0.12 s |
+| `src/Big.cs` | 1.24 | 1.40 | `tests/untested-change` 0.14 s |
+| `src/big.c` | 1.30 | 1.36 | `tests/untested-change` 0.12 s |
+| `include/big.hpp` | 1.41 | 1.49 | `tests/untested-change` 0.10 s |
+| `Sources/App/Big.swift` | 0.98 | 1.04 | `tests/untested-change` 0.10 s |
+| `lib/big.dart` | 0.84 | 0.90 | `tests/untested-change` 0.11 s |
+| `src/main/scala/Big.scala` | 1.30 | 1.44 | `security/tls-verification-disabled` 0.18 s |
+| `ci/Jenkinsfile` | 1.16 | 1.26 | `tests/untested-change` 0.13 s |
+| `src/big.php` | 1.48 | 1.57 | `tests/untested-change` 0.13 s |
+| `lib/big.rb` | 1.36 | 1.50 | `tests/untested-change` 0.16 s |
+| `lib/Big.pm` | 0.99 | 1.07 | `tests/untested-change` 0.14 s |
+| `src/big.lua` | 1.02 | 1.10 | `tests/untested-change` 0.13 s |
+| `R/big.R` | 1.00 | 1.04 | `tests/untested-change` 0.09 s |
+| `lib/big.ex` | 1.20 | 1.31 | `tests/untested-change` 0.14 s |
+| `scripts/Big.ps1` | 0.90 | 0.98 | `tests/untested-change` 0.11 s |
+| `infra/big.tf` | 1.05 | 1.45 | `tests/untested-change` 0.15 s |
+| `deploy/big.yaml` | 0.59 | 0.65 | `tests/untested-change` 0.10 s |
+
+### Known limitations of the new packs
+
+From the rule rationales of the phase F packs and this audit, per pack:
+
+- **java**, **kotlin**, **scala**: no types. `java/string-reference-equality`
+  needs a literal operand; `java/equals-without-hashcode` cannot see a
+  matching `hashCode` inherited from a superclass; `scala/option-get` cannot
+  tell `Option.get` from `Try.get` or a Java getter (a note for that reason).
+  Test sources, test-support and benchmark modules are not checked by the
+  bug-pattern rules.
+- **csharp**: `blocking-wait` reports `.Result` only directly on an async
+  call and `.Wait()` only on task-like names; event handlers and overrides
+  are exempt from `async-void`.
+- **cpp**: `.h` is C and `.m` Objective-C (MATLAB files are read as
+  Objective-C and may be `partial`); `format-string` reports only a bare
+  variable format with nothing after it; `unsafe-string-function` skips
+  calls with another number of arguments than the C function (namesakes)
+  and tests.
+- **php**: `include-from-input` and `extract-superglobal` follow
+  superglobals only, not values copied from them; `removed-mysql-api`
+  ignores methods and functions of one's own named `mysql_*`.
+- **ruby**: `dynamic-send` and `kernel-open` follow `params` itself, not a
+  copy in a local; the lexer reports `partial` where Ruby needs run-time
+  knowledge (`%` or `/` after a name that may be a local variable).
+- **swift**: `ats-disabled` reads `Info.plist` files only; `force-try` skips
+  test, test-support and benchmark targets.
+- **perl**: `no-strict` checks only new files and knows the common
+  strict-enabling modules; the lexer is `partial` on barewords before `/`
+  and on `'` as a package separator.
+- **elixir**: `string-to-atom` is an error on `params` only, a warning on
+  other values; tests and Mix tasks are exempt.
+- **groovy**: `jenkins-shell-interpolation` is an error for build
+  parameters only, a warning for SCM values; Jenkins-controlled values are
+  not reported.
+- **powershell**: `invoke-expression` skips literals with nothing
+  interpolated and test files; `execution-policy-bypass` is a warning
+  because a process-scoped bypass in CI is often acceptable.
+- **terraform**: values computed from variables are not judged; an
+  account-wide default (EBS encryption) cannot be seen from the file, so
+  `unencrypted-storage` is a warning.
+- **k8s**: Helm templates are not read as YAML (SPEC 14.6), so the `k8s`
+  rules do not run on them; templated images are not judged by
+  `latest-image`; node agents that need privileges are errors by design.
+- **security** (new languages): no data flow. A command or query built from
+  any variable is an error even when the values are internal (dbatools: 84
+  `sql-interpolation` errors, 0.20 per 1,000 PowerShell lines), and Elixir's
+  `binary_to_term` without `:safe` is an error on trusted manifests too.
+  `xml-external-entities` is a warning.
+- **agent**: `suppression-added` stays a warning for every suppression added
+  to library source (up to 1.7 per 1,000 lines in C++ and Dart), and a note
+  in tests and for annotations naming specific lints.
+- **deps**: a Gradle repository asked before the default ones, or a NuGet
+  source without `packageSourceMapping`, is an error even when it is a
+  vendor's mirror.
+- **hygiene**: files with the executable bit and UTF-16 text are reviewed as
+  text, so their NUL bytes are an error (one per file).
+- **ci**: `secret-echo` does not follow subshells, brace groups or command
+  substitution (one false positive above).
+
+### Open items
+
+Found by this audit and left for a later change (each larger than a few
+lines or outside the rules):
+
+- `ci/secret-echo`: follow `( ... )`, `{ ...; }` and `$( ... )` groups to the
+  redirection or pipe after them (one error in cats; the rule otherwise
+  errs towards reporting).
+- Kotlin (and Scala, Swift) backtick-quoted identifiers are not read as
+  identifiers by the C-family lexer, so an apostrophe in a test name makes
+  the file `partial` (1 file).
+- Language detection: a name starting with `dockerfile.` wins over a known
+  extension of another language (`dockerfile.pm`), unlike the Jenkinsfile
+  rule next to it (1 file).
+- `tests/rules/test_regex_bounds.py` rejects nested unbounded quantifiers
+  but not adjacent ones over the same characters (`\s*&?\s*`, the cause of
+  the budget overrun above). A few such patterns remain, each anchored after
+  a literal (`chmod\s*\(?\s*`, a declaration's `\s*;?\s*\Z`); none was slow
+  on the corpora or in the multi-line-string probe.
+
+### Rerunning (0.2.0 languages)
+
+```sh
+# one corpus row (output outside the repository; one directory per script)
+uv run python scripts/precision.py added CORPUS_DIR --name LANG-PROJECT --out-dir OUT/precision
+uv run python scripts/bench.py added CORPUS_DIR --name LANG-PROJECT --out-dir OUT/bench
+# the corpus, language and rule tables over all rows
+uv run python scripts/precision.py summary OUT/precision/*.json --output tables.md
+# the synthetic cases, now with a 30,000-line case per 0.2.0 language
+uv run python scripts/bench.py synthetic --max-rule-seconds 2
+```

@@ -151,6 +151,18 @@ def test_secret_echo_to_stderr_counts_but_files_do_not() -> None:
     assert _lines(_added(text), "ci/secret-echo") == [11, 13]
 
 
+def test_secret_echo_through_encoders_counts_only_when_the_last_one_prints() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    run = (
+        'echo "$T" | base64 | rev\n'  # 11: printed
+        'echo "$T" | tee t.txt\n'  # 12: printed
+        'echo "$T" | base64 -d | gpg --import\n'  # 13: consumed
+        'echo "$T" | base64 -d > key.gpg\n'  # 14: written to a file
+        'echo "$T" | tee t.txt | sha256sum\n'  # 15: consumed
+    )
+    assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [11, 12]
+
+
 def test_unpinned_action_without_ref_and_with_sha256_object_id() -> None:
     text = (
         "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"

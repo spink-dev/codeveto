@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 from test_regex_bounds import nested_unbounded
@@ -887,3 +888,15 @@ def test_spring_any_origin_with_credentials(path: str, text: str, line: int) -> 
 )
 def test_spring_origin_without_credentials_or_concrete_is_silent(text: str) -> None:
     assert _found("src/main/java/a/Cors.java", text) == []
+
+
+def test_powershell_shell_call_is_linear_on_masked_here_strings() -> None:
+    """A here-string's blanked body is one long blank run; ``\\s*&?\\s*`` was quadratic on it."""
+    blank = "    " * 5 + "\n"
+    started = time.perf_counter()
+    for text in (blank * 1_000, "(" + blank * 1_000 + "x", "$q = @'\n" + blank * 1_000):
+        assert pack._PS_SHELL_CALL.search(text) is None
+    assert time.perf_counter() - started < 1.0
+    query = '$sql = @"\n' + "SELECT name FROM sys.indexes\n" * 500 + '"@\n'
+    script = query + 'cmd /c "relog $arguments"\n'
+    assert _found("scripts/Report.ps1", script) == [("shell-injection", 503)]
