@@ -8,9 +8,10 @@ Usage:
 ``added`` and ``history`` read their corpus exactly as ``scripts/precision.py``
 does (same options) and run the engine with the built-in default policy, every
 rule wrapped in a timer. ``synthetic`` reviews the worst cases the test suite
-uses one at a time: 30,000 changed lines per language family (added, and
-modified on every line so the introduced-only filter runs the old side too),
-long minified lines, and deep nesting.
+uses one at a time: 30,000 changed lines per language family, the 0.2.0
+languages and the Kubernetes manifests of the ``k8s`` pack included (added,
+and modified on every line so the introduced-only filter runs the old side
+too), long minified lines, and deep nesting.
 
 Reported, in ``NAME.json`` and ``NAME.md`` under ``--out-dir``:
 
@@ -441,7 +442,141 @@ _BLOCKS = {
     ),
     "config/big.yaml": ("key{i}:\n  name: value-{i}\n  list:\n    - a\n    - b\n"),
     "db/big.sql": ("INSERT INTO items (id, name) VALUES ({i}, 'item {i}');\n"),
+    # The 0.2.0 languages (SPEC 14): one block per lexer family and pack.
+    "src/main/java/Big.java": (
+        "    public int handler{i}(List<Item> items) {{\n"
+        "        int total = 0;\n"
+        "        for (Item item : items) {{ total += item.price() * {i}; }}\n"
+        '        return "total".equals(name) ? total : -1;\n'
+        "    }}\n"
+    ),
+    "src/main/kotlin/Big.kt": (
+        "fun handler{i}(items: List<Item>): Int {{\n"
+        "    val total = items.sumOf {{ it.price * {i} }}\n"
+        '    return if (total > 0) "$total".length else -1\n'
+        "}}\n"
+    ),
+    "src/Big.cs": (
+        "public static async Task<int> Handler{i}(IEnumerable<Item> items) {{\n"
+        "    var total = items.Sum(item => item.Price * {i});\n"
+        "    await Task.Delay(1);\n"
+        '    return $"{{total}}-{{@"x"}}".Length;\n'
+        "}}\n"
+    ),
+    "src/big.c": (
+        "int handler_{i}(const struct item *items, size_t n, char *buf) {{\n"
+        "    int total = 0;\n"
+        "    for (size_t k = 0; k < n; k++) total += items[k].price * {i};\n"
+        '    snprintf(buf, 32, "%d", total);  /* bounded */\n'
+        "    return total;\n"
+        "}}\n"
+    ),
+    "include/big.hpp": (
+        "inline std::string Handler{i}(const std::vector<Item>& items) {{\n"
+        "    auto total = std::accumulate(items.begin(), items.end(), 0);\n"
+        '    return fmt::format(R"(total {{}}-{i})", total);\n'
+        "}}\n"
+    ),
+    "Sources/App/Big.swift": (
+        "func handler{i}(_ items: [Item]) throws -> String {{\n"
+        "    let total = items.reduce(0) {{ $0 + $1.price * {i} }}\n"
+        '    return "total: \\(total)"\n'
+        "}}\n"
+    ),
+    "lib/big.dart": (
+        "int handler{i}(List<Item> items) {{\n"
+        "  final total = items.fold<int>(0, (sum, item) => sum + item.price * {i});\n"
+        "  print('total: ${{total}} of $total');\n"
+        "  return total;\n"
+        "}}\n"
+    ),
+    "src/main/scala/Big.scala": (
+        "def handler{i}(items: Seq[Item]): Int = {{\n"
+        "  val total = items.map(_.price * {i}).sum\n"
+        '  println(s"total: $total ${{items.size}}")\n'
+        "  total\n"
+        "}}\n"
+    ),
+    "ci/Jenkinsfile": (
+        "stage('Build {i}') {{\n"
+        "    steps {{\n"
+        "        sh 'make build TOTAL={i}'\n"
+        '        echo "item ${{env.BUILD_NUMBER}}"\n'
+        "    }}\n"
+        "}}\n"
+    ),
+    "src/big.php": (
+        "function handler_{i}(array $items): int {{\n"
+        "    $total = array_sum(array_map(fn($item) => $item['price'] * {i}, $items));\n"
+        '    echo "total: {{$total}} $items[0]";\n'
+        "    return $total;\n"
+        "}}\n"
+    ),
+    "lib/big.rb": (
+        "def handler_{i}(items)\n"
+        "  total = items.sum {{ |item| item.price * {i} }}\n"
+        '  puts "total: #{{total}}", %w[a b], :"sym{i}"\n'
+        "  total\n"
+        "end\n"
+    ),
+    "lib/Big.pm": (
+        "sub handler_{i} {{\n"
+        "    my ($items) = @_;\n"
+        "    my $total = 0;\n"
+        "    $total += $_->{{price}} * {i} for @$items;\n"
+        '    return "total: $total" =~ s/total/item/r;\n'
+        "}}\n"
+    ),
+    "src/big.lua": (
+        "local function handler_{i}(items)\n"
+        "  local total = 0 -- [[ not a block ]]\n"
+        "  for _, item in ipairs(items) do total = total + item.price * {i} end\n"
+        '  return string.format("total: %d", total) .. [[item]]\n'
+        "end\n"
+    ),
+    "R/big.R": (
+        "handler_{i} <- function(items) {{\n"
+        "  total <- sum(vapply(items, function(item) item$price * {i}, numeric(1)))\n"
+        '  paste0("total: ", total, r"(item)")\n'
+        "}}\n"
+    ),
+    "lib/big.ex": (
+        "  def handler_{i}(items) do\n"
+        "    total = Enum.reduce(items, 0, fn item, acc -> acc + item.price * {i} end)\n"
+        '    "total: #{{total}} #{{~s(item)}}"\n'
+        "  end\n"
+    ),
+    "scripts/Big.ps1": (
+        "function Get-Total{i} {{\n"
+        "    param([object[]]$Items)\n"
+        "    $total = ($Items | Measure-Object -Property Price -Sum).Sum * {i}\n"
+        '    Write-Output "total: $total $($Items.Count)"\n'
+        "}}\n"
+    ),
+    "infra/big.tf": (
+        'resource "aws_s3_bucket" "item_{i}" {{\n'
+        '  bucket = "app-item-{i}-${{var.env}}"\n'
+        "  tags = {{\n"
+        '    Name = "item {i}"\n'
+        "  }}\n"
+        "}}\n"
+    ),
+    "deploy/big.yaml": (
+        "---\n"
+        "apiVersion: apps/v1\n"
+        "kind: Deployment\n"
+        "metadata:\n"
+        "  name: item-{i}\n"
+        "spec:\n"
+        "  template:\n"
+        "    spec:\n"
+        "      containers:\n"
+        "        - name: app\n"
+        "          image: registry.example.com/app:1.{i}\n"
+    ),
 }
+_HEADS = {".php": "<?php\n", ".ex": "defmodule Big do\n"}
+"""Text before the blocks: PHP's open tag (outside it is markup), an Elixir module."""
 
 
 def _repeat(block: str, path: str) -> str:
@@ -449,6 +584,7 @@ def _repeat(block: str, path: str) -> str:
     head = "jobs:\n" if path.endswith(".yml") else ""
     if path.endswith(".yml"):
         head = "name: big\non: push\npermissions:\n  contents: read\n" + head
+    head = _HEADS.get(path[path.rfind(".") :], head)
     return head + "".join(block.format(i=i) for i in range(_LINES // rows))
 
 
