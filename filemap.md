@@ -17,6 +17,7 @@
 ## Docs
 - `docs/SPEC.md` — product and architecture spec; read before structural changes
 - `docs/PLAN.md` — task plan, ownership table, rule catalogue
+- `docs/precision.md` — the 0.1.0 precision audit: method, corpora, per-rule numbers, triaged errors, rule changes, performance, limitations
 - `docs/design/home-mockup.html` — approved visual reference for the website (tokens, layout, copy)
 - `docs/design/references.md` — distilled design rules (type, colour, motion, bans)
 - `docs/agents.md` — pointer to the agent and hook recipes, now in `site/src/content/docs/local-and-agents.md`
@@ -79,6 +80,7 @@
 - `tests/data/` — golden lexer outputs and the official SARIF 2.1.0 schema (provenance in its README)
 - `tests/test_ai_*.py`, `tests/test_snapshot.py` (+ `aidata.py`, `fakesdk.py`, `data/ai/`) — AI layer tests with fake SDKs and recorded responses (no network)
 - `tests/test_site_data.py` — site data determinism, rule coverage, no secrets on the website
+- `tests/test_precision_smoke.py` — precision script smoke test (shape, determinism, zero errors on clean samples)
 - `tests/gitrepo.py` — builds real fixture Git repos with isolated config, fixed identity and dates
 - `tests/conftest.py` — `git_repo` and `make_git_repo` fixtures
 - `tests/test_git.py` — Git intake tests: legacy protections, hostile repos and forged objects, statuses and kinds, limits, staged mode
@@ -86,6 +88,8 @@
 - `tests/rules/test_base_api.py` — rule API tests: Hit, Severity, `@rule` validation, registry, example markers, FileContext helpers
 
 ## Scripts
+- `scripts/precision.py` — precision measurement over real code (`added` trees or commit `history`), JSON/Markdown reports, `summary`
+- `scripts/bench.py` — rule timing per rule and pack, slowest calls, memory, budget events, synthetic worst cases
 - `scripts/site_data.py` — generates `site/src/data/demo.json` and `rules.json` from the real CLI over `examples/demo/` (`--check` in CI)
 - `scripts/release_notes.py` — validates a release tag against `__version__` and extracts its CHANGELOG section
 

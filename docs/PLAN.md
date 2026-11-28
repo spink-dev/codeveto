@@ -62,7 +62,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 | B7 | go, rust, shell, docker | Medium (done) |
 | B8 | sql, config, hygiene | Medium (done) |
 | B9 | tests | Medium (done) |
-| B10 | Precision audit (`scripts/precision.py`, `scripts/bench.py`, `docs/precision.md`) | Heavy |
+| B10 | Precision audit (`scripts/precision.py`, `scripts/bench.py`, `docs/precision.md`) (done) | Heavy |
 
 ### Rule catalogue (E error, W warning, N note)
 
@@ -75,7 +75,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 - **python**: `syntax-error` E (SPEC 6.5), `is-literal` E, `assert-tuple` E, `duplicate-dict-key` E, `return-in-finally` E, `debugger` E, `missing-raise` E (exception constructed as a bare statement), `mutable-default` W, `bare-except` W, `swallowed-exception` W, `unreachable-code` W, `redefined-function` W, `star-import` W, `requests-without-timeout` W, `signature-break` W, `loop-closure` W, `raise-without-from` N, `eq-none` N, `utcnow` N, `print-call` N (opt-in).
 - **js**: `debugger` E, `public-env-secret` E only when the name matches SECRET|PRIVATE|PASSWORD|SERVICE_ROLE and not PUBLISHABLE|ANON|PUBLIC|SITE_KEY|DSN (otherwise W), `empty-catch` W, `console-log` W, `ts-ignore` W, `loose-equality` W (not `== null`), `async-foreach` W, `react-index-key` W, `async-use-effect` W, `explicit-any` N, `var-declaration` N.
 - **go**: `defer-in-loop` W, `panic` W, `ignored-error` N, `print-debug` N.
-- **rust**: `todo-macro` E, `dbg-macro` E, `unsafe-block` W, `unwrap` W (outside test regions), `panic` W, `transmute` W, `allow-attribute` N.
+- **rust**: `todo-macro` E (`unimplemented!` W), `dbg-macro` E, `unsafe-block` W, `unwrap` W (outside test regions), `panic` W, `transmute` W, `allow-attribute` N.
 - **shell**: `rm-rf-variable` E, `curl-pipe-shell` (same policy as ci), `eval` W.
 - **docker**: `secret-in-env` E, `latest-tag` W, `root-user` W, `add-remote-url` W.
 - **sql**: `delete-without-where` E, `update-without-where` E, `drop-table` W, `drop-column` W, `truncate` W, `not-null-without-default` W, `grant-all` W.
