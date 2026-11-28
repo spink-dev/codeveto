@@ -1,10 +1,45 @@
 # File map
 
+## Project
 - `CLAUDE.md` — agent instructions: commands and conventions
-- `docs/SPEC.md` — product and architecture spec; read before structural changes
-- `docs/PLAN.md` — task plan, tiers, rule catalogue; update task status when done
-- `docs/design/home-mockup.html` — approved visual reference for the website (tokens, layout, copy)
-- `docs/design/references.md` — distilled design rules (type, colour, motion, bans) from the reference skills
+- `README.md` — project overview and install (stub until E1)
+- `CHANGELOG.md` — Keep a Changelog; orchestrator-owned
 - `LICENSE` — MIT
-- `.gitignore` — Python, site, editor and local ignores (`_legacy/` is ignored)
+- `.codeveto.toml` — this repository's own review policy (fixture-path ignores); orchestrator-owned
+- `.editorconfig` — editor whitespace and indent settings
+- `.gitignore` — Python, site, editor, local and agent-tooling ignores (`_legacy/` is ignored)
 - `_legacy/` — previous ReviewGate code, read-only reference, not committed
+
+## Docs
+- `docs/SPEC.md` — product and architecture spec; read before structural changes
+- `docs/PLAN.md` — task plan, ownership table, rule catalogue
+- `docs/design/home-mockup.html` — approved visual reference for the website (tokens, layout, copy)
+- `docs/design/references.md` — distilled design rules (type, colour, motion, bans)
+
+## Python package
+- `pyproject.toml` — package metadata, hatchling build, extras, dev group, ruff and pytest config
+- `uv.lock` — locked dependency resolution for uv
+- `src/codeveto/__init__.py` — package docstring and `__version__`
+- `src/codeveto/__main__.py` — `python -m codeveto`
+- `src/codeveto/cli.py` — argparse CLI entry point `main()`
+- `src/codeveto/py.typed` — PEP 561 typed marker
+- `src/codeveto/data/` — package data shipped in the wheel
+- `tests/test_cli_smoke.py` — CLI smoke tests
+
+## CI
+- `.github/workflows/ci.yml` — lint, test matrix (3.11–3.14, macOS, Windows) and site build/check; actions pinned by SHA
+
+## Website (`site/`)
+- `site/` — Astro website (own package.json, Node 24 via `.nvmrc`); run instructions in `site/README.md`
+- `site/astro.config.ts` — Astro config: static output, React integration, Tailwind vite plugin, site URL
+- `site/vercel.json` — Vercel build settings (npm ci, npm run build, dist)
+- `site/src/config.ts` — REPO slug, placeholder SITE_URL, GitHub and PyPI URLs
+- `site/src/styles/global.css` — Tailwind import, `@theme` tokens, light/dark colours, base styles
+- `site/src/layouts/Base.astro` — document shell: meta, canonical, OG, font preload, pre-paint theme script, nav, footer
+- `site/src/components/` — shared components: Nav, Footer, ThemeToggle, Brand, Button, CodeBlock (copy), InstallTabs, Snippet, InlineText, Placeholder
+- `site/src/components/home/` — home page sections (Hero, Terminal, RulesSection, TrustSection, WhereSection, AiSection, Cta, ArrowLink)
+- `site/src/data/home.ts` — hard-coded home page content (replaced by generated data in D1)
+- `site/src/lib/highlight.ts` — build-time YAML/shell token colouring for snippets
+- `site/src/scripts/tabs.ts` — accessible ARIA tabs with roving focus and optional localStorage memory
+- `site/src/pages/` — routes: index, 404, docs/, rules/, download/, changelog/ (non-home pages are placeholders)
+- `site/public/favicon.svg` — veto mark favicon
