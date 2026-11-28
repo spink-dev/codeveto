@@ -1136,10 +1136,12 @@ WEAKENED_CASES: list[tuple[str, str | None, list[tuple[str, str]]]] = [
         [],
     ),
     (
+        # Trusted config may enable the rule the anchor disabled; the new
+        # repository ignore would still hide it under docs/.
         "moved disable to an ignore",
         edit('disable = ["hygiene/todo-added"]', "")
         + ignore_toml("docs/", rules=("hygiene/todo-added",)),
-        [],
+        [("ignore-added", "ignore[1].paths[0]")],
     ),
     (
         "rule disabled",
@@ -1274,8 +1276,24 @@ def test_weakened_without_anchor_config() -> None:
     assert [(w.kind, w.key) for w in disabled] == [("rule-disabled", "rules.disable[0]")]
     added = weakened(None, ignore_toml("tests/fixtures/**", rules=("secrets/private-key",)), REG)
     assert [w.kind for w in added] == ["ignore-added"]
-    # Ignoring a rule that is off anyway is not a weakening.
-    assert weakened(None, ignore_toml("src/**", rules=("python/print-call",)), REG) == []
+    # A rule off by default still counts: trusted config may enable it, and the
+    # repository's ignores and severities then apply to it.
+    off = weakened(None, ignore_toml("src/**", rules=("python/print-call",)), REG)
+    assert [(w.kind, w.key) for w in off] == [("ignore-added", "ignore[0].paths[0]")]
+    lowered = weakened(
+        '[rules.severity]\n"python/print-call" = "warning"\n',
+        '[rules.severity]\n"python/print-call" = "note"\n',
+        REG,
+    )
+    assert [(w.kind, w.key) for w in lowered] == [
+        ("severity-lowered", 'rules.severity."python/print-call"')
+    ]
+    disabled_off = weakened(
+        '[rules]\ndisable = ["python/bare-except"]\n',
+        '[rules]\ndisable = ["python/bare-except"]\n' + ignore_toml("a/**", rules=("python/*",)),
+        REG,
+    )
+    assert [w.kind for w in disabled_off] == ["ignore-added"]
     # An anchor config that does not parse is compared as if absent.
     assert weakened("[[broken", 'fail_on = "warning"\n', REG) == []
     gone = weakened(ANCHOR, None, REG)

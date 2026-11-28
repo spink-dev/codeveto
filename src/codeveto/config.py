@@ -1199,7 +1199,9 @@ def weakened(
                 else "rules.enable"
             )
             found.append(Weakening("rule-disabled", key, f"{meta.id} is no longer enabled"))
-        elif was and now:
+        else:
+            # Off by default still counts: trusted config may enable the rule,
+            # and the repository's severity then applies.
             before = old.severity.get(meta.id, meta.severity)
             after = new.severity.get(meta.id, meta.severity)
             if after < before:
@@ -1215,12 +1217,11 @@ def weakened(
                         f"{meta.id} lowered from {before.value} to {after.value}",
                     )
                 )
-    enabled_before = {meta.id for meta in metas if on(old, meta)}
+    # Every rule counts, even one off by default or disabled here: trusted
+    # config may enable it, and repository ignores still apply on top of that.
     known = sorted({meta.id for meta in metas} | NON_WAIVABLE_RULES)
     for i, entry in enumerate(new.ignores):
-        covered = [
-            r for r in known if entry.covers(r) and (r in enabled_before or r not in registry)
-        ]
+        covered = [r for r in known if entry.covers(r)]
         for j, pattern in enumerate(entry.paths):
             uncovered = [
                 r
