@@ -1,0 +1,70 @@
+<?php
+/**
+ * Search results page.
+ *
+ * @var string $title
+ * @var string $query
+ * @var int $page
+ * @var list<array{url: string, title: string, excerpt: string}> $results
+ */
+$esc = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+?>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title><?= $esc($title) ?> | Example</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <header>
+    <h1>Search</h1>
+    <p>Questions? Write to help@example.com or ping @support on chat.</p>
+  </header>
+
+  <form method="get" action="/">
+    <input type="hidden" name="page" value="search">
+    <label for="q">Query</label>
+    <input id="q" name="q" value="<?= $esc($query) ?>">
+    <button type="submit">Search</button>
+  </form>
+
+  <section class="help">
+    <h2>Debugging tips</h2>
+    <p>Use var_dump($x) or dd($x) locally, never in a commit.</p>
+    <pre>
+include $_GET['page'];          // never do this
+extract($_POST);                // or this
+mysql_query("SELECT ...");      // removed in PHP 7
+preg_replace('/(.*)/e', ...);   // removed in PHP 7
+$data = @file_get_contents($f); // hides errors
+    </pre>
+  </section>
+
+  <?php if ($results === []): ?>
+    <p class="empty">No results for &ldquo;<?= $esc($query) ?>&rdquo;.</p>
+  <?php else: ?>
+    <ol class="results" start="<?= ($page - 1) * 20 + 1 ?>">
+      <?php foreach ($results as $result): ?>
+        <li>
+          <a href="<?= $esc($result['url']) ?>"><?= $esc($result['title']) ?></a>
+          <p><?= $esc($result['excerpt']) ?></p>
+        </li>
+      <?php endforeach; ?>
+    </ol>
+
+    <nav class="pager">
+      <?php if ($page > 1): ?>
+        <a href="?page=search&amp;q=<?= rawurlencode($query) ?>&amp;p=<?= $page - 1 ?>">Previous</a>
+      <?php endif; ?>
+      <a href="?page=search&amp;q=<?= rawurlencode($query) ?>&amp;p=<?= $page + 1 ?>">Next</a>
+    </nav>
+  <?php endif; ?>
+
+  <footer>
+    <?php /* dump($results); var_dump($page); */ ?>
+    <p>&copy; <?= date('Y') ?> Example. <a href="/about">About</a></p>
+  </footer>
+</body>
+</html>
