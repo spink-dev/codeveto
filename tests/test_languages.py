@@ -1006,3 +1006,20 @@ def test_new_language_and_class_together(path: str, info: FileInfo) -> None:
 )
 def test_new_class_precedence(path: str, cls: str, why: str) -> None:
     assert _class(path) == cls, why
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "language"),
+    [
+        ("tools/build.command", "echo hi\n", "shell"),
+        (".envrc", "export A=1\n", "shell"),
+        ("web/.envrc", "use flake\n", "shell"),
+        ("SConstruct", "env = Environment()\n", "python"),
+        ("src/SConscript", "Import('env')\n", "python"),
+        ("bin/tool", "#!/usr/bin/env -S uv run --script\nimport os\n", "python"),
+        ("bin/tool", "#!/usr/bin/env zx\nawait $`ls`\n", "javascript"),
+    ],
+)
+def test_files_runtimes_execute_get_their_language(path: str, text: str, language: str) -> None:
+    # Code rules only run on code languages: these files are run as code.
+    assert language_of(path, text=text) == language

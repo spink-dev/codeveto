@@ -148,6 +148,7 @@ _EXTENSIONS: dict[str, str] = {
     ".zsh": "shell",
     ".ksh": "shell",
     ".bats": "shell",
+    ".command": "shell",  # macOS runs it in Terminal on a double click
     ".sql": "sql",
     ".yml": "yaml",
     ".yaml": "yaml",
@@ -249,6 +250,9 @@ _NAMES: dict[str, str] = {
     ".zlogin": "shell",
     ".zlogout": "shell",
     ".kshrc": "shell",
+    ".envrc": "shell",  # direnv sources it on entering the directory
+    "SConstruct": "python",  # SCons runs these as Python
+    "SConscript": "python",
     "Jenkinsfile": "groovy",
     "Rakefile": "ruby",
     "Podfile": "ruby",
@@ -278,12 +282,14 @@ _JSONC = tuple(
 _INTERPRETERS: dict[str, str] = {
     "python": "python",
     "pypy": "python",
+    "uv": "python",  # #!/usr/bin/env -S uv run --script (PEP 723)
     "node": "javascript",
     "nodejs": "javascript",
     "bun": "javascript",
     "deno": "typescript",
     "ts-node": "typescript",
     "tsx": "typescript",
+    "zx": "javascript",
     "sh": "shell",
     "bash": "shell",
     "dash": "shell",
