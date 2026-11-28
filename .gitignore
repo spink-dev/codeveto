@@ -26,3 +26,7 @@ site/.astro/
 .env.*
 .claude/settings.local.json
 _legacy/
+
+# Agent tooling (local)
+.claude/worktrees/
+.claude/launch.json
