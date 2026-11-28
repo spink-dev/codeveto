@@ -1054,30 +1054,36 @@ def _flags(text: str | None, name: str, pattern: re.Pattern[str]) -> dict[str, l
 
 
 def _werror_weakened(ctx: FileContext) -> Iterator[Hit]:
-    """Warnings-as-errors flags removed or ``-Wno-error`` added in build files."""
+    """Warnings-as-errors flags removed or ``-Wno-error`` added in build files.
+
+    One finding per new line; a flag removed from a line that now carries
+    ``-Wno-error`` is reported once, at that line.
+    """
     if not ctx.old_text:
         return
     name = _basename(ctx.path)
     old_name = _basename(ctx.old_path or ctx.path)
-    old = _flags(ctx.old_text, old_name, _STRICT_FLAGS)
-    new = _flags(ctx.new_text, name, _STRICT_FLAGS)
-    for key in sorted(old):
-        lost = len(old[key]) - len(new.get(key, []))
-        if lost <= 0:
-            continue
-        removed = [n for n in old[key] if n in ctx.removed_lines]
-        line = _added_line_with(ctx, (key,))
-        message = f"Warnings-as-errors setting {key} removed or turned off"
-        if line is not None:
-            yield Hit(line, message=message)
-        elif removed:
-            yield Hit(removed[0], side=Side.OLD, message=message)
+    hits: dict[tuple[str, int], str] = {}
     old_loose = _flags(ctx.old_text, old_name, _LOOSE_FLAGS)
     for key, lines in sorted(_flags(ctx.new_text, name, _LOOSE_FLAGS).items()):
         if len(lines) > len(old_loose.get(key, [])):
             line = next((n for n in lines if n in ctx.added_lines), None)
             if line is not None:
-                yield Hit(line, message=f"Warnings-as-errors switched off with {key}")
+                hits.setdefault(("new", line), f"Warnings-as-errors switched off with {key}")
+    old = _flags(ctx.old_text, old_name, _STRICT_FLAGS)
+    new = _flags(ctx.new_text, name, _STRICT_FLAGS)
+    for key in sorted(old):
+        if len(old[key]) <= len(new.get(key, [])):
+            continue
+        message = f"Warnings-as-errors setting {key} removed or turned off"
+        line = _added_line_with(ctx, (key,))
+        removed = [n for n in old[key] if n in ctx.removed_lines]
+        if line is not None:
+            hits.setdefault(("new", line), message)
+        elif removed and not hits:
+            hits.setdefault(("old", removed[0]), message)
+    for (side, line), message in sorted(hits.items()):
+        yield Hit(line, side=Side.OLD if side == "old" else Side.NEW, message=message)
 
 
 _PHPSTAN_FILES = frozenset({"phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"})

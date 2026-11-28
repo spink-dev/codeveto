@@ -1587,7 +1587,7 @@ _NEW_SHAPES: dict[str, _ShapeRules] = {
         asserts=_RB_ASSERTS,
         titles=(
             re.compile(
-                _RB_WORD + r"(?:it|specify|example|scenario|test|its)"
+                _RB_WORD + r"(?:[fx]?(?:it|specify|example|scenario)|test|its)"
                 r"(?:[ \t]{1,4}|[ \t]{0,4}\([ \t]{0,4})(?P<q>[\"'])"
             ),
         ),
@@ -1632,7 +1632,7 @@ _NEW_SHAPES: dict[str, _ShapeRules] = {
             re.compile(r"(?<![\w.])(?:expect|intercept)\s{0,4}[(\[]"),
         ),
         titles=(
-            re.compile(r"(?<![\w.])test\s{0,4}\(\s{0,4}(?P<q>\")"),
+            re.compile(r"(?<![\w.])(?:test|ignore)\s{0,4}\(\s{0,4}(?P<q>\")"),
             re.compile(r"(?<![\w.])(?:it|they)[ \t]{1,4}(?:should|must|can)[ \t]{1,4}(?P<q>\")"),
             re.compile(r"^\s{0,40}(?P<q>\")[^\n]{0,300}?\"\s{0,4}in\s{0,4}\{"),
         ),

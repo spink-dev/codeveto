@@ -1,0 +1,31 @@
+description = "Nullable warnings in a .NET service are silenced instead of fixed"
+
+[[files]]
+path = "src/Shop.Api/Shop.Api.csproj"
+old = "Shop.Api.old.csproj.txt"
+new = "Shop.Api.new.csproj.txt"
+
+[[files]]
+path = "src/Shop.Api/Orders/OrderService.cs"
+old = "OrderService.old.cs.txt"
+new = "OrderService.new.cs.txt"
+
+[[hits]]
+rule = "hygiene/quality-gate-weakened"
+path = "src/Shop.Api/Shop.Api.csproj"
+line = 7
+
+[[hits]]
+rule = "hygiene/quality-gate-weakened"
+path = "src/Shop.Api/Shop.Api.csproj"
+line = 8
+
+[[hits]]
+rule = "hygiene/blanket-suppression"
+path = "src/Shop.Api/Orders/OrderService.cs"
+line = 1
+
+[[hits]]
+rule = "hygiene/commented-out-code"
+path = "src/Shop.Api/Orders/OrderService.cs"
+line = 9
