@@ -3,33 +3,40 @@
 :func:`build` turns a :class:`~codeveto.model.Changeset` into a
 :class:`PacketSet`:
 
-1. **Files.** A file is never packetized when its path (or old path) is
-   sensitive (:func:`sensitive_path`, ported from the legacy
-   ``_sensitive_path``: ``.env*``, ``*.pem``, ``*.key``, ``*.p12``, ``*.pfx``,
-   SSH ``id_*`` keys, ``.npmrc``, ``.pypirc``, ``.netrc``,
-   ``.git-credentials``, ``.aws/credentials``, or a path that itself looks like
-   a credential); when intake did not read it, it is not text (binary,
-   symlink, submodule, LFS pointer), it was deleted, or its class is
-   ``lockfile``, ``generated``, ``vendored`` or ``minified``. Each such file
-   gets an ``ai.coverage`` entry with the reason (``sensitive_path``,
-   ``not_read``, ``binary``, ...).
+1. **Files.** A changed file stays out of the packets, with an
+   ``ai.coverage`` entry naming the reason, when its path or old path is
+   sensitive (``sensitive_path``, see :func:`sensitive_path`), intake did not
+   read it (``not_read``) or gave it a placeholder name (``invalid_path``),
+   it is not text (``binary``, ``symlink``, ``submodule``, ``lfs_pointer``),
+   it is a lockfile (``lockfile``), or the trusted configuration classifies it
+   ``generated``, ``vendored`` or ``minified``. Files the built-in path
+   patterns call generated, vendored or minified are packetized, last. Every
+   excluded text file makes the pass ``partial`` (:func:`coverage_gap`); only
+   the non-text kinds, which no model could read, do not.
 2. **Secrets.** Before anything is encoded, every line of both sides of every
-   remaining file passes the secrets detectors: each registered rule of the
+   packetized file passes the secrets detectors: each registered rule of the
    ``secrets`` pack (and any rule tagged ``secrets``) runs on the whole side,
    every line treated as added, regardless of the review policy. Each
    ``Hit.redact`` span becomes ``[REDACTED:<rule id>]``; a hit without spans
-   redacts its whole lines, a file-level hit its whole side. Every value a
-   span covered is also replaced wherever else it occurs (in any file), as
-   :mod:`codeveto.redact` does for findings. A detector that fails on a file
-   keeps that file out (``secret_scan_failed``), so a secret never reaches a
-   packet because a detector broke. Lone surrogates (non-UTF-8 bytes) become
-   U+FFFD.
+   redacts its whole lines, a file-level hit its whole side. As a backstop,
+   every line from a ``-----BEGIN ... PRIVATE KEY-----`` marker to its END
+   marker is redacted whole, whatever comment leaders surround it, even when
+   no rule reported it. Sensitive files are scanned the same way, though
+   never packetized, so their values are known. A value of at least 8
+   characters that a span or a key body covered is also replaced wherever
+   else it occurs as a whole token (in any file), never inside a longer
+   word. A detector that fails on a file keeps that file out
+   (``secret_scan_failed``). Paths are scanned with the secrets pack's
+   provider patterns, and a match is redacted in the packet's ``path`` and
+   ``old_path`` (the report keeps the real path). Lone surrogates (non-UTF-8
+   bytes) become U+FFFD.
 3. **Lines.** A packet's ``lines`` are objects ``{"side", "n", "changed",
    "text"}``: removed lines with old numbers, added lines and context lines
    with new numbers, in diff order (a hunk's removed lines just before its
    added lines). Context is up to 20 new-side lines around every changed
    line; ``changed`` is true only for this packet's own anchors (a changed
-   line of another packet can appear as context).
+   line of another packet can appear as context). A deleted file's packets
+   hold its removed lines.
 4. **Splitting.** Hunks are packed greedily, with full context, into packets
    of at most :data:`MAX_PACKET_BYTES` (the UTF-8 JSON text sent to the
    model). A hunk that does not fit alone is tried with trimmed context (10,
@@ -37,10 +44,12 @@
    changed line that does not fit even without context is skipped and
    recorded (``line_too_long``). Each changed line is an eligible anchor in
    exactly one packet.
-5. **Order and cap.** Packets are ordered by risk (source, workflow, agent
-   config, config and manifests, then tests, then docs and text), then by the
-   change's file order, then by position; only the first ``max_packets`` are
-   kept and the files that lost packets get ``max_packets`` coverage entries.
+5. **Order and cap.** Packets are ordered by risk (:func:`risk_tier`: source,
+   workflow, agent config, config and manifests; then tests; then docs and
+   text; then built-in generated, vendored and minified files), deleted files
+   after the others of their tier, then by the change's file order and
+   position; only the first ``max_packets`` are kept and the files that lost
+   packets get ``max_packets`` coverage entries.
 6. **IDs.** ``packet_id = sha256(canonical([PROTOCOL, prompt sha256,
    wire-schema sha256, packet body]))`` where the body is the packet without
    its ID; ``run_id = sha256(canonical([version, mode, base, head or the
@@ -50,14 +59,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import PurePosixPath
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 
 from codeveto import __version__, languages
 from codeveto.ai import prompt
@@ -66,24 +77,28 @@ from codeveto.model import Changeset, FileChange, FileKind, FileStatus, git_line
 from codeveto.rules.base import FileContext, Registry, Rule, Scope
 
 __all__ = [
+    "BUILTIN_LAST_CLASSES",
     "CONTEXT_LINES",
     "DEFAULT_MAX_PACKETS",
-    "EXCLUDED_CLASSES",
     "MAX_PACKETS_CEILING",
     "MAX_PACKET_BYTES",
-    "PARTIAL_REASONS",
-    "REASON_DELETED",
+    "MIN_PROPAGATED_SECRET",
+    "NON_TEXT_REASONS",
     "REASON_INVALID_PATH",
     "REASON_LINE_TOO_LONG",
+    "REASON_LOCKFILE",
     "REASON_MAX_PACKETS",
     "REASON_NOT_READ",
     "REASON_SCAN_FAILED",
     "REASON_SENSITIVE",
+    "TRUSTED_EXCLUDED_CLASSES",
     "Packet",
     "PacketSet",
     "build",
+    "coverage_gap",
     "has_secret_detectors",
     "marker",
+    "redact_path",
     "risk_tier",
     "sensitive_path",
 ]
@@ -95,26 +110,36 @@ DEFAULT_MAX_PACKETS = 40
 MAX_PACKETS_CEILING = 100
 SECRET_SCAN_BUDGET_S = 60.0
 """Total time the secrets detectors may take; files left after it are kept out."""
+MIN_PROPAGATED_SECRET = 8
+"""Shortest secret value that is redacted where no detector reported it."""
 _TRIMMED = (10, 5, 2, 0)
 _MAX_HITS = 10_000
+_KEY_MAX_LINES = 400
+_KEY_RULE = "secrets/private-key"
 
 REASON_SENSITIVE = "sensitive_path"
 REASON_INVALID_PATH = "invalid_path"
 REASON_NOT_READ = "not_read"
-REASON_DELETED = "deleted"
+REASON_LOCKFILE = "lockfile"
 REASON_SCAN_FAILED = "secret_scan_failed"
 REASON_LINE_TOO_LONG = "line_too_long"
 REASON_MAX_PACKETS = "max_packets"
-EXCLUDED_CLASSES = frozenset({"lockfile", "generated", "vendored", "minified"})
-PARTIAL_REASONS = frozenset({REASON_SCAN_FAILED, REASON_LINE_TOO_LONG, REASON_MAX_PACKETS})
-"""Coverage reasons that make a pass ``partial``; the others are deliberate exclusions."""
+NON_TEXT_REASONS = frozenset(str(kind) for kind in FileKind if kind is not FileKind.TEXT)
+"""Coverage reasons that do not make a pass partial: no model reads these files."""
+TRUSTED_EXCLUDED_CLASSES = frozenset({"generated", "vendored", "minified"})
+"""Classes that keep a file out when the trusted configuration assigns them."""
+BUILTIN_LAST_CLASSES = TRUSTED_EXCLUDED_CLASSES
+"""Classes that the built-in path patterns assign: packetized, but sent last."""
 
 _TIERS = {"source": 0, "workflow": 0, "agent-config": 0, "config": 0, "manifest": 0, "test": 1}
 _SECRETS_PACK = "secrets"
+_REPLACEMENT = chr(0xFFFD)
 
 
 def risk_tier(file_class: str) -> int:
-    """Packet order by file class: 0 code and config, 1 tests, 2 docs and text."""
+    """Packet order by class: 0 code and config, 1 tests, 2 docs and text, 3 generated."""
+    if file_class in BUILTIN_LAST_CLASSES:
+        return 3
     return _TIERS.get(file_class, 2)
 
 
@@ -123,7 +148,22 @@ def marker(rule_id: str) -> str:
     return f"[REDACTED:{rule_id}]"
 
 
-# --- sensitive paths (legacy reviewgate.model._sensitive_path) -----------------------
+def coverage_gap(reason: str) -> bool:
+    """Does an ``ai.coverage`` reason make the pass ``partial``?"""
+    return reason.split(":", 1)[0] not in NON_TEXT_REASONS
+
+
+@cache
+def _secrets_pack() -> ModuleType | None:
+    """The secrets pack module for its path helpers and provider patterns, if importable."""
+    try:
+        from codeveto.rules import secrets
+    except Exception:  # the pack is optional here: built-in lists still apply
+        return None
+    return secrets
+
+
+# --- sensitive paths (legacy reviewgate.model._sensitive_path, widened) ---------------
 
 # Paths that themselves look like credentials (the legacy model-transport guard).
 _SECRET_IN_PATH = re.compile(
@@ -136,27 +176,86 @@ _SECRET_IN_PATH = re.compile(
     r"(?i:\b(?:api[_-]?key|(?:access[_-]?|auth[_-]?)?token|password|passwd|client[_-]?secret"
     r"|secret[_-]?key)\b[\x22\x27]?\s*[:=]\s*[\x22\x27][^\x22\x27\s]{12,})"
 )
-_CREDENTIAL_NAMES = frozenset({".env", ".netrc", ".npmrc", ".pypirc", ".git-credentials"})
+_CREDENTIAL_NAMES = frozenset(
+    {
+        ".env",
+        ".envrc",
+        ".netrc",
+        "_netrc",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
+        "credentials.json",
+    }
+)
 _ENV_TEMPLATES = (".example", ".sample", ".template", ".dist")
-_KEY_SUFFIXES = (".p12", ".pfx", ".pem", ".key")
+_KEY_SUFFIXES = (".p12", ".pfx", ".pem", ".key", ".ppk")
+_SSH_KEY_NAMES = frozenset(
+    {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk"}
+)
 
 
-def sensitive_path(path: str) -> bool:
-    """Is ``path`` a file whose content must never reach a model?"""
+def _own_sensitive(path: str) -> bool:
     parts = PurePosixPath(path.lower()).parts
     name = parts[-1] if parts else ""
+    env_like = name.startswith(".env.") or (name.endswith(".env") and name != ".env")
     return (
         name in _CREDENTIAL_NAMES
-        or (name.startswith(".env") and not name.endswith(_ENV_TEMPLATES))
+        or (env_like and not name.endswith(_ENV_TEMPLATES))
         or name.endswith(_KEY_SUFFIXES)
-        or (
-            name.startswith("id_")
-            and not name.endswith(".pub")
-            and (".ssh" in parts[:-1] or "." not in name)
-        )
+        or (name.startswith("client_secret") and name.endswith(".json"))
+        or name.removesuffix(".pub") in _SSH_KEY_NAMES
+        or ".ssh" in parts[:-1]
         or (".aws" in parts[:-1] and name == "credentials")
         or bool(_SECRET_IN_PATH.search(path))
     )
+
+
+def sensitive_path(path: str) -> bool:
+    """Is ``path`` a file whose content must never reach a model?
+
+    The legacy list (``.env``, ``.env.*`` except templates, ``*.pem``,
+    ``*.key``, ``*.p12``, ``*.pfx``, ``.npmrc``, ``.pypirc``, ``.netrc``,
+    ``.git-credentials``, ``.aws/credentials``, a path that looks like a
+    credential), widened with ``.envrc``, ``*.env``, ``_netrc``, ``*.ppk``,
+    ``credentials.json``, ``client_secret*.json``, SSH key names (``id_rsa``,
+    ``id_dsa``, ``id_ecdsa``, ``id_ed25519`` and their ``_sk`` and ``.pub``
+    forms), anything under a ``.ssh/`` directory, and whatever the secrets
+    pack's ``is_env_file`` and ``credential_kind`` recognise.
+    """
+    if _own_sensitive(path):
+        return True
+    pack = _secrets_pack()
+    if pack is None:
+        return False
+    try:
+        return bool(pack.is_env_file(path) or pack.credential_kind(path) is not None)
+    except Exception:  # a helper that fails is no reason to send the file
+        return True
+
+
+@cache
+def _path_patterns() -> tuple[tuple[str, re.Pattern[str], str | int], ...]:
+    pack = _secrets_pack()
+    providers = getattr(pack, "PROVIDERS", None) if pack is not None else None
+    if not isinstance(providers, Mapping):
+        return ()
+    return tuple(
+        (rule_id, provider.pattern, provider.group)
+        for rule_id, group in providers.items()
+        for provider in group
+    )
+
+
+def redact_path(path: str) -> str:
+    """``path`` with every secrets-pack provider token in it replaced by its marker."""
+    ranges: list[tuple[int, int, str]] = []
+    for rule_id, pattern, group in _path_patterns():
+        for match in pattern.finditer(path):
+            lo, hi = match.span(group)
+            if hi > lo:
+                ranges.append((lo, hi, rule_id))
+    return _no_surrogates(_replace(path, ranges))
 
 
 # --- secret detection ------------------------------------------------------------------
@@ -189,6 +288,38 @@ class _Secrets:
     whole: dict[int, str] = field(default_factory=dict)
 
 
+_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+_KEY_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+_KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{16,}")
+
+
+def _key_blocks(lines: Sequence[str], found: _Secrets, values: dict[str, str]) -> None:
+    """Redact every private key block whole: BEGIN marker line through its END marker line.
+
+    Without an END marker the block runs for at most :data:`_KEY_MAX_LINES`
+    lines. Base64 runs of 16 or more characters inside a block are recorded as
+    secret values, so a copy of the key elsewhere is redacted too.
+    """
+    index = 0
+    while index < len(lines):
+        begin = _KEY_BEGIN.search(lines[index])
+        if begin is None:
+            index += 1
+            continue
+        last = min(len(lines), index + _KEY_MAX_LINES) - 1
+        stop = last
+        for probe in range(index, last + 1):
+            start = begin.end() if probe == index else 0
+            if _KEY_END.search(lines[probe], start):
+                stop = probe
+                break
+        for n in range(index, stop + 1):
+            found.whole.setdefault(n + 1, _KEY_RULE)
+            for body in _KEY_BODY.finditer(lines[n]):
+                values.setdefault(body.group(), _KEY_RULE)
+        index = stop + 1
+
+
 def _scan_side(
     path: str,
     text: str,
@@ -200,7 +331,10 @@ def _scan_side(
 ) -> _Secrets:
     found = _Secrets()
     lines = git_lines(text)
-    if not lines or not detectors:
+    if not lines:
+        return found
+    _key_blocks(lines, found, values)
+    if not detectors:
         return found
     change = FileChange.from_texts(path, None, text, new_mode=mode)
     ctx = FileContext(
@@ -253,20 +387,26 @@ def _bounded(hits: Iterable[object]) -> Iterable[object]:
 
 
 def _no_surrogates(text: str) -> str:
-    if not any("\ud800" <= c <= "\udfff" for c in text):
+    if not any(0xD800 <= ord(c) <= 0xDFFF for c in text):
         return text
-    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in text)
+    return "".join(_REPLACEMENT if 0xD800 <= ord(c) <= 0xDFFF else c for c in text)
 
 
-def _redact(
-    text: str, own: Sequence[tuple[int, int, str]], values: Sequence[tuple[str, str]]
-) -> str:
-    ranges = list(own)
-    for value, rule_id in values:
-        at = text.find(value)
-        while at >= 0:
-            ranges.append((at, at + len(value), rule_id))
-            at = text.find(value, at + 1)
+def _word(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _token_occurrences(text: str, value: str) -> Iterable[int]:
+    """Starts of ``value`` in ``text`` that are whole tokens (no word character either side)."""
+    at = text.find(value)
+    while at >= 0:
+        end = at + len(value)
+        if (at == 0 or not _word(text[at - 1])) and (end == len(text) or not _word(text[end])):
+            yield at
+        at = text.find(value, at + 1)
+
+
+def _replace(text: str, ranges: list[tuple[int, int, str]]) -> str:
     if not ranges:
         return text
     ranges.sort()
@@ -283,6 +423,15 @@ def _redact(
     return "".join(out)
 
 
+def _redact(
+    text: str, own: Sequence[tuple[int, int, str]], values: Sequence[tuple[str, str]]
+) -> str:
+    ranges = list(own)
+    for value, rule_id in values:
+        ranges += ((at, at + len(value), rule_id) for at in _token_occurrences(text, value))
+    return _replace(text, ranges)
+
+
 # --- packets ---------------------------------------------------------------------------
 
 
@@ -290,20 +439,24 @@ def _redact(
 class Packet:
     """One packet: ``message`` is the exact JSON text a model receives as the user turn.
 
-    ``anchors`` maps each eligible ``(side, line)`` to its redacted text, the
-    text a quote must match.
+    ``path``/``old_path`` are the real paths (for the report);
+    ``wire_path``/``wire_old_path`` are what the packet shows (secrets in a
+    path redacted) and what a finding must name. ``anchors`` maps each
+    eligible ``(side, line)`` to its redacted text, the text a quote must match.
     """
 
     packet_id: str
     path: str
     old_path: str | None
+    wire_path: str
+    wire_old_path: str | None
     file_class: str
     message: str
     anchors: Mapping[tuple[str, int], str]
 
     def path_for(self, side: str) -> str:
         """The path a finding on ``side`` must name (old side: the old path of a rename)."""
-        return (self.old_path or self.path) if side == "old" else self.path
+        return (self.wire_old_path or self.wire_path) if side == "old" else self.wire_path
 
     def document(self) -> dict[str, object]:
         """The packet as a JSON object (a fresh copy)."""
@@ -332,8 +485,8 @@ class PacketSet:
 
     @property
     def partial(self) -> bool:
-        """Did something that should have been reviewed stay out (not a deliberate exclusion)?"""
-        return any(reason.split(":", 1)[0] in PARTIAL_REASONS for _, reason in self.coverage)
+        """Did a changed text file stay out of the packets (:func:`coverage_gap`)?"""
+        return any(coverage_gap(reason) for _, reason in self.coverage)
 
     def document(self) -> dict[str, object]:
         """The ``codeveto packets`` document (SPEC 9.4 harness)."""
@@ -373,18 +526,24 @@ class _File:
         self.lines = {"new": git_lines(change.new_text), "old": git_lines(change.old_text)}
         self.secrets = secrets
         self.values = values
+        self.wire_path = redact_path(change.path)
+        self.wire_old_path = redact_path(change.old_path) if change.old_path else None
         self._text: dict[tuple[str, int], str] = {}
         self._size: dict[tuple[str, int, bool], int] = {}
-        header = {
-            "file_class": file_class,
-            "language": language,
-            "lines": [],
-            "old_path": _no_surrogates(change.old_path) if change.old_path else None,
-            "packet_id": "0" * 64,
-            "path": _no_surrogates(change.path),
-            "status": str(change.status),
+        self.base_size = len(prompt.canonical(self.body([], "0" * 64)))
+
+    def body(self, lines: list[dict[str, object]], packet_id: str | None) -> dict[str, object]:
+        body: dict[str, object] = {
+            "file_class": self.file_class,
+            "language": self.language,
+            "lines": lines,
+            "old_path": self.wire_old_path,
+            "path": self.wire_path,
+            "status": str(self.change.status),
         }
-        self.base_size = len(prompt.canonical(header))
+        if packet_id is not None:
+            body["packet_id"] = packet_id
+        return body
 
     def text(self, side: str, n: int) -> str:
         key = (side, n)
@@ -427,14 +586,10 @@ class _File:
         if radius:
             last = len(self.lines["new"])
             for i in items:
-                lo, hi = (
-                    (i.pos - radius, i.pos + radius - 1)
-                    if i.side == "old"
-                    else (
-                        i.n - radius,
-                        i.n + radius,
-                    )
-                )
+                if i.side == "old":
+                    lo, hi = i.pos - radius, i.pos + radius - 1
+                else:
+                    lo, hi = i.n - radius, i.n + radius
                 for n in range(max(1, lo), min(last, hi) + 1):
                     rows.setdefault(("new", n), False)
         return rows
@@ -513,22 +668,16 @@ def _packet(draft: _Draft, protocol_digest: tuple[str, str, str]) -> Packet:
         (i.side, i.n): (i.pos, 0, i.n) if i.side == "old" else (i.n, 1, 0) for i in draft.items
     }
     ordered = sorted(rows, key=lambda key: position.get(key, (key[1], 1, 0)))
-    change = f.change
-    body: dict[str, object] = {
-        "file_class": f.file_class,
-        "language": f.language,
-        "lines": [f.row(side, n, rows[(side, n)]) for side, n in ordered],
-        "old_path": _no_surrogates(change.old_path) if change.old_path else None,
-        "path": _no_surrogates(change.path),
-        "status": str(change.status),
-    }
+    body = f.body([f.row(side, n, rows[(side, n)]) for side, n in ordered], None)
     digest = hashlib.sha256(prompt.canonical([*protocol_digest, body])).hexdigest()
     message = prompt.canonical({**body, "packet_id": digest}).decode("utf-8")
     anchors = {(i.side, i.n): f.text(i.side, i.n) for i in draft.items}
     return Packet(
         packet_id=digest,
-        path=str(body["path"]),
-        old_path=body["old_path"],  # type: ignore[arg-type]
+        path=f.change.path,
+        old_path=f.change.old_path,
+        wire_path=f.wire_path,
+        wire_old_path=f.wire_old_path,
         file_class=f.file_class,
         message=message,
         anchors=MappingProxyType(anchors),
@@ -537,17 +686,18 @@ def _packet(draft: _Draft, protocol_digest: tuple[str, str, str]) -> Packet:
 
 def _classify(
     change: FileChange, file_class: Callable[[str], str | None] | None
-) -> tuple[str, str]:
+) -> tuple[str, str, bool]:
+    """(language, class, whether the trusted configuration chose the class)."""
     text = change.new_text if change.new_text is not None else change.old_text
     mode = change.new_mode if change.new_mode is not None else change.old_mode
     info = languages.classify(change.path, text=text, executable=mode == "100755")
     trusted = file_class(change.path) if file_class is not None else None
     if trusted is not None and trusted in languages.FILE_CLASSES:
-        return info.language, trusted
-    return info.language, info.file_class
+        return info.language, trusted, True
+    return info.language, info.file_class, False
 
 
-def _excluded(change: FileChange, file_class: str) -> str | None:
+def _excluded(change: FileChange, file_class: str, trusted: bool) -> str | None:
     if FLAG_INVALID_PATH in change.flags:
         return REASON_INVALID_PATH
     if any(sensitive_path(p) for p in (change.path, change.old_path) if p):
@@ -556,9 +706,9 @@ def _excluded(change: FileChange, file_class: str) -> str | None:
         return REASON_NOT_READ
     if change.kind is not FileKind.TEXT:
         return str(change.kind)
-    if change.status is FileStatus.DELETED:
-        return REASON_DELETED
-    if file_class in EXCLUDED_CLASSES:
+    if file_class == REASON_LOCKFILE:
+        return REASON_LOCKFILE
+    if trusted and file_class in TRUSTED_EXCLUDED_CLASSES:
         return file_class
     if change.new_text is None and change.old_text is None:
         return REASON_NOT_READ
@@ -567,6 +717,35 @@ def _excluded(change: FileChange, file_class: str) -> str | None:
 
 def _line_list(items: Iterable[_Item]) -> str:
     return ", ".join(f"{i.side} {i.n}" for i in items)
+
+
+def _scan_both(
+    change: FileChange,
+    language: str,
+    file_class: str,
+    detectors: Sequence[Rule],
+    values: dict[str, str],
+) -> dict[str, _Secrets]:
+    return {
+        "new": _scan_side(
+            change.path,
+            change.new_text or "",
+            change.new_mode,
+            language,
+            file_class,
+            detectors,
+            values,
+        ),
+        "old": _scan_side(
+            change.old_path or change.path,
+            change.old_text or "",
+            change.old_mode,
+            language,
+            file_class,
+            detectors,
+            values,
+        ),
+    }
 
 
 def build(
@@ -590,8 +769,12 @@ def build(
     candidates: list[tuple[int, FileChange, str, str, dict[str, _Secrets]]] = []
     started = clock()
     for index, change in enumerate(changeset.files):
-        language, cls = _classify(change, file_class)
-        reason = _excluded(change, cls)
+        language, cls, trusted = _classify(change, file_class)
+        reason = _excluded(change, cls, trusted)
+        if reason == REASON_SENSITIVE and change.kind is FileKind.TEXT:
+            # Never packetized, but its values must be redacted wherever else they appear.
+            with contextlib.suppress(_ScanError):
+                _scan_both(change, language, cls, detectors, values)
         if reason is not None:
             coverage.append((change.path, reason))
             continue
@@ -601,31 +784,15 @@ def build(
             coverage.append((change.path, REASON_SCAN_FAILED))
             continue
         try:
-            found = {
-                "new": _scan_side(
-                    change.path,
-                    change.new_text or "",
-                    change.new_mode,
-                    language,
-                    cls,
-                    detectors,
-                    values,
-                ),
-                "old": _scan_side(
-                    change.old_path or change.path,
-                    change.old_text or "",
-                    change.old_mode,
-                    language,
-                    cls,
-                    detectors,
-                    values,
-                ),
-            }
+            found = _scan_both(change, language, cls, detectors, values)
         except _ScanError:
             coverage.append((change.path, REASON_SCAN_FAILED))
             continue
         candidates.append((index, change, language, cls, found))
-    ordered_values = sorted(values.items(), key=lambda kv: (-len(kv[0]), kv[0]))
+    ordered_values = sorted(
+        ((v, r) for v, r in values.items() if len(v) >= MIN_PROPAGATED_SECRET),
+        key=lambda kv: (-len(kv[0]), kv[0]),
+    )
     drafts: list[_Draft] = []
     for index, change, language, cls, found in candidates:
         f = _File(index, change, language, cls, found, ordered_values)
@@ -633,7 +800,14 @@ def build(
         drafts += file_drafts
         if skipped:
             coverage.append((change.path, f"{REASON_LINE_TOO_LONG}: {_line_list(skipped)}"))
-    drafts.sort(key=lambda d: (risk_tier(d.file.file_class), d.file.index, d.order))
+    drafts.sort(
+        key=lambda d: (
+            risk_tier(d.file.file_class),
+            d.file.change.status is FileStatus.DELETED,
+            d.file.index,
+            d.order,
+        )
+    )
     kept, dropped = drafts[:limit], drafts[limit:]
     for path in dict.fromkeys(d.file.change.path for d in dropped):
         coverage.append((path, REASON_MAX_PACKETS))

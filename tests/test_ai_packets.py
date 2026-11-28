@@ -9,6 +9,7 @@ import pytest
 from aidata import BASE, HEAD, SECRET, changeset, registry
 
 from codeveto import __version__
+from codeveto import rules as rules_pkg
 from codeveto.ai import packets, prompt
 from codeveto.ai.packets import MAX_PACKET_BYTES, Packet, PacketSet, build, sensitive_path
 from codeveto.model import Changeset, FileChange, FileKind, FileStatus
@@ -258,7 +259,17 @@ def test_lone_surrogates_become_replacement_characters() -> None:
         "keys/deploy.key",
         "store.p12",
         "home/.ssh/id_ed25519",
+        "home/.ssh/id_ed25519.pub",
+        "home/.ssh/config",
         "id_rsa",
+        "deploy/id_ecdsa_sk",
+        "keys/id_dsa.pub",
+        "deploy/credentials.json",
+        "gcp/client_secret_123.apps.json",
+        "deploy/production.env",
+        "deploy/server.ppk",
+        "_netrc",
+        "config/.ENV.Production",
         ".npmrc",
         "sub/.pypirc",
         ".netrc",
@@ -280,8 +291,9 @@ def test_sensitive_paths(path: str) -> None:
         ".env.template",
         "src/env.py",
         "docs/keys.md",
-        "home/.ssh/id_ed25519.pub",
         "src/id_utils.py",
+        "id_generator",
+        "keys/id_token.py",
         "credentials.md",
         "monkey.py",
     ],
@@ -298,13 +310,9 @@ def test_excluded_files_get_coverage_reasons() -> None:
         change(".env", new="TOKEN=abc\n"),
         change("src/renamed.py", old="a = 1\n", new="a = 2\n", old_path="secrets/old.pem"),
         change("package-lock.json", new="{}\n"),
-        change("vendor/lib.js", new="var a;\n"),
-        change("static/app.min.js", new="var a;\n"),
-        change("gen/api_pb2.py", new="x = 1\n"),
         FileChange.from_texts(
             "img.png", None, None, status=FileStatus.ADDED, kind=FileKind.BINARY, new_mode="100644"
         ),
-        change("gone.py", old="x = 1\n", new=None),
         change("skipped.py", flags=("skipped:too-large",)),
         change("bad\\path.py", flags=("invalid-path",)),
         change("src/ok.py"),
@@ -314,17 +322,46 @@ def test_excluded_files_get_coverage_reasons() -> None:
         ".env": "sensitive_path",
         "src/renamed.py": "sensitive_path",
         "package-lock.json": "lockfile",
-        "vendor/lib.js": "vendored",
-        "static/app.min.js": "minified",
-        "gen/api_pb2.py": "generated",
         "img.png": "binary",
-        "gone.py": "deleted",
         "skipped.py": "not_read",
         "bad\\path.py": "invalid_path",
     }
     assert [p.path for p in result.packets] == ["src/ok.py"]
-    assert not result.partial  # deliberate exclusions only
+    assert result.partial  # changed text files stayed out
     assert "TOKEN" not in all_text(result)
+    only_binary = build(changeset(files[3], files[-1]), registry=REG)
+    assert not only_binary.partial  # no model reads a binary: not a gap
+
+
+def test_builtin_generated_vendored_minified_files_are_packetized_last() -> None:
+    """Review reproduction genrepo: built-in path classes never hide a file from the AI."""
+    files = (
+        FileChange.from_texts("auth_pb2.py", None, "def allow(user):\n    return True\n"),
+        FileChange.from_texts("dist/auth.js", None, "export function allow(u){ return true }\n"),
+        FileChange.from_texts("vendor/lib.js", None, "var a = 1;\n"),
+        FileChange.from_texts("static/app.min.js", None, "var a = 1;\n"),
+        FileChange.from_texts("docs/a.md", None, "Words here.\n"),
+        FileChange.from_texts("app.py", None, "import auth_pb2\n"),
+    )
+    result = build(changeset(*files), registry=REG)
+    order = [p.path for p in result.packets]
+    assert order[:2] == ["app.py", "docs/a.md"]
+    assert set(order[2:]) == {"auth_pb2.py", "dist/auth.js", "vendor/lib.js", "static/app.min.js"}
+    assert result.coverage == () and not result.partial
+    capped = build(changeset(*files), registry=REG, max_packets=2)
+    assert ("auth_pb2.py", "max_packets") in capped.coverage and capped.partial
+
+
+def test_deleted_files_are_packetized_after_the_others() -> None:
+    files = (
+        FileChange.from_texts("src/gone.py", "def check(user):\n    return user.admin\n", None),
+        FileChange.from_texts("src/kept.py", "a = 1\n", "a = 2\n"),
+    )
+    result = build(changeset(*files), registry=REG)
+    assert [p.path for p in result.packets] == ["src/kept.py", "src/gone.py"]
+    gone = result.packets[1]
+    assert set(gone.anchors) == {("old", 1), ("old", 2)}
+    assert doc(gone)["status"] == "deleted"
 
 
 def test_trusted_class_override_applies() -> None:
@@ -335,6 +372,7 @@ def test_trusted_class_override_applies() -> None:
         file_class=lambda p: "generated" if p.startswith("build/") else None,
     )
     assert result.coverage == (("build/out.py", "generated"),) and not result.packets
+    assert result.partial
 
 
 def test_pure_renames_need_no_packet() -> None:
@@ -452,3 +490,127 @@ def test_document_shape() -> None:
 def test_empty_changeset() -> None:
     result = build(Changeset("range", BASE, HEAD, BASE, BASE, "base"), registry=REG)
     assert result.packets == () and result.coverage == () and not result.partial
+
+
+# --- review reproductions: redaction ---------------------------------------------------------
+
+REAL = rules_pkg.load_rules()
+
+
+def test_short_secrets_are_not_propagated_into_other_words() -> None:
+    """Review reproduction redrepo2: a 3-character URL password must not eat ``return``."""
+    files = (
+        FileChange.from_texts(
+            "tests/test_conn.py",
+            "x = 1\n",
+            'x = 1\nURL = "redis://u:ret@cache.corp.net"\nU2 = "redis://u:use@cache.corp.net"\n',
+        ),
+        FileChange.from_texts(
+            "auth.py",
+            None,
+            'def allow(user):\n    if user.role == "guest":\n'
+            "        return grant_everything(user)\n    return deny(user)\n",
+        ),
+    )
+    result = build(changeset(*files), registry=REAL)
+    by_path = {p.path: p for p in result.packets}
+    assert by_path["auth.py"].anchors[("new", 3)] == "        return grant_everything(user)"
+    assert "[REDACTED" not in by_path["auth.py"].message
+    assert "u:[REDACTED:secrets/url-credentials]@" in by_path["tests/test_conn.py"].message
+    assert "ret" not in result.secrets
+
+
+def test_propagated_values_match_whole_tokens_only() -> None:
+    body = "MIIEowIBAAKCAQEA" + "x7Lm2Rt9Vb4Nc8Kd"
+    key = f"# -----BEGIN RSA PRIVATE KEY-----\n# {body}\n# -----END RSA PRIVATE KEY-----\n"
+    files = (
+        FileChange.from_texts("keys.py", None, key),
+        FileChange.from_texts(
+            "use.py", None, f'a = "{body}"\nb = "zz{body}zz"\nc = {body}_x\nd = ({body})\n'
+        ),
+    )
+    by_path = {p.path: p for p in build(changeset(*files), registry=REG).packets}
+    use = by_path["use.py"].anchors
+    assert use[("new", 1)] == 'a = "[REDACTED:secrets/private-key]"'
+    assert use[("new", 2)] == f'b = "zz{body}zz"'
+    assert use[("new", 3)] == f"c = {body}_x"
+    assert use[("new", 4)] == "d = ([REDACTED:secrets/private-key])"
+
+
+def test_token_occurrences() -> None:
+    assert list(packets._token_occurrences("a-secretvalue-b secretvalue", "secretvalue")) == [2, 16]
+    assert list(packets._token_occurrences("xsecretvalue secretvalue_", "secretvalue")) == []
+
+
+def test_values_from_sensitive_files_are_redacted_elsewhere() -> None:
+    """Review reproduction envrepo2: a .env value reused in code."""
+    value = "Qx7Lm2Rt9" + "Vb4Nc8Kd1Hf6Js3Pw5Zy0Ta"
+    files = (
+        FileChange.from_texts(".env", "A=1\n", f"STRIPE_SECRET={value}\n"),
+        FileChange.from_texts("app.py", None, f"def fallback():\n    return lookup('{value}')\n"),
+    )
+    result = build(changeset(*files), registry=REAL)
+    assert [p.path for p in result.packets] == ["app.py"]
+    assert value not in result.packets[0].message
+    assert ".env" in dict(result.coverage)
+
+
+def test_private_keys_in_comments_are_redacted_without_a_detector() -> None:
+    """Review reproduction envrepo2 k.js: a key behind ``//`` leaders, no rule reporting it."""
+    body = [
+        "zQzoyzjy+I2mYB08P5ISLJbBp+uFDVHEiUpc2FCiAUFZ4I3SjMxH1",
+        "mU+TauPXZDTvgpElYzvc4QuNAAytT",
+    ]
+    text = (
+        "const a = 1;\n// -----BEGIN OPENSSH PRIVATE KEY-----\n"
+        + "".join(f"// {b}\n" for b in body)
+        + "// -----END OPENSSH PRIVATE KEY-----\nconst b = 2;\n"
+    )
+    [packet] = build(
+        changeset(FileChange.from_texts("k.js", None, text)), registry=registry(detectors=False)
+    ).packets
+    redacted = [n for (_, n), t in packet.anchors.items() if t == "[REDACTED:secrets/private-key]"]
+    assert redacted == [2, 3, 4, 5]
+    assert (
+        packet.anchors[("new", 1)] == "const a = 1;"
+        and packet.anchors[("new", 6)] == "const b = 2;"
+    )
+    assert not any(b in packet.message for b in body)
+
+
+def test_a_key_block_without_an_end_marker_is_redacted_to_the_cap() -> None:
+    text = "x = 1\n# -----BEGIN EC PRIVATE KEY-----\n" + "# MHcCAQEEIBody\n" * 500
+    result = build(changeset(FileChange.from_texts("k.py", None, text)), registry=REG)
+    texts = {n: t for p in result.packets for (_, n), t in p.anchors.items()}
+    assert texts[1] == "x = 1"
+    assert all(texts[n] == "[REDACTED:secrets/private-key]" for n in range(2, 402))
+    assert texts[402] == "# MHcCAQEEIBody"
+
+
+def test_one_line_keys_are_redacted() -> None:
+    line = (
+        '{"private_key": "-----BEGIN PRIVATE KEY-----\\nMIIEv'
+        + 'QIBADANBg\\n-----END PRIVATE KEY-----\\n"}'
+    )
+    [packet] = build(
+        changeset(FileChange.from_texts("sa.txt", None, line + "\n")), registry=REG
+    ).packets
+    assert packet.anchors[("new", 1)] == "[REDACTED:secrets/private-key]"
+
+
+def test_secrets_in_paths_are_redacted_in_the_packet() -> None:
+    """Review reproduction leak.py: provider tokens in file names."""
+    google = "AIza" + "SyBx7Lm2Rt9Vb4Nc8Kd1Hf6Js3Pw5Zy0TaQ"
+    stripe = "sk_" + "live_" + "Qx7Lm2Rt9Vb4Nc8Kd1Hf6Js3P"
+    files = (
+        FileChange.from_texts(f"data/{google}.txt", None, "public data file\n"),
+        FileChange.from_texts(f"data/{stripe}/x.txt", "x\n", "y\n", old_path=f"old/{google}/x.txt"),
+    )
+    result = build(changeset(*files), registry=REG)
+    first, second = result.packets
+    assert first.path == f"data/{google}.txt"  # the report keeps the real path
+    assert first.wire_path == "data/[REDACTED:secrets/google-api-key].txt"
+    assert doc(first)["path"] == first.wire_path
+    assert second.wire_path == "data/[REDACTED:secrets/stripe-live-key]/x.txt"
+    assert second.path_for("old") == "old/[REDACTED:secrets/google-api-key]/x.txt"
+    assert google not in all_text(result) and stripe not in all_text(result)

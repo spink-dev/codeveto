@@ -354,3 +354,16 @@ def test_response_level_failures(packet: Packet) -> None:
         assert (verified, error, rejections[0].reason) == ([], "schema", "schema")
     good = verifier.response(packet, answer(packet, finding(packet, "new", 3)))
     assert len(good[0]) == 1 and good[2] is None
+
+
+def test_findings_name_the_redacted_path_and_report_the_real_one() -> None:
+    google = "AIza" + "SyBx7Lm2Rt9Vb4Nc8Kd1Hf6Js3Pw5Zy0TaQ"
+    real = f"data/{google}/calc.py"
+    [p] = build(
+        changeset(FileChange.from_texts(real, None, "total = compute(items)\n")),
+        registry=registry(),
+    ).packets
+    assert p.path == real and google not in p.path_for("new")
+    [v], rejections = check(p, finding(p, "new", 1))
+    assert rejections == [] and v.path == real
+    assert reasons(p, finding(p, "new", 1, path=real)) == ["path_mismatch"]
