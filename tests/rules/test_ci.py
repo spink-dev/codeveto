@@ -163,6 +163,30 @@ def test_secret_echo_through_encoders_counts_only_when_the_last_one_prints() -> 
     assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [11, 12]
 
 
+def test_secret_echo_follows_groups_and_substitutions() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    run = (
+        '( ( echo "$T" ) | base64 ) > t.txt\n'  # 11: nested, the outer group goes to a file
+        '( { echo "$T"; } | base64 )\n'  # 12: printed
+        '{ (echo "$T" > t.txt); echo; } | base64\n'  # 13: the inner redirect counts first
+        'X=$(echo "$T" | base64)\n'  # 14: captured
+        'Y=`echo "$T"`\n'  # 15: captured
+        'curl -H $(echo "$T") https://example.com\n'  # 16: an argument, not printed
+        'echo $(echo "$T")\n'  # 17: printed by the outer echo
+        'echo "$(printf %s "$T" | base64)"\n'  # 18: printed by the outer echo
+        'echo $(echo "$T") > t.txt\n'  # 19: the outer echo goes to a file
+        'eval $(echo "$T")\n'  # 20: unclear, reported
+        'diff <(echo "$T") t.txt\n'  # 21: unclear, reported
+    )
+    assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [12, 17, 18, 20, 21]
+
+
+def test_secret_echo_in_unbalanced_groups_is_reported() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    run = 'case "$1" in\n  a) ;;\nesac\n(echo "$T") > t.txt\n'
+    assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [14]
+
+
 def test_unpinned_action_without_ref_and_with_sha256_object_id() -> None:
     text = (
         "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"

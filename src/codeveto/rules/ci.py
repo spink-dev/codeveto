@@ -18,6 +18,7 @@ import bisect
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 
 from codeveto import lexers
 from codeveto.embedded import Embedded
@@ -322,6 +323,25 @@ class Segment:
     words: tuple[tuple[int, int], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class Group:
+    """A ``( )``/``{ }`` group or ``$( )``/backtick substitution around some segments.
+
+    ``after`` indexes the segment that follows the group's closing (it
+    holds the group's redirections and the separator after it); ``outer``
+    indexes the segment that opens a substitution (the command it is part
+    of). ``kind`` is ``(``, ``{``, ``$(``, a backtick, or ``?`` for a
+    structure that cannot be placed (``<(``, ``f()``, unbalanced groups).
+    """
+
+    kind: str
+    outer: int
+    after: int
+
+
+_UNCLEAR = Group("?", -1, -1)
+
+
 class Script:
     """A ``run:`` script lexed as shell, with ``${{ }}`` expressions held aside.
 
@@ -441,6 +461,55 @@ class Script:
             i += width if sep else 1
         if start < n:
             yield Segment(start, n, "", self._words(start, n))
+
+    def enclosing(self, k: int) -> Group | None:
+        """The innermost group around ``segments[k]``, ``None`` at top level."""
+        return self._groups[k]
+
+    @cached_property
+    def _groups(self) -> tuple[Group | None, ...]:
+        segments = self.segments
+        opened: list[tuple[str, int]] = []  # kind and outer of each group, by id
+        after: list[int] = []
+        stack: list[int] = []  # ids of the groups open at this segment
+        owner: list[int] = []  # the innermost one, -1 at top level
+        unclear = (_UNCLEAR,) * len(segments)
+
+        def push(kind: str, outer: int) -> None:
+            stack.append(len(opened))
+            opened.append((kind, outer))
+            after.append(-1)
+
+        for i, seg in enumerate(segments):
+            words = [self.work[a:b] for a, b in seg.words]
+            if words and words[0] == "}":
+                if not stack or opened[stack[-1]][0] != "{":
+                    return unclear
+                after[stack.pop()] = i
+            for w in words:
+                if w == "{":
+                    push("{", i)
+                elif w not in _PREFIX_WORDS:
+                    break
+            owner.append(stack[-1] if stack else -1)
+            if seg.sep == "(":
+                if self.masked[seg.start : seg.end].rstrip(" \t").endswith("$"):
+                    push("$(", i)
+                else:
+                    push("(" if all(w in _PREFIX_WORDS for w in words) else "?", i)
+            elif seg.sep == ")":
+                if not stack or opened[stack[-1]][0] in ("{", "`"):
+                    return unclear
+                after[stack.pop()] = i + 1
+            elif seg.sep == "`":
+                if stack and opened[stack[-1]][0] == "`":
+                    after[stack.pop()] = i + 1
+                else:
+                    push("`", i)
+        if stack:
+            return unclear
+        groups = [Group(kind, outer, after[g]) for g, (kind, outer) in enumerate(opened)]
+        return tuple(groups[g] if g >= 0 else None for g in owner)
 
 
 _VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]{0,100})|([A-Za-z_][A-Za-z0-9_]{0,100}))")
@@ -941,8 +1010,11 @@ def secret_echo(ctx: FileContext) -> Iterator[Hit]:
     piped, or is piped into an encoder or ``tee`` (``base64``, ``xxd``,
     ``rev`` and the like), which defeats log masking, whose own output is
     neither redirected nor piped into another command (``base64 -d >
-    key.gpg``, ``base64 -d | gpg --import`` print nothing). ``::add-mask::``
-    commands are not reported.
+    key.gpg``, ``base64 -d | gpg --import`` print nothing). A command inside
+    a ``( )`` or ``{ }`` group is judged by the group's output as well; one
+    inside ``$( )`` or backticks only when ``echo``/``printf`` prints the
+    substitution (or it is run as a command). ``::add-mask::`` commands are
+    not reported.
     """
     scripts = _scripts_by_line(ctx)
     for wf in workflows(ctx.yaml):
@@ -958,6 +1030,33 @@ def secret_echo(ctx: FileContext) -> Iterator[Hit]:
                 yield from _secret_echoes(script, tainted)
 
 
+def _group_output(script: Script, segments: Sequence[Segment], k: int) -> int | bool:
+    """Where the output of ``segments[k]``, neither redirected nor piped, goes next.
+
+    ``True``: the job log (top level, or a structure that cannot be placed).
+    ``False``: captured by a substitution that is assigned or passed to a
+    command other than ``echo``/``printf``. Otherwise the index of the
+    segment whose redirections and pipe now apply: the one after the
+    enclosing group, or after the substitution that ``echo``/``printf``
+    prints.
+    """
+    group = script.enclosing(k)
+    if group is None or group.kind == "?":
+        return True
+    if group.kind in ("$(", "`"):
+        outer = segments[group.outer]
+        cmd = command(script, outer)
+        head = script.masked[outer.start : outer.end]
+        word = script.work[slice(*outer.words[-1])] if outer.words and head[-1:].strip() else ""
+        if cmd is None:  # the output is assigned, or is itself the command (then unclear)
+            return not _ASSIGNMENT.match(word)
+        if cmd.name not in ("echo", "printf"):
+            return cmd.name == "eval" or (bool(word) and cmd.index == len(outer.words) - 1)
+        if _stdout_redirected(head):
+            return False
+    return group.after if group.after < len(segments) else True
+
+
 def _reaches_log(script: Script, segments: Sequence[Segment], k: int) -> bool:
     """Does the output of ``segments[k]`` reach the job log, directly or through encoders?"""
     while True:
@@ -965,7 +1064,11 @@ def _reaches_log(script: Script, segments: Sequence[Segment], k: int) -> bool:
         if _stdout_redirected(script.masked[seg.start : seg.end]):
             return False
         if seg.sep != "|":
-            return True
+            out = _group_output(script, segments, k)
+            if isinstance(out, bool):
+                return out
+            k = out
+            continue
         nxt = command(script, segments[k + 1]) if k + 1 < len(segments) else None
         if nxt is None or nxt.name not in _LOGGING_PIPES:
             return False  # a consumer reads it (gpg, docker login), or it is decoded to a file
