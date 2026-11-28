@@ -29,6 +29,22 @@ def test_language_ids_are_the_frozen_set() -> None:
         "shell",
         "dockerfile",
         "sql",
+        "c",
+        "cpp",
+        "objc",
+        "csharp",
+        "scala",
+        "groovy",
+        "swift",
+        "dart",
+        "php",
+        "ruby",
+        "perl",
+        "lua",
+        "r",
+        "elixir",
+        "powershell",
+        "hcl",
         "yaml",
         "json",
         "jsonc",
@@ -121,7 +137,7 @@ def test_extensions(path: str, language: str) -> None:
         ("composer.lock", "json"),
         ("go.mod", "text"),
         ("go.sum", "text"),
-        ("Gemfile", "text"),
+        ("Gemfile", "ruby"),
         ("Gemfile.lock", "text"),
         ("yarn.lock", "text"),
         ("pnpm-lock.yaml", "yaml"),
@@ -177,7 +193,7 @@ def test_jsonc_files(path: str, language: str) -> None:
         ("#!/usr/bin/env ts-node", "typescript"),
         ("#!/usr/bin/env tsx", "typescript"),
         ("#!/bin/dash", "shell"),
-        ("#!/usr/bin/env perl", None),
+        ("#!/usr/bin/env tclsh", None),
         ("#!/usr/bin/env", None),
         ("#!", None),
         ("# not a shebang", None),
@@ -198,7 +214,8 @@ def test_shebang_only_for_paths_without_a_language() -> None:
     assert language_of("bin/tool.js", text="#!/usr/bin/env python3\n") == "javascript"
     assert language_of("Makefile", text="#!/bin/sh\n") == "text"
     assert language_of("notes.txt", text="#!/bin/sh\n") == "text"
-    assert language_of("bin/tool", text="#!/usr/bin/env ruby\n") == "text"
+    assert language_of("bin/tool", text="#!/usr/bin/env tclsh\n") == "text"
+    assert language_of("bin/tool", text="#!/usr/bin/env ruby\n") == "ruby"
     assert language_of("bin/tool") == "text"
 
 
@@ -206,7 +223,8 @@ def test_executable_without_shebang_is_shell() -> None:
     assert language_of("bin/run", text="echo hi\n", executable=True) == "shell"
     assert language_of("bin/run", text="echo hi\n") == "text"
     assert language_of("bin/run.cfg", text="x\n", executable=True) == "text"
-    assert language_of("bin/run", text="#!/usr/bin/env ruby\n", executable=True) == "text"
+    assert language_of("bin/run", text="#!/usr/bin/env tclsh\n", executable=True) == "text"
+    assert language_of("bin/run", text="#!/usr/bin/env ruby\n", executable=True) == "ruby"
     assert language_of("bin/run", executable=True) == "text"
 
 
@@ -570,3 +588,187 @@ def test_test_regions_other_languages_and_empty() -> None:
     assert find_test_regions("python", "def test_x(): pass\n") == ()
     assert find_test_regions("go", None) == ()
     assert find_test_regions("rust", "") == ()
+
+
+# --- Languages added in 0.2.0 (SPEC 14.1) ------------------------------------------------
+
+NEW_LANGUAGES = (
+    "c",
+    "cpp",
+    "objc",
+    "csharp",
+    "scala",
+    "groovy",
+    "swift",
+    "dart",
+    "php",
+    "ruby",
+    "perl",
+    "lua",
+    "r",
+    "elixir",
+    "powershell",
+    "hcl",
+)
+
+_TABLE_EXTENSIONS = {
+    "c": (".c", ".h"),
+    "cpp": (
+        ".cc",
+        ".cpp",
+        ".cxx",
+        ".c++",
+        ".hpp",
+        ".hh",
+        ".hxx",
+        ".h++",
+        ".ipp",
+        ".tpp",
+        ".inl",
+        ".cppm",
+        ".ixx",
+    ),
+    "objc": (".m", ".mm"),
+    "csharp": (".cs", ".csx"),
+    "scala": (".scala", ".sc", ".sbt"),
+    "groovy": (".groovy", ".gvy", ".gy", ".gsh", ".gradle", ".jenkinsfile"),
+    "swift": (".swift",),
+    "dart": (".dart",),
+    "php": (".php", ".phtml"),
+    "ruby": (".rb", ".rake", ".gemspec", ".ru"),
+    "perl": (".pl", ".pm", ".t"),
+    "lua": (".lua", ".rockspec"),
+    "r": (".r", ".R"),
+    "elixir": (".ex", ".exs"),
+    "powershell": (".ps1", ".psm1", ".psd1"),
+    "hcl": (".tf", ".tfvars", ".hcl"),
+}
+
+
+def test_new_languages_are_code_languages() -> None:
+    assert set(NEW_LANGUAGES) == set(_TABLE_EXTENSIONS)
+    assert set(NEW_LANGUAGES) <= CODE_LANGUAGES
+    assert set(NEW_LANGUAGES) <= set(LANGUAGES)
+    assert not set(NEW_LANGUAGES) & CONFIG_LANGUAGES
+
+
+@pytest.mark.parametrize(
+    ("ext", "language"),
+    [(ext, lang) for lang, exts in _TABLE_EXTENSIONS.items() for ext in exts],
+)
+def test_new_extensions(ext: str, language: str) -> None:
+    assert language_of("src/file" + ext) == language
+    assert classify("src/file" + ext) == FileInfo(language, "source")
+
+
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        ("Jenkinsfile", "groovy"),
+        ("ci/Jenkinsfile", "groovy"),
+        ("deploy.jenkinsfile", "groovy"),
+        ("Gemfile", "ruby"),
+        ("Rakefile", "ruby"),
+        ("ios/Podfile", "ruby"),
+        ("fastlane/Fastfile", "ruby"),
+        ("Vagrantfile", "ruby"),
+        ("Brewfile", "ruby"),
+        ("Guardfile", "ruby"),
+        ("Capfile", "ruby"),
+        ("Berksfile", "ruby"),
+        ("Dangerfile", "ruby"),
+        ("config.ru", "ruby"),
+        ("cpanfile", "perl"),
+        ("build.gradle", "groovy"),
+        ("settings.gradle", "groovy"),
+        ("build.gradle.kts", "kotlin"),
+        ("build.sbt", "scala"),
+        # Names and near misses that stay text.
+        ("Gemfile.lock", "text"),
+        ("Podfile.lock", "text"),
+        ("cpanfile.snapshot", "text"),
+        ("Jenkinsfile.prod", "text"),
+        ("jenkinsfile", "text"),
+        ("rakefile.txt", "text"),
+    ],
+)
+def test_new_names(path: str, language: str) -> None:
+    assert language_of(path) == language
+
+
+@pytest.mark.parametrize(
+    ("ext", "language", "why"),
+    [
+        (".h", "c", "C header, not C++ or Objective-C"),
+        (".m", "objc", "Objective-C, not MATLAB"),
+        (".pl", "perl", "Perl, not Prolog"),
+        (".t", "perl", "Perl test, not another tool's transcript"),
+        (".sc", "scala", "Scala script, not SuperCollider"),
+    ],
+)
+def test_extension_clashes(ext: str, language: str, why: str) -> None:
+    assert language_of("lib/x" + ext) == language, why
+
+
+@pytest.mark.parametrize(
+    ("first_line", "language"),
+    [
+        ("#!/usr/bin/env dotnet-script", "csharp"),
+        ("#!/usr/bin/env scala", "scala"),
+        ("#!/usr/bin/env -S scala -save", "scala"),
+        ("#!/usr/bin/env groovy", "groovy"),
+        ("#!/usr/bin/swift", "swift"),
+        ("#!/usr/bin/env swift", "swift"),
+        ("#!/usr/bin/env dart", "dart"),
+        ("#!/usr/bin/php", "php"),
+        ("#!/usr/bin/env php8.2", "php"),
+        ("#!/usr/bin/ruby -w", "ruby"),
+        ("#!/usr/bin/env ruby", "ruby"),
+        ("#!/usr/bin/env ruby3.3", "ruby"),
+        ("#!/usr/bin/env -S ruby --disable-gems", "ruby"),
+        ("#!/usr/bin/perl", "perl"),
+        ("#!/usr/bin/perl -wT", "perl"),
+        ("#!/usr/bin/env perl", "perl"),
+        ("#!/usr/bin/env perl5.36", "perl"),
+        ("#!/usr/bin/env lua", "lua"),
+        ("#!/usr/bin/env lua5.4", "lua"),
+        ("#!/usr/bin/env luajit", "lua"),
+        ("#!/usr/bin/env -S luajit -O3", "lua"),
+        ("#!/usr/bin/env Rscript", "r"),
+        ("#!/usr/lib/R/bin/Rscript --vanilla", "r"),
+        ("#!/usr/bin/env elixir", "elixir"),
+        ("#!/usr/bin/env pwsh", "powershell"),
+        ("#!/usr/bin/env -S pwsh -NoProfile", "powershell"),
+        ("#!/usr/bin/powershell", "powershell"),
+        # Near misses: not in the table.
+        ("#!/usr/bin/env rscript", None),
+        ("#!/usr/bin/env R", None),
+        ("#!/usr/bin/env escript", None),
+        ("#!/usr/bin/env scala-cli", None),
+        ("#!/usr/bin/env dotnet", None),
+        ("#!/usr/bin/env rubyx", None),
+    ],
+)
+def test_new_shebangs(first_line: str, language: str | None) -> None:
+    assert shebang_language(first_line + "\nbody\n") == language
+
+
+def test_new_shebang_scripts_are_source() -> None:
+    assert classify("bin/rails", text="#!/usr/bin/env ruby\nrequire 'x'\n") == FileInfo(
+        "ruby", "source"
+    )
+    assert classify("script/tool", text="#!/usr/bin/env -S perl -w\n") == FileInfo("perl", "source")
+    # A path language still wins over the shebang.
+    assert language_of("tool.py", text="#!/usr/bin/env ruby\n") == "python"
+
+
+@pytest.mark.parametrize("language", NEW_LANGUAGES)
+def test_new_languages_have_no_lexer_yet(language: str) -> None:
+    # Pinned until the F2 lexers land: F2 changes this deliberately.
+    from codeveto import lexers
+
+    assert lexers.family(language) == "none"
+    assert lexers.family(language, "src/file" + _TABLE_EXTENSIONS[language][0]) == "none"
+    result = lexers.lex("x = 1 # comment\n", language)
+    assert result.spans == ()
+    assert not result.partial
