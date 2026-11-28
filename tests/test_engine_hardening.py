@@ -12,7 +12,7 @@ from collections.abc import Iterator
 import pytest
 
 from codeveto.engine import DefaultPolicy, EngineResult, Verdict, review
-from codeveto.model import Changeset, FileChange
+from codeveto.model import Changeset, FileChange, FileKind, FileStatus
 from codeveto.rules import load_rules
 from codeveto.rules.base import (
     LINE_WINDOW_OVERLAP,
@@ -162,3 +162,53 @@ def test_block_comments_inside_a_moved_line_are_ignored_but_code_is_not() -> Non
         changeset = Changeset("range", None, None, None, None, "base", files=(change,))
         findings = review(changeset, registry=reg, policy=DefaultPolicy()).findings
         assert bool(findings) is reported, new_line
+
+
+# --- Coverage: code that no rule read -------------------------------------------------------
+
+
+def _binary(path: str, status: FileStatus = FileStatus.ADDED, **kw: object) -> FileChange:
+    fields: dict[str, object] = {
+        "path": path, "old_path": None, "status": status, "kind": FileKind.BINARY,
+        "old_mode": None if status is FileStatus.ADDED else "100644",
+        "new_mode": None if status is FileStatus.DELETED else "100644",
+        "old_text": None, "new_text": None, "old_size": None, "new_size": None,
+    }  # fmt: skip
+    fields.update(kw)
+    return FileChange(**fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        # A NUL byte made intake read these as binary (their names were missing from
+        # its source list); hygiene/binary-file only noted them and the review was clear.
+        (_binary("lib/tasks/deploy.rake"), "binary content of a ruby file was not reviewed"),
+        (_binary("Dangerfile"), "binary content of a ruby file was not reviewed"),
+        (_binary("tests/setup.bats"), "binary content of a shell file was not reviewed"),
+        (
+            _binary("src/app.py", kind=FileKind.LFS_POINTER),
+            "python file stored in Git LFS was not reviewed",
+        ),
+    ],
+    ids=["rake", "dangerfile", "bats", "lfs-python"],
+)
+def test_binary_or_lfs_content_of_a_code_file_is_never_covered(
+    change: FileChange, reason: str
+) -> None:
+    result = _review(change)
+    [coverage] = result.coverage
+    assert coverage.status.value == "partial" and reason in coverage.reasons
+    assert result.verdict is Verdict.INCOMPLETE
+
+
+def test_binaries_that_hold_no_code_keep_their_coverage() -> None:
+    image = frozenset({"image:png"})
+    for change in (
+        _binary("assets/logo.png", flags=image),
+        _binary("data/blob.bin"),
+        _binary("lib/tasks/deploy.rake", FileStatus.DELETED),
+    ):
+        result = _review(change)
+        assert result.verdict is Verdict.CLEAR, change.path
+        assert all(c.status.value != "partial" for c in result.coverage), change.path
