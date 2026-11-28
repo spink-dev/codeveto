@@ -279,7 +279,7 @@ codeveto packets  <revision flags> [--output FILE]            # harness AI step 
 codeveto verify   <revision flags> --responses FILE            # harness AI step 2
 codeveto mcp      --repo PATH [--anchor OID] [revision flags]  # stdio MCP server
 codeveto hook install|uninstall --pre-commit|--pre-push [--repo PATH] [--force]
-codeveto init github|forgejo [--repo PATH]
+codeveto init github|forgejo [--repo PATH] [--force] [--hash sha256:HEX]
 codeveto publish github|forgejo --report FILE
 codeveto version
 ```
@@ -413,7 +413,7 @@ jobs:
 
 - Version `0.1.0`, single source `src/codeveto/__init__.py`.
 - `.github/workflows/release.yml` on tags `v*.*.*`, top-level `permissions: {}`:
-  1. `build` (`contents: read`): tag equals `__version__` and the action default; tag commit is an ancestor of `origin/main`; CHANGELOG section present; `uv build`; `twine check --strict`; upload `dist/` and notes.
+  1. `build` (`contents: read`): tag equals `__version__`; `action.yml` exists and pins every action by SHA; the tag's commit SHA is written into `codeveto.cli_init.ACTION_SHA` before building (a commit cannot contain its own SHA), so `init github` pins the action to the released commit; tag commit is an ancestor of `origin/main`; CHANGELOG section present; `uv build`; `twine check --strict`; upload `dist/` and notes.
   2. `test`: 3.11 and 3.14; install the wheel in a clean venv; `codeveto --version` and a sample review.
   3. `publish-pypi`: `environment: pypi` (required reviewer, deployment limited to `v*.*.*` tags), `id-token: write` only here, `pypa/gh-action-pypi-publish@<sha>`.
   4. `github-release` (`contents: write`): release with wheel, sdist and `SHA256SUMS`, notes from CHANGELOG.
