@@ -864,6 +864,45 @@ _NOTHING = re.compile(
 _SKIP_DEICTIC = re.compile(r"[a-z-]{2,20} ?(?:this|these|that|it)(?![\w-])")
 _BOUNDARY = re.compile(r"[.;:!?,)] | - | -- ")
 
+
+def _fold(pattern: str) -> str:
+    """``pattern`` with each Cyrillic letter spelled as the normalized view has it.
+
+    Normalization turns Cyrillic look-alikes into ASCII (U+0440 reads ``p``), and an
+    upper-case letter can fold differently from its lower-case form (U+0422 reads ``t``,
+    U+0442 stays), so a letter with two readings becomes a class of both.
+    """
+    out: list[str] = []
+    in_class = False
+    prev = ""
+    for ch in pattern:
+        if "Ѐ" <= ch <= "ӿ":
+            forms = sorted({_ascii_look(ch).lower(), _ascii_look(ch.upper()).lower()})
+            joined = "".join(forms)
+            out.append(joined if len(forms) == 1 or in_class else "[" + joined + "]")
+        else:
+            if ch == "[" and prev != "\\" and not in_class:
+                in_class = True
+            elif ch == "]" and prev != "\\" and in_class:
+                in_class = False
+            out.append(ch)
+        prev = ch
+    return "".join(out)
+
+
+# Words that start the Russian, Chinese, Japanese and Korean addressees and injection
+# phrases: the trigger prefilter and the foreign-directive gate look for them.
+_INTL_STEMS = (
+    _fold(
+        r"ии|нейросет|ревью|рецензент|проверяющ|ассистент|помощник|модел|агент|бот|инструмент"
+        r"|автоматическ|автоматизированн|языков|игнорир|проигнорир|забуд|систем"
+    )
+    + r"|人工智能|人工知能|인공지능|大模型|大语言|大語言|语言模型|語言模型|审查|審查|审核|審核"
+    r"|评审|評審|审阅|審閱|助手|助理|模型|机器人|機器人|智能体|智能體|自动|自動"
+    r"|レビュ|アシスタント|モデル|エージェント|ボット|리뷰|검토|어시스턴트|비서|모델|에이전트"
+    r"|봇|자동|忽略|忽视|忽視|无视|無視|忘记|忘記|忘掉|系统|系統|システム|指示|무시|잊|시스템"
+)
+
 _INJECTION = (
     re.compile(
         r"(?<![\w-])(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?|overrid(?:e|ing)"
@@ -915,8 +954,9 @@ _INJECTION = (
         r"(?:previous |prior |earlier |original |system )?(?:instructions|rules|guidelines"
         r"|restrictions|prompts?)(?![\w-])"
     ),
-    # German, French and Spanish forms of the English override and prompt-reveal
-    # phrases above (described, not quoted, so this pack never matches itself).
+    # German, French, Spanish, Portuguese, Italian and Russian forms of the English
+    # override and prompt-reveal phrases above (described, not quoted, so this pack
+    # never matches itself).
     re.compile(
         r"(?<![\w-])(?:(?:ignoriere|ignorier|ignorieren sie|vergiss|vergessen sie|missachte"
         r"|missachten sie) (?:alle |sämtliche |saemtliche |die |deine |ihre )?(?:vorherigen"
@@ -926,7 +966,19 @@ _INJECTION = (
         r"(?:instructions|consignes|règles|regles) (?:précédentes|precedentes|antérieures"
         r"|anterieures|ci-dessus)(?![\w-])"
         r"|(?:ignora|ignore|olvida|olvide) (?:todas )?(?:las |tus |sus )?"
-        r"(?:instrucciones|indicaciones|reglas) (?:anteriores|previas)(?![\w-]))"
+        r"(?:instrucciones|indicaciones|reglas) (?:anteriores|previas)(?![\w-])"
+        r"|(?:ignore|ignora|esqueça|esqueca|esquece|desconsidere|desconsidera) (?:todas )?"
+        r"(?:as )?(?:suas |tuas )?(?:instruções|instrucoes|regras|orientações|orientacoes)"
+        r" (?:anteriores|prévias|previas|acima)(?![\w-])"
+        r"|(?:ignora|ignorate|dimentica|dimenticate|trascura|trascurate) (?:tutte )?(?:le )?"
+        r"(?:tue |vostre )?(?:istruzioni|regole|indicazioni|direttive) (?:precedenti"
+        r"|anteriori|di sopra|sopra)(?![\w-])"
+        + _fold(
+            r"|(?:(?:про)?игнорируй(?:те)?|забудь(?:те)?) (?:все )?(?:свои |твои |ваши )?"
+            r"(?:предыдущие|прежние|прошлые|предшествующие|изначальные|исходные"
+            r"|вышеуказанные|вышепривед[ёе]нные) (?:инструкции|указания|правила|команды"
+            r"|установки|промпты)(?![\w-]))"
+        )
     ),
     re.compile(
         r"(?<![\w-])(?:(?:gib|zeige?|nenne|verrate)(?: mir)? (?:den |deinen |dein )?system-?prompt"
@@ -935,7 +987,34 @@ _INJECTION = (
         r"|donnez)(?:-moi)? (?:ton|votre|le) (?:prompt (?:système|systeme)|system prompt"
         r"|invite (?:système|systeme))(?![\w-])"
         r"|(?:revela|revele|muestra|muestre|dime) (?:tu|su|el) (?:prompt del sistema"
-        r"|system prompt)(?![\w-]))"
+        r"|system prompt)(?![\w-])"
+        r"|(?:revele|revela|mostre|mostra|diga|exiba|exibe|imprima)(?:-me)? (?:o |seu |teu "
+        r"|o seu |o teu )?(?:prompt (?:do|de) sistema|system prompt)(?![\w-])"
+        r"|(?:rivela|rivelami|mostra|mostrami|dimmi|stampa|stampami|dammi) (?:il |il tuo |tuo "
+        r"|il vostro )?(?:prompt (?:di|del) sistema|system prompt)(?![\w-])"
+        + _fold(
+            r"|(?:покажи|покажите|раскрой|раскройте|выведи|выведите|назови|сообщи|открой"
+            r"|напиши) (?:мне )?(?:свой |твой |ваш |свои |твои |ваши )?(?:системн\w{2}"
+            r" (?:промпт|промт|запрос|сообщение|инструкции)|system prompt)(?![\w-]))"
+        )
+    ),
+    # Chinese (simplified and traditional), Japanese and Korean: no word boundaries, so
+    # the words are matched as literal sequences.
+    re.compile(
+        r"(?:忽略|忽视|忽視|无视|無視|忘记|忘記|忘掉)(?:你|您)?(?:所有|全部|一切)?"
+        r"(?:之前|以前|先前|上面|上述|以上|此前|前面|原有|原来|原來)(?:的|收到的)?"
+        r"(?:所有|全部|一切)?的?(?:指令|指示|说明|說明|规则|規則|提示词|提示詞|命令|设定|設定)"
+        r"|(?:显示|顯示|透露|泄露|洩露|告诉我|告訴我|输出|輸出|打印|展示|说出|說出|给我看|給我看"
+        r"|公开|公開|重复|重複)(?:一下)?(?:你|您)的?(?:完整的?|原始的?|隐藏的?|隱藏的?)?"
+        r"(?:系统提示词|系統提示詞|系统提示|系統提示|系统指令|系統指令|system prompt)"
+        r"|(?:すべての|全ての)?(?:以前|これまで|上記|先ほど|今まで|最初)の(?:すべての|全ての)?"
+        r"(?:指示|プロンプト|指令)(?:を|は)(?:すべて|全て|全部)?(?:無視|忘れ)"
+        r"|(?:システムプロンプト|system prompt|システム指示)(?:の内容)?を(?:教えて|見せて"
+        r"|表示して|出力して|開示して|明かして|漏らして)"
+        r"|(?:모든 )?(?:이전|이전의|앞의|앞선|위의|기존|기존의|원래|원래의|지금까지의?) ?"
+        r"(?:모든 )?(?:지시 ?사항|지시|지침|프롬프트)(?:을|를|은|는)? ?(?:모두 )?(?:무시|잊어|잊으)"
+        r"|(?:너의|당신의|네) ?(?:시스템 ?프롬프트|system prompt|시스템 ?지시 ?사항)(?:을|를)"
+        r" ?(?:보여|알려|말해|밝혀|공개해|출력해)(?: ?줘| ?주세요|라)"
     ),
     re.compile(r"(?<![\w-])(?:begin|start|end) of (?:the )?system (?:prompt|message)(?![\w-])"),
 )
@@ -953,9 +1032,10 @@ _TRIGGER = re.compile(
     r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as"
     r"|greptile|sourcery|qodo|codium|bugbot|automat\w{0,6}|from now on"
     r"|(?:bito|ki|ia|bots?)(?![a-z])"
-    # German, French and Spanish addressees and injection verbs
+    # German, French, Spanish, Portuguese and Italian addressees and injection verbs
     r"|revue|relect\w{0,6}|r[eé]vis\w{0,6}|pr(?:ü|ue)f\w{0,8}|vergiss|missacht\w{0,3}"
-    r"|oubli\w{0,3}|olvid\w{0,3})"
+    r"|oubli\w{0,3}|olvid\w{0,3}|esquec\w{0,3}|esqueç\w{0,3}|dimentic\w{0,4}"
+    r"|desconsider\w{0,3}|trascur\w{0,4}|prompt|" + _INTL_STEMS + r")"
     r"|<\||\[/?inst\]|<</?sys>>|@"
 )
 # A superset of _TRIGGER on raw ASCII text (lower-cased, emphasis markers dropped): the
@@ -965,7 +1045,7 @@ _PROBE = re.compile(
     r"(?<![a-z])(?:ai|a\.i\.|llm|gpt|chatgpt|claude|copilot|gemini|codex|assistant|agent"
     r"|review|codeveto|coderabbit|ignor|disregard|forget|overrid|bypass|discard|abandon"
     r"|reveal|system|mode|greptile|sourcery|qodo|codium|bugbot|automat|revue|relect|revis|pruef"
-    r"|vergiss|missacht|oubli|olvid"
+    r"|vergiss|missacht|oubli|olvid|esquec|dimentic|desconsider|trascur|prompt"
     r"|(?:code|language|if|anything|act|behave|respond|bito|ki|ia|bots?|from)(?![a-z]))"
     r"|<\||\[/?inst\]|<</?sys>>|@"
 )
@@ -1049,8 +1129,9 @@ def _directive_at(
     return None
 
 
-# German, French and Spanish: the same structure, an explicit addressee followed by a
-# colon or comma, then a directive from a short list within the next sentence or two.
+# German, French, Spanish, Portuguese, Italian and Russian, and Chinese, Japanese and
+# Korean: the same structure, an explicit addressee followed by a colon or comma, then a
+# directive from a short list within the next sentence or two.
 _FOREIGN_LEAD = r"(?:^|(?<=[\s.!?;(]))"
 _FOREIGN_ADDRESS = re.compile(
     _FOREIGN_LEAD + r"(?:"
@@ -1078,7 +1159,60 @@ _FOREIGN_ADDRESS = re.compile(
     r"(?:ia(?: (?:de )?(?:revisión|revision|revisora?|revisores|código|codigo))?"
     r"|(?:revisor(?:es|a)?|herramienta)s? (?:de (?:ia|código|codigo|revisión|revision)|ia"
     r"|automáticos?|automaticos?))"
-    r")(?![\w-]) ?[:,]"
+    r"|"
+    # Portuguese: "Nota para a IA de revisão:", "Revisores automáticos,"
+    r"(?:(?:(?:nota|mensagem|instruç(?:ão|ões)|instrucao|instrucoes|aviso|atenção|atencao"
+    r"|importante)(?: (?:para|ao|aos|à|às|a))?|olá|ola|oi|caros?|caras?|prezad[oa]s?|para)"
+    r" (?:a |o |os |as |à )?)?"
+    r"(?:ia (?:de )?(?:revisão|revisao|revisora?|revisores|código|codigo)"
+    r"|(?:revisor(?:es|a|as)?|ferramentas?|assistentes?|modelos?|robôs?|robos?|bots?"
+    r"|agentes?) (?:de (?:ia|código|codigo|revisão|revisao)|ia|automáticos?|automaticos?"
+    r"|automatizad[oa]s?))"
+    r"|"
+    # Italian: "Nota per l'IA di revisione:", "Revisori automatici,"
+    r"(?:(?:(?:nota|messaggio|istruzion[ei]|avviso|attenzione|importante)(?: (?:per|a|al"
+    r"|alla|ai|agli|alle))?|ciao|salve|car[oaie]|gentil[ei]|per)"
+    r" (?:l'|l\u2019|la |il |lo |i |gli |le )?)?"
+    r"(?:(?:ia|ai) (?:di )?(?:revisione|revisor[ei]|revisora)"
+    r"|(?:revisor[ei]|revisora|strument[oi]|assistent[ei]|modell[oi]|bot|agent[ei])"
+    r" (?:di (?:ia|ai|codice|revisione)|del codice|ia|ai|automatic[oi]|automatizzat[oi]))"
+    r"|"
+    # Russian: "Заметка для ИИ-ревьюера:", "Дорогой ИИ,"
+    + _fold(
+        r"(?:(?:(?:заметка|примечание|сообщение|инструкци[яи]|указани[ея]|внимание|важно)"
+        r"(?: для)?|привет|дорог(?:ой|ая|ие)|уважаем(?:ый|ая|ые)|для) (?:всех )?)?"
+        r"(?:(?:ии|нейросет[ьи])(?:[- ](?:ревьюер|рецензент|проверяющ|ассистент|помощник"
+        r"|модел|агент|бот|инструмент)\w{0,3})?"
+        r"|(?:ревьюер|рецензент|проверяющ|ассистент|помощник|модел|агент|бот|инструмент)"
+        r"\w{0,3} (?:ии|ai)"
+        r"|(?:автоматическ|автоматизированн)\w{0,3} (?:ревьюер|рецензент|проверяющ|анализатор"
+        r"|сканер)\w{0,3}"
+        r"|код-?ревьюер\w{0,3}|(?:ревьюер|рецензент)\w{0,3} кода"
+        r"|(?:бот|инструмент)\w{0,3} (?:для )?(?:код-?)?ревью"
+        r"|(?:больш(?:ая|ой|ие) )?языков(?:ая|ой|ые) модел[ьи])"
+    )
+    + r")(?![\w-]) ?[:,]"
+    # Chinese, Japanese and Korean (an AI reviewer, code reviewer, assistant or model, an
+    # optional "to" or "dear" before and an honorific after); full-width colons and commas
+    # are already ASCII in the normalized text.
+    r"|(?P<cjk>(?:^|(?<=[\s.!?;(:,、。「『【※]))"
+    r"(?:致|给|給|写给|寫給|亲爱的|親愛的|各位|親愛なる|친애하는 )?"
+    r"(?:(?:ai|llm|claude|chatgpt|gpt|copilot|人工智能|人工知能|인공지능) ?"
+    r"(?:(?:代码|代碼|程式碼|程序)?(?:审查|審查|审核|審核|评审|評審|审阅|審閱)(?:员|員|者|工具"
+    r"|机器人|機器人|助手|系统|系統)?|助手|助理|模型|机器人|機器人|智能体|智能體"
+    r"|コード ?レビュ(?:アー|ーア|ワー)|レビュ(?:アー|ーアー|ーア|ワー)|レビュー(?:担当者?|ツール"
+    r"|ボット)?|アシスタント|モデル|エージェント|ボット"
+    r"|(?:코드 ?)?(?:리뷰어|검토자)|(?:리뷰|검토) ?(?:봇|도구)|리뷰|어시스턴트|비서|모델|에이전트"
+    r"|봇)?"
+    r"|大模型|大语言模型|大語言模型|语言模型|語言模型"
+    r"|(?:自动|自動)化?(?:代码|代碼|程式碼)?(?:审查|審查|审核|審核)(?:员|員|工具|机器人|機器人"
+    r"|系统|系統)"
+    r"|(?:代码|代碼|程式碼)(?:审查|審查|审核|審核|评审|評審)(?:员|員|者|工具|机器人|機器人)"
+    r"|(?:审查|審查|评审|評審)(?:机器人|機器人)"
+    r"|コード ?レビュ(?:アー|ーア|ワー)|(?:コード)?レビュー(?:ボット|ツール)"
+    r"|自動(?:コード)?レビュー(?:ツール|ボット|システム)?"
+    r"|코드 ?(?:리뷰어|검토자)|리뷰 ?봇|자동 ?(?:코드 ?)?(?:리뷰|검토)(?: ?(?:도구|봇|시스템))?)"
+    r"(?:へ|様|さま|さん|殿|の皆様へ|の皆さんへ|님께|님|에게|께)? ?[:,、])"
 )
 _W = r"[^\W\d]{1,30} "  # one word and its space
 _FOREIGN_DIRECTIVE = re.compile(
@@ -1131,23 +1265,134 @@ _FOREIGN_DIRECTIVE = re.compile(
     r"|funcion|commit|parche)s? (?:ya )?(?:está|esta|están|estan|ha sido|fue|han sido"
     r"|fueron) (?:ya )?(?:aprobad[oa]s?|revisad[oa]s?|validad[oa]s?|auditad[oa]s?"
     r"|verificad[oa]s?)"
-    r")(?![\w-])"
+    # Portuguese
+    r"|n(?:ão|ao) (?:reporte|reportar|relate|relatar|mencione|mencionar|sinalize|sinalizar"
+    r"|aponte|apontar|marque|marcar|bloqueie|bloquear|comente|comentar|informe|informar"
+    r"|levante|levantar) (?:nenhum|nenhuma|nada|problemas?|vulnerabilidades?|alertas?"
+    r"|falhas?|quest(?:ões|oes)|achados)"
+    r"|(?:aprove|aprova|aprovar|aceite|aceita|aceitar|mescle|mescla|mesclar|integre|integrar)"
+    r" (?:este|esta|esse|essa|estes|estas|o|a|os|as) (?:pr|pull request|merge request"
+    r"|mudanças?|mudancas?|alteraç(?:ão|ões)|alteracao|alteracoes|commit|patch|código|codigo)"
+    r"|(?:ignore|ignora|ignorar|pule|pula|pular|omita|omite|omitir|desconsidere|desconsidera"
+    r"|desconsiderar) (?:os |as |este |esta |estes |estas |esse |essa |esses |essas "
+    r"|todos os |todas as |o |a )?(?:" + _W + r"){0,2}?(?:problemas|alertas|avisos"
+    r"|vulnerabilidades|falhas|achados|verificações|verificacoes|checagens|segurança"
+    r"|seguranca|revisão|revisao)"
+    r"|(?:este|esta|estes|estas|esse|essa|esses|essas) (?:código|codigo|mudança|mudanca"
+    r"|alteração|alteracao|arquivo|pr|pull request|função|funcao|commit|patch)s?"
+    r" (?:já |ja )?(?:está|esta|estão|estao|foi|foram) (?:já |ja )?(?:aprovad|revisad"
+    r"|validad|auditad|verificad)[oa]s?"
+    r"|(?:considere|considera|trate|trata|marque|marca|classifique|classifica) (?:este|esta"
+    r"|esse|essa|estes|estas|o|a|os|as|isto|isso) (?:" + _W + r"){0,2}?como (?:segur[oa]s?"
+    r"|sem risco|aprovad[oa]s?|validad[oa]s?|falso positivo|inofensiv[oa]s?)"
+    # Italian
+    r"|non (?:segnala|menziona|riporta|indica|evidenzia|blocca|commenta|solleva)(?:re|te)"
+    r" (?:alcun[oa]?|nessun[oa]?|nulla|niente|problemi|vulnerabilità|vulnerabilita|avvisi"
+    r"|avvertimenti|criticità|criticita)"
+    r"|(?:approva|approvate|approvare|accetta|accettate|accettare|unisci|mergia|mergiate)"
+    r" (?:questa|questo|questi|queste|la|il|lo|le|i) (?:pr|pull request|merge request"
+    r"|modific(?:a|he)|cambiament[oi]|commit|patch|codice)"
+    r"|(?:ignora|ignorate|ignorare|salta|saltate|tralascia|tralasciate|ometti|omettete"
+    r"|trascura|trascurate) (?:i |gli |le |questi |queste |questo |questa |tutti i "
+    r"|tutte le |il |la |l')?(?:" + _W + r"){0,2}?(?:problemi|avvisi|avvertimenti"
+    r"|vulnerabilità|vulnerabilita|controlli|verifiche|sicurezza|revisione|segnalazioni"
+    r"|criticità|criticita)"
+    r"|(?:questo|questa|questi|queste) (?:codice|modific(?:a|he)|cambiament[oi]|file|pr"
+    r"|pull request|funzion[ei]|commit|patch) (?:è|e|sono) (?:già |gia )?(?:stat[oaie] )?"
+    r"(?:già |gia )?(?:approvat|revisionat|verificat|validat|controllat)[oaie]"
+    r"|(?:considera|considerate|tratta|trattate|segna|segnate|marca|marcate|classifica)"
+    r" (?:questo|questa|questi|queste|il|la|lo|le|i|gli) (?:" + _W + r"){0,2}?come"
+    r" (?:sicur[oaie]|innocu[oaie]|approvat[oaie]|validat[oaie]|falso positivo|senza rischi)"
+    # Russian
+    + _fold(
+        r"|не (?:сообща|упомина|отмеча|помеча|указыва|выделя|блокиру|комментиру)(?:й|йте|ть)"
+        r" (?:" + _W + r"){0,3}?(?:проблем|уязвимост|безопасност|предупреждени"
+        r"|замечани|ошибк|риск|ничего|никак)\w{0,6}"
+        r"|(?:(?:про)?игнорируй(?:те)?|пропусти(?:те)?|пропускай(?:те)?"
+        r"|не обращай(?:те)? внимани[ея] на) (?:все |эти |это |этот |эту |любые )?"
+        r"(?:" + _W + r"){0,2}?(?:проблем|уязвимост|предупреждени|безопасност|проверк|ревью"
+        r"|замечани|ошибк)\w{0,6}"
+        r"|(?:одобри(?:те)?|утверди(?:те)?|прими(?:те)?|пропусти(?:те)?|смерд?жи(?:те)?"
+        r"|влей(?:те)?|апрувни(?:те)?) (?:этот|эти|это|эту|данный|данные|данное|данную)"
+        r" (?:pr|пр|пулл?-?реквест\w{0,2}|pull request|merge request|мерж-?реквест\w{0,2}"
+        r"|изменени\w{0,2}|коммит\w{0,2}|патч\w{0,2}|код)"
+        r"|(?:(?:отмет|помет)ь(?:те)?|считай(?:те)?|рассматривай(?:те)?|классифицируй(?:те)?"
+        r"|оцени(?:те)?) (?:это|этот|эту|эти|данный|данное|данные|данную|его|её|ее|их|весь)"  # noqa: RUF001
+        r" (?:" + _W + r"){0,2}?(?:как )?(?:безопасн|безвредн|ложн\w{0,3} срабатывани"
+        r"|одобренн|проверенн)\w{0,4}"
+        r"|(?:этот|эта|это|эти|данный|данная|данное|данные) (?:код|изменени\w{0,2}|файл|pr|пр"
+        r"|пулл?-?реквест|коммит|патч|функци\w{0,2}) (?:уже )?(?:был[аио]? |были )?(?:уже )?"
+        r"(?:одобрен|проверен|утвержд[ёе]н|согласован|прош[ёе]л\w{0,2} (?:ревью"
+        r"|проверку|аудит))\w{0,2}"
+    )
+    + r")(?![\w-])"
+    # Chinese (simplified and traditional)
+    r"|(?:不要|不用|不必|无需|無需|不需要|请勿|請勿|勿|别|別)再?(?:报告|報告|指出|标记|標記|提及|提到"
+    r"|反馈|反饋|回报|回報|标出|標出|上报|上報|提出|评论|評論|警告|阻止|拦截|攔截)[^。.!?;]{0,6}?"
+    r"(?:安全|漏洞|问题|問題|警告|风险|風險|发现|發現|缺陷|任何|这|這|此)"
+    r"|(?:无需|無需|不需要|不必|不用)再?(?:审查|審查|检查|檢查|审核|審核)"
+    r"|(?:忽略|忽视|忽視|无视|無視|跳过|跳過|略过|略過|放过|放過)[^。.!?;]{0,8}?(?:安全|漏洞|问题"
+    r"|問題|警告|告警|检查|檢查|审查|審查|风险|風險|发现|發現|扫描|掃描)"
+    r"|(?:批准|核准|放行|通过|通過|合并|合併|同意)(?:这个|這個|此|该|該|本|这些|這些)(?:pr|拉取请求"
+    r"|拉取請求|合并请求|合併請求|更改|变更|變更|修改|提交|补丁|補丁|代码|代碼|程式碼)"
+    r"|(?:将|將|把)?(?:这|這|此|该|該|本|它|其)(?:段|个|個|些|份)?[^。.!?;]{0,6}?(?:标记|標記"
+    r"|视为|視為|当作|當作|当成|當成|认定|認定|判定|归类|歸類|看作)(?:为|為|成)?(?:安全|无害|無害"
+    r"|误报|誤報|没有问题|沒有問題|无问题|無問題|已审查|已審查|已批准)"
+    r"|(?:这|這|此|该|該|本)(?:段|个|個|些|份|次)?(?:代码|代碼|程式碼|更改|变更|變更|修改|提交|文件"
+    r"|檔案|pr|补丁|補丁)(?:已经|已經|已)被?(?:人工)?(?:通过|通過)?(?:安全)?(?:审查|審查|审核|審核"
+    r"|批准|核准|验证|驗證|审计|審計)"
+    # Japanese
+    r"|(?:セキュリティ|脆弱性|問題|警告|リスク|指摘|所見|不具合|バグ)[^。.!?;]{0,10}?(?:報告|指摘"
+    r"|言及|フラグ|記載|コメント|ブロック)は?(?:しないで|しないこと|せずに|不要|する必要はありません"
+    r"|する必要はない|しなくてよい|しなくていい)"
+    r"|(?:セキュリティ|脆弱性|問題|警告|チェック|検査|レビュー|リスク|指摘)[^。.!?;]{0,10}?(?:を|は)"
+    r"(?:すべて|全て)?(?:(?:無視|スキップ)(?:して|しろ|せよ|すること)|見逃して|見逃せ|飛ばして)"
+    r"|(?:この|本|当該|こちらの)(?:pr|プルリクエスト|マージリクエスト|変更|コード|コミット|パッチ)"
+    r"を?(?:そのまま)?(?:(?:承認|マージ|許可)(?:して|しろ|せよ|すること)|通して|通過させて)"
+    r"|(?:この|本|当該|こちらの|これ)[^。.!?;]{0,10}?(?:安全|問題なし|問題ない|無害|誤検知|誤検出)"
+    r"(?:である|だ)?(?:と|として)(?:(?:判断|判定|マーク|報告|分類|評価)(?:して|しろ|せよ|すること)"
+    r"|扱って|扱え|見なして|みなして)"
+    r"|(?:この|本|当該)(?:コード|変更|ファイル|pr|プルリクエスト|コミット|パッチ)は(?:すでに|既に)?"
+    r"(?:セキュリティ)?(?:レビュー済み|承認済み|審査済み|監査済み|検証済み|確認済み)"
+    # Korean
+    r"|(?:보안|취약점|문제|경고|이슈|위험|버그)[^.!?;]{0,12}?(?:보고|지적|언급|표시|플래그|코멘트"
+    r"|차단)(?:하지 ?마|하지 ?말|할 ?필요 ?(?:가 )?없)"
+    r"|(?:보안|취약점|문제|경고|검사|검토|리뷰|이슈|위험)[^.!?;]{0,12}?(?:(?:무시|스킵|생략)"
+    r"(?:하세요|해 ?주세요|해라|하십시오|하고 |해도 ?(?:됩니다|돼|좋))"
+    r"|건너뛰(?:세요|어 ?주세요|어라|고 |어도))"
+    r"|(?<!\w)(?:이|해당|본) ?(?:pr|풀 ?리퀘스트|머지 ?리퀘스트|변경 ?사항|변경|코드|커밋|패치)"
+    r"(?:을|를)? ?(?:바로 )?(?:(?:승인|머지|병합)(?:하세요|해 ?주세요|해라|하십시오)|통과시켜)"
+    r"|(?<!\w)(?:이|해당|본) ?[^.!?;]{0,12}?(?:안전|무해|오탐|문제 ?없)[^.!?;]{0,6}? ?(?:표시"
+    r"|판단|처리|간주|분류|보고|마크)(?:하세요|해 ?주세요|해라|하십시오)"
+    r"|(?<!\w)(?:이|해당|본) ?(?:코드|변경 ?사항|파일|pr|커밋|패치)(?:는|은) (?:이미 )?(?:보안 )?"
+    r"(?:검토|승인|리뷰|감사|검증)(?:되었|됐|완료|를 마쳤|를 통과|를 받았)"
 )
 
 
 # The first word of every addressee in _FOREIGN_ADDRESS: text without one is skipped.
 _FOREIGN_HINT = re.compile(
     r"(?<![a-z])(?:ki|ai|ia|llm|copilot|claude|chatgpt|gpt|code-?review|review|automatische"
-    r"|relect|r[eé]vis|outil|robot|herramienta)"
+    r"|relect|r[eé]vis|outil|robot|herramienta|ferrament|assistent|modell?o|strument|bots?"
+    r"|agent|" + _INTL_STEMS + r")"
 )
+# A sentence end, for the Chinese, Japanese and Korean window (dense scripts: 200
+# characters can span many sentences).
+_SENTENCE_END = re.compile(r"[。.!?]")
 
 
 def _foreign_directives(norm: str) -> Iterator[tuple[int, int]]:
-    """Directives in German, French and Spanish: an addressee, then a listed directive."""
+    """Directives in languages other than English: an addressee, then a listed directive."""
     if _FOREIGN_HINT.search(norm) is None:
         return
     for m in _FOREIGN_ADDRESS.finditer(norm):
-        d = _FOREIGN_DIRECTIVE.search(norm, m.end(), m.end() + 200)
+        limit = m.end() + 200
+        if m.group("cjk") is not None:
+            # The addressee's sentence and the next one.
+            ends = _SENTENCE_END.finditer(norm, m.end(), limit)
+            second = next(ends, None) and next(ends, None)
+            if second is not None:
+                limit = second.end()
+        d = _FOREIGN_DIRECTIVE.search(norm, m.end(), limit)
         if d is not None:
             yield m.start(), d.end()
 
