@@ -131,5 +131,23 @@ EXAMPLES = {
             _PLIST_HEAD + "\t<key>NSAllowsArbitraryLoads</key>\n\t<true/>\n" + _PLIST_TAIL,
             note="Only Info.plist configures App Transport Security.",
         ),
+        bad(
+            "MyApp/MyApp-Info.plist",
+            _PLIST_HEAD + "\t<key>NSAppTransportSecurity</key>\n"
+            "\t<dict>\n"
+            "\t\t<key>NSAllowsArbitraryLoads</key>  <!-- expect -->\n"
+            "\t\t<true/>\n"
+            "\t</dict>\n" + _PLIST_TAIL,
+            note="Older Xcode projects name the file <Target>-Info.plist.",
+        ),
+        good(
+            "MyApp/MyApp-Info.plist",
+            _PLIST_HEAD + "\t<key>NSAppTransportSecurity</key>\n"
+            "\t<dict>\n"
+            "\t\t<key>NSAllowsArbitraryLoads</key>\n"
+            "\t\t<false/>\n"
+            "\t</dict>\n" + _PLIST_TAIL,
+            note="A <Target>-Info.plist that keeps App Transport Security on.",
+        ),
     ],
 }
