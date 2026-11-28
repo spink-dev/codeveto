@@ -17,7 +17,7 @@ const { code, label = 'Copy command', class: className } = Astro.props;
 ---
 
 <div class:list={['cmd', className]} data-copy-block>
-  <code class="cmd-code"><span class="p" aria-hidden="true">$</span><span data-copy-text>{code}</span></code>
+  <code class="cmd-code" data-lenis-prevent><span class="p" aria-hidden="true">$</span><span data-copy-text>{code}</span></code>
   <button type="button" class="copy" aria-label={label} data-copy-button>
     <svg
       class="icon icon-copy"
