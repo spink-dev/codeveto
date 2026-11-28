@@ -712,7 +712,23 @@ def test_promise_all_is_no_sql_sink_even_when_it_cannot_be_read() -> None:
     body = "([load(), x ? load(x) : Promise.resolve({ default: () => () => {} })]);\n}\n"
     text = "async function f(db, x) {\n  const [a, b] = await Promise.all" + body
     assert not _partial(_review("src/island.js", text))
-    assert _partial(_review("src/island.js", text.replace("Promise.all", "db.all")))
+    sql = text.replace("Promise.all([", "db.all(`SELECT ${x}`, [")
+    assert _partial(_review("src/island.js", sql))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "jQuery.each({\n  parent: function (elem) {\n    return elem;\n  },\n}, f);\n",
+        "list.each((e) => (t) => {\n  use(t);\n});\n",
+    ],
+)
+def test_an_unreadable_each_over_an_object_or_function_is_no_sql_call(call: str) -> None:
+    assert not _partial(_review("src/lib.js", call))
+    # the same call shape with a SQL string first stays unreadable, so partial
+    sql = call.replace("{\n  parent:", "`SELECT ${x}`, {\n  parent:", 1)
+    if sql != call:
+        assert _partial(_review("src/lib.js", sql))
 
 
 def test_a_callback_inside_the_last_argument_is_read_up_to_the_callback() -> None:

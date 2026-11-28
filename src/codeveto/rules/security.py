@@ -1585,6 +1585,13 @@ def _binding_text(f: _File, pieces: list[_Piece]) -> str:
 
 _PROMISE_RECEIVER = re.compile(r"(?<![\w$.])Promise\s{0,4}\Z")
 """``Promise.all(...)`` takes promises, not SQL (sqlite's ``db.all(sql)`` does)."""
+_SQLITE_NAMES = frozenset({"all", "each", "get", "run"})
+_JS_NOT_SQL_FIRST = re.compile(
+    r"\s*(?:\{|\[|(?:async\s+)?function\b|\(?\s*[\w$]{1,64}\s*=>|\([^()]{0,400}\)\s*=>)"
+)
+"""A first argument that is an object, array or function: no SQL string. sqlite's
+``each``/``get``/``all``/``run`` take the SQL first, so an unreadable ``jQuery.each({...``
+or ``list.each((x) => {`` there is no SQL call left unread."""
 
 
 def _sql_text(f: _File) -> Iterator[Hit]:
@@ -1608,7 +1615,12 @@ def _sql_text(f: _File) -> Iterator[Hit]:
                 stmt.masked, max(0, m.start() - 40), m.start()
             ):
                 continue
-            parsed = _call_args(f, view, m.end() - 1, strict=touched)
+            strict = touched and not (
+                f.lang in _JS
+                and name in _SQLITE_NAMES
+                and _JS_NOT_SQL_FIRST.match(stmt.masked, m.end())
+            )
+            parsed = _call_args(f, view, m.end() - 1, strict=strict)
             if parsed is None:
                 continue
             found = None
