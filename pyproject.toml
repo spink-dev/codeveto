@@ -41,7 +41,7 @@ codeveto = "codeveto.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/spink-dev/codeveto"
-Documentation = "https://github.com/spink-dev/codeveto/tree/main/docs"
+Documentation = "https://github.com/spink-dev/codeveto/tree/main/site/src/content/docs"
 Source = "https://github.com/spink-dev/codeveto"
 Issues = "https://github.com/spink-dev/codeveto/issues"
 Changelog = "https://github.com/spink-dev/codeveto/blob/main/CHANGELOG.md"
