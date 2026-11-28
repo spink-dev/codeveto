@@ -4825,6 +4825,13 @@ _RB_LVAR_PATTERNS = (
     re.compile(_NW + r"for[ \t]+([a-z_][A-Za-z0-9_, \t]{0,200})[ \t]in" + _NWA),
     re.compile(r"\(\?<([a-z_][A-Za-z0-9_]*)>"),
 )
+# A one-line "def name(params)" ending at the search end (single-level parens).
+_RB_DEF_PARAMS = re.compile(
+    r"(?:^|[;\n])[ \t]*def[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*\.)?"
+    r"(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*[?!=]?|"
+    + _RB_OPSYM.pattern
+    + r")[ \t]*\([^()\n]*\)\Z"
+)
 _RB_LOWER_WORD = re.compile(r"[a-z_][A-Za-z0-9_]*")
 
 
@@ -4912,6 +4919,8 @@ class _RubyLexer(_ScriptLexer):
             if "A" <= word[0] <= "Z" or word[-1] in "?!" or word not in self.lvars():
                 return "arg", space
             return "lvar", space
+        if c == ")" and _RB_DEF_PARAMS.search(text, max(fence, k - 512), k + 1):
+            return "beg", space  # after "def name(params)" the body begins
         if c in ")]}":
             return "end", space
         return "beg", space

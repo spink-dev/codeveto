@@ -267,3 +267,12 @@ def test_ruby_punctuation_global_takes_the_closing_quote() -> None:
     exact("ruby", text, "\ncanary\n")
     # "#@1" is not a variable: it stays string content.
     assert mask('x = "#@1"\n', lex('x = "#@1"\n', "ruby")) == 'x = "   "\n'
+
+
+def test_ruby_regex_right_after_def_parameters() -> None:
+    # Ruby starts the body after "def f(x)": "/#/" is a regex, not a
+    # division followed by a comment.
+    exact("ruby", "def f(x) /#/; system(cmd) end\n", "system(cmd)")
+    exact("ruby", "def self.h(a, b = 2) /#/ =~ s; system(cmd); end\n", "system(cmd)")
+    text = "x = f(a) / 2 # c\n"
+    assert mask(text, lex(text, "ruby")) == "x = f(a) / 2 #  \n"
