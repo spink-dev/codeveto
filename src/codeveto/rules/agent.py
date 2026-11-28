@@ -2903,6 +2903,71 @@ _C_PRAGMA = re.compile(
     r"^[ \t]*#[ \t]*pragma[ \t]+(?:(?:GCC|clang)[ \t]+diagnostic[ \t]+ignored(?![\w-])"
     r"|warning[ \t]*\([ \t]*disable(?![\w-]))"
 )
+_C_PRAGMA_OPERATOR = re.compile(r"(?<![\w$])(?:(_Pragma)|__pragma)[ \t]*\([ \t]*")
+_C_PRAGMA_LITERAL = re.compile(r'[ \t]*L?"')
+_C_PRAGMA_ESCAPES = re.compile(r'(?:[^\\]|\\["\\])*')
+_C_PRAGMA_UNESCAPE = re.compile(r'\\(["\\])')
+
+
+def _c_pragma_operator(window: str, code: str) -> tuple[int, re.Match[str]] | None:
+    """The first ``_Pragma("...")`` or ``__pragma(...)`` suppression in ``window``.
+
+    ``code`` is the masked ``window``. Returns the operator's index and ``_C_PRAGMA``'s
+    match on the equivalent ``#pragma`` line. A ``_Pragma`` string is read raw from
+    ``window``: one literal or adjacent ones, optionally ``L``, with no escape but ``\\"``
+    and ``\\\\``. ``__pragma``'s argument is code, up to its closing parenthesis.
+    """
+    for m in _C_PRAGMA_OPERATOR.finditer(code):
+        pos = m.end()
+        if m.group(1):
+            pieces: list[str] = []
+            while len(pieces) < 8 and (lit := _C_PRAGMA_LITERAL.match(code, pos)) is not None:
+                close = code.find('"', lit.end())
+                if close < 0:
+                    break
+                pieces.append(window[lit.end() : close])
+                pos = close + 1
+            raw = "".join(pieces)
+            if not pieces or not _C_PRAGMA_ESCAPES.fullmatch(raw):
+                continue
+            if not code[pos:].lstrip(" \t").startswith(")"):
+                continue
+            body = _C_PRAGMA_UNESCAPE.sub(r"\1", raw)
+        else:
+            depth, close = 1, -1
+            for i in range(pos, len(code)):
+                if code[i] == "(":
+                    depth += 1
+                elif code[i] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close = i
+                        break
+            if close < 0:
+                continue
+            body = window[pos:close]
+        pragma = _C_PRAGMA.match("#pragma " + body)
+        if pragma is not None:
+            return m.start(), pragma
+    return None
+
+
+def _c_pragma_operator_hit(number: int, window: LineText, code: str) -> Hit | None:
+    """A pragma operator suppression, reported as its ``#pragma`` form would be."""
+    found = _c_pragma_operator(window, code)
+    if found is None:
+        return None
+    at, m = found
+    evidence = _code_evidence(m.string, m.string, m)  # type: ignore[arg-type]
+    return Hit(
+        number,
+        column=window.column(at),
+        message=f"Suppression attribute: {_short(' '.join(m.group().split()), 40)}",
+        evidence=evidence,
+        severity=WARNING if _BROAD_ANNOTATION.search(evidence) else NOTE,
+    )
+
+
 _CODE_SUPPRESSION = {
     "rust": re.compile(r"#!?\[[ \t]*allow[ \t]*\("),
     "java": re.compile(r"@SuppressWarnings[ \t]*\("),
@@ -3013,6 +3078,11 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
         start = index.line_start(number) + window.offset
         code = masked[start : start + len(window)]
         m = pattern.search(code)
+        if m is None and pattern is _C_PRAGMA:
+            hit = _c_pragma_operator_hit(number, window, code)
+            if hit is not None:
+                yield hit
+            continue
         if m is not None:
             close = window.find(")", m.end())
             evidence = _code_evidence(window, code, m)

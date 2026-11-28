@@ -955,6 +955,28 @@ EXAMPLES = {
             "Classes/AFClient.m",
             "#pragma mark - Lifecycle\n@implementation AFClient\n@end\n",
         ),
+        bad(
+            "src/compat.c",
+            "#define QUIET_FORMAT \\\n"
+            '    _Pragma("GCC diagnostic ignored \\"-Wformat-nonliteral\\"")  // expect\n',
+            note="The _Pragma operator takes the pragma as a string; macros use it.",
+        ),
+        bad(
+            "src/legacy.cpp",
+            "__pragma(warning(disable: 4996))  // expect\nint open_file(const char *p);\n",
+            note="MSVC's __pragma operator.",
+        ),
+        good(
+            "src/config.h",
+            '_Pragma("once")\nint config_load(void);\n',
+            note="The operator form of #pragma once.",
+        ),
+        good(
+            "src/compat.c",
+            '#define QUIET_BEGIN _Pragma("GCC diagnostic push")\n'
+            '#define QUIET_END _Pragma("GCC diagnostic pop")\n',
+            note="push and pop switch nothing off.",
+        ),
         # C#: pragmas and SuppressMessage attributes.
         bad(
             "src/Shop/Legacy.cs",
