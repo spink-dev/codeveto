@@ -1,0 +1,6 @@
+# Runtime dependencies, pinned by the lock step.
+httpx==0.28.1
+pydantic==2.11.4
+pydantic-core==2.33.2  # via pydantic
+psycopg[binary]==3.2.9 ; python_version >= "3.11"
+typing-extensions==4.13.2

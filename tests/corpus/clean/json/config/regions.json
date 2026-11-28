@@ -1,0 +1,13 @@
+{
+  "default": "eu-west",
+  "regions": [
+    { "id": "eu-west", "label": "Europe (Ireland)", "currency": "EUR", "vat": 0.23 },
+    { "id": "uk", "label": "United Kingdom", "currency": "GBP", "vat": 0.2 },
+    { "id": "us-east", "label": "US East", "currency": "USD", "vat": null }
+  ],
+  "shipping": {
+    "free_over_cents": 5000,
+    "carriers": ["dpd", "royal-mail", "ups"]
+  },
+  "notice": "Prices include VAT where it applies — see /help/vat."
+}

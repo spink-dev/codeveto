@@ -1,0 +1,15 @@
+// Editor defaults shared by the team.
+{
+  "tabSize": 2,
+  "trimTrailingWhitespace": true,
+  // URLs inside strings are not comments: "https://example.com/style"
+  "styleGuide": "https://example.com/style//guide",
+  "rulers": [100],
+  /*
+   * Languages with their own indentation.
+   */
+  "overrides": {
+    "python": { "tabSize": 4 },
+    "go": { "insertSpaces": false }
+  }
+}

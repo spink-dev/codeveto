@@ -1,0 +1,21 @@
+Inventory on-call runbook
+-------------------------
+
+1. Reservations stuck in "pending"
+
+   Check the sweeper:  systemctl status inventory-sweeper
+   Restart it if the last run is older than 15 minutes.
+
+2. Low-stock report missing
+
+   The report runs at 07:00 on weekdays. Look for "low-stock-report" in the
+   worker log. If the mail server rejected it, re-run:
+
+       inventory report --since yesterday --mail ops@example.com
+
+3. Database failover
+
+   Follow the platform team's failover guide. Do not change DATABASE_URL by
+   hand; the deploy pipeline sets it.
+
+Contacts: platform team (#platform), shop crew (#shop).

@@ -1,0 +1,25 @@
+# Runtime configuration for the worker.
+title = "inventory worker"
+
+[queue]
+name = "reservations"
+batch_size = 50
+retry_delays = [1, 5, 30]
+
+[database]
+url = "postgresql://localhost/inventory"
+statement_timeout = "5s"
+
+[[schedules]]
+task = "sweep-expired"
+every = "10m"
+
+[[schedules]]
+task = "low-stock-report"
+cron = "0 7 * * MON-FRI"
+
+[messages]
+low_stock = """
+Stock is low for {count} products.
+See the dashboard for details."""
+path = 'C:\Reports\stock'
