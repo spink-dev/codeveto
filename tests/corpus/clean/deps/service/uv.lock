@@ -1,0 +1,31 @@
+version = 1
+revision = 2
+requires-python = ">=3.11"
+
+[[package]]
+name = "anyio"
+version = "4.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "idna" },
+    { name = "sniffio" },
+]
+
+[[package]]
+name = "httpx"
+version = "0.28.1"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "shop-core"
+version = "0.4.0"
+source = { editable = "../core" }
+
+[[package]]
+name = "shop-service"
+version = "0.9.0"
+source = { editable = "." }
+dependencies = [
+    { name = "httpx" },
+    { name = "shop-core" },
+]

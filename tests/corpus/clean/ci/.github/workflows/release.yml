@@ -1,0 +1,70 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          node-version: "22"
+      - name: Install the release tool
+        env:
+          TOOL_VERSION: "1.4.2"
+          TOOL_SHA256: ${{ vars.RELEASE_TOOL_SHA256 }}
+        run: |
+          curl -fsSLo tool.tar.gz "https://downloads.example.com/tool/v${TOOL_VERSION}/tool.tar.gz"
+          echo "${TOOL_SHA256}  tool.tar.gz" | sha256sum -c -
+          tar -xzf tool.tar.gz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/tool/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          npm ci
+          npm run build
+          rm -rf .cache || true
+      - name: Record the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Releasing ${TAG} at ${{ github.sha }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+    container:
+      image: node@sha256:3f1a0a6b5d1c4e7f8a9b0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f7
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist
+      - name: Log in to the registry
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          echo "::add-mask::${REGISTRY_TOKEN}"
+          echo "${REGISTRY_TOKEN}" | docker login ghcr.io -u release-bot --password-stdin
+          printf 'token present: %s\n' "${{ secrets.REGISTRY_TOKEN != '' }}"
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance dist/*.tgz

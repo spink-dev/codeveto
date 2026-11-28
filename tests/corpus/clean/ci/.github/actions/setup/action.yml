@@ -1,0 +1,18 @@
+name: Set up the toolchain
+description: Installs Node and the project's dependencies.
+inputs:
+  node-version:
+    description: Node version
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: npm
+    - name: Show versions
+      shell: bash
+      run: |
+        node --version
+        npm --version

@@ -1,0 +1,7 @@
+# Development tools, pinned with hashes by pip-compile.
+-r requirements.txt
+--index-url https://pypi.org/simple
+pytest==8.3.5 \
+    --hash=sha256:0f7d1a3e5b9c2d4f6e8a0b1c3d5e7f9a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e
+ruff==0.11.10
+-e ./tools/lint-plugins

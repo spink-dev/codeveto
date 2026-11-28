@@ -1,0 +1,4 @@
+[submodule "vendor/protocol"]
+	path = vendor/protocol
+	url = https://github.com/example/protocol.git
+	branch = main

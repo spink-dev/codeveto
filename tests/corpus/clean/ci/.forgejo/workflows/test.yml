@@ -1,0 +1,22 @@
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: docker
+    container:
+      image: python@sha256:9b4c3e2f1a0d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b
+    services:
+      postgres:
+        image: postgres@sha256:0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Test
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q
+          echo "branch: ${FORGEJO_REF_NAME:-unknown}"

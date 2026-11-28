@@ -1,0 +1,37 @@
+name: triage
+
+on:
+  issues:
+    types: [opened, edited]
+  pull_request_target:
+    types: [opened, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      # No checkout: this job never touches the pull request's code.
+      - name: Label bugs
+        if: contains(github.event.issue.title, 'bug') || contains(github.event.pull_request.title, 'fix')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          TITLE: ${{ github.event.issue.title || github.event.pull_request.title }}
+        run: |
+          echo "Labelling #${NUMBER}: ${TITLE}"
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label bug
+      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          BODY: ${{ github.event.issue.body }}
+        with:
+          script: |
+            const body = process.env.BODY || ''
+            if (body.length < 20) {
+              core.notice(`Issue ${context.issue.number} has a short description`)
+            }
