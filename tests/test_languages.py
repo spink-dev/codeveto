@@ -1026,3 +1026,18 @@ def test_new_class_precedence(path: str, cls: str, why: str) -> None:
 )
 def test_jenkinsfile_variants(path: str, language: str) -> None:
     assert language_of(path) == language
+
+
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        ("Dockerfile.dev", "dockerfile"),
+        ("docker/Containerfile.base", "dockerfile"),
+        ("dockerfile.prod", "dockerfile"),
+        ("lib/App/dockerfile.pm", "perl"),
+        ("docs/Dockerfile.md", "markdown"),
+        ("Dockerfile.dockerignore", "text"),
+    ],
+)
+def test_dockerfile_prefix_yields_to_known_extensions(path: str, language: str) -> None:
+    assert language_of(path) == language

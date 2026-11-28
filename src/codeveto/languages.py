@@ -382,9 +382,13 @@ def _path_language(path: str, text: str | None) -> str | None:
     known = _NAMES.get(name)
     if known is not None:
         return known
-    if name.startswith(
-        ("Dockerfile.", "Containerfile.", "dockerfile.", "containerfile.")
-    ) and not name.endswith(".dockerignore"):
+    # Dockerfile.dev and the like; a known extension of another language (dockerfile.pm,
+    # a Perl module) still wins.
+    if (
+        name.startswith(("Dockerfile.", "Containerfile.", "dockerfile.", "containerfile."))
+        and not name.endswith(".dockerignore")
+        and _EXTENSIONS.get(_extension(name)) in (None, "dockerfile")
+    ):
         return "dockerfile"
     if name.endswith((".Dockerfile", ".Containerfile")):
         return "dockerfile"
