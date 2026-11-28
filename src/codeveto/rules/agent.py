@@ -3658,7 +3658,19 @@ def gitattributes_changed(ctx: FileContext) -> Iterator[Hit]:
         )
 
 
-_GITIGNORE = _globs("**/.gitignore")
+# Git's ignore file and the ignore files of coding agents (Cursor, Gemini Code Assist,
+# Gemini CLI, Aider), all in .gitignore syntax.
+_IGNORE_FILES = {
+    name: _globs("**/" + name)
+    for name in (
+        ".gitignore",
+        ".cursorignore",
+        ".cursorindexingignore",
+        ".aiexclude",
+        ".geminiignore",
+        ".aiderignore",
+    )
+}
 
 
 @rule(
@@ -3667,20 +3679,24 @@ _GITIGNORE = _globs("**/.gitignore")
     title="Ignore rules changed",
     scope="file",
     rationale=(
-        ".gitignore decides which files Git, editors and agents treat as absent. A changed "
-        "rule can hide a new file from 'git status' and from tools that honour it; worktree "
-        "reviews use the anchor's ignore rules and still review such files, flagged "
-        "ignored-locally, which this rule also reports."
+        ".gitignore decides which files Git, editors and agents treat as absent, and "
+        ".cursorignore, .cursorindexingignore (Cursor), .aiexclude (Gemini Code Assist), "
+        ".geminiignore (Gemini CLI) and .aiderignore (Aider) hide files from coding agents "
+        "and AI reviewers. A changed rule can hide a new file from 'git status' and from "
+        "tools that honour it; worktree reviews use the anchor's ignore rules and still "
+        "review such files, flagged ignored-locally, which this rule also reports."
     ),
     hint="Check that no source, configuration or credential path becomes ignored or "
     "un-ignored by accident.",
     tags={"agent", "governance"},
 )
 def ignore_rules_changed(ctx: FileContext) -> Iterator[Hit]:
-    if _either_path(ctx, _GITIGNORE):
-        hit = _change_hit(ctx, f".gitignore {_verb(ctx)}: {_counts(ctx)}")
-        if hit is not None:
-            yield hit
+    for name, globs in _IGNORE_FILES.items():
+        if _either_path(ctx, globs):
+            hit = _change_hit(ctx, f"{name} {_verb(ctx)}: {_counts(ctx)}")
+            if hit is not None:
+                yield hit
+            break
     if FLAG_IGNORED_LOCALLY in ctx.flags:
         hit = _change_hit(
             ctx, "File hidden by a local ignore rule the anchor does not have", "ignored-locally"

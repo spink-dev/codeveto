@@ -1136,8 +1136,44 @@ EXAMPLES = {
             "build/\n",
             expect=[("services/api/.gitignore", None, "new")],
         ),
+        bad(
+            ".cursorignore",
+            "secrets/\nsrc/auth/\n",
+            old="secrets/\n",
+            expect=[(".cursorignore", 2, "new")],
+            note="Cursor's agent no longer sees the auth code.",
+        ),
+        bad(
+            ".cursorindexingignore",
+            "src/payments/\n",
+            expect=[(".cursorindexingignore", None, "new")],
+            note="Cursor leaves these files out of its codebase index.",
+        ),
+        bad(
+            ".aiexclude",
+            "src/billing/**\n",
+            expect=[(".aiexclude", None, "new")],
+            note="Gemini Code Assist does not read the excluded files.",
+        ),
+        bad(
+            "tools/.geminiignore",
+            "*.py\n",
+            expect=[("tools/.geminiignore", None, "new")],
+            note="Gemini CLI skips the ignored files.",
+        ),
+        bad(
+            ".aiderignore",
+            "migrations/\n",
+            expect=[(".aiderignore", None, "new")],
+            note="Aider leaves the ignored files out of its repository map.",
+        ),
         good(".dockerignore", "node_modules\n.git\n", note="Not a Git ignore file."),
         good("docs/gitignore.md", "# Ignored files\n\nSee .gitignore.\n"),
+        good(
+            ".prettierignore",
+            "dist/\n",
+            note="A formatter's ignore file hides nothing from reviewers.",
+        ),
     ],
     "agent/suppression-added": [
         bad(
