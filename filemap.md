@@ -23,8 +23,13 @@
 - `src/codeveto/__main__.py` — `python -m codeveto`
 - `src/codeveto/cli.py` — argparse CLI entry point `main()`
 - `src/codeveto/py.typed` — PEP 561 typed marker
+- `src/codeveto/model.py` — frozen change model: Side, FileStatus, FileKind, Hunk, FileChange (+ `from_texts` difflib builder), Changeset; `git_lines`, `deletion_points`
+- `src/codeveto/rules/__init__.py` — rules package (pack auto-discovery arrives in A3b)
+- `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
 - `src/codeveto/data/` — package data shipped in the wheel
 - `tests/test_cli_smoke.py` — CLI smoke tests
+- `tests/test_model.py` — model tests: Git line numbering, hunks, deletion points, invariants
+- `tests/rules/test_base_api.py` — rule API tests: Hit, Severity, `@rule` validation, registry, example markers, FileContext helpers
 
 ## CI
 - `.github/workflows/ci.yml` — lint, test matrix (3.11–3.14, macOS, Windows) and site build/check; actions pinned by SHA
