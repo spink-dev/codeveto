@@ -1080,3 +1080,173 @@ def test_golden_output(name: str) -> None:
 
 def test_every_golden_file_has_a_case() -> None:
     assert {p.stem for p in GOLDEN.glob("*.json")} == set(GOLDEN_CASES)
+
+
+# --- Statements (statements.split for these languages) -------------------------------------------
+
+
+def stmt_texts(language: str, text: str) -> list[str]:
+    from codeveto.statements import split
+
+    result = lex(text, language)
+    return [s.text for s in split(text, language, result, mask(text, result))]
+
+
+def test_c_directives_are_their_own_statements() -> None:
+    text = (
+        "#include <stdio.h>\n"
+        "#define MAX(a, b) \\\n"
+        "    ((a) > (b) ? (a) : (b))\n"
+        "  #  ifdef DEBUG\n"
+        "int x = 1;\n"
+        "#endif\n"
+    )
+    assert stmt_texts("c", text) == [
+        "#include <stdio.h>",
+        "#define MAX(a, b) \\\n    ((a) > (b) ? (a) : (b))",
+        "#  ifdef DEBUG",
+        "int x = 1;",
+        "#endif",
+    ]
+
+
+def test_c_case_blocks_and_brace_initializers() -> None:
+    text = "struct point origin = {0, 0};\nswitch (x) {\ncase 1: {\n    break;\n}\n}\n"
+    assert stmt_texts("c", text) == [
+        "struct point origin = {0, 0};",
+        "switch (x) {",
+        "case 1: {",
+        "break;",
+        "}",
+        "}",
+    ]
+
+
+def test_cpp_brace_initialization_stays_in_its_statement() -> None:
+    text = (
+        "namespace app {\n"
+        "class W : public B {\n"
+        "  int get() const { return v_; }\n"
+        "  auto f() -> int {\n"
+        "    std::vector<int> v{1, 2};\n"
+        "    return {1, 2};\n"
+        "  }\n"
+        "};\n"
+        "}\n"
+    )
+    assert stmt_texts("cpp", text) == [
+        "namespace app {",
+        "class W : public B {",
+        "int get() const {",
+        "return v_;",
+        "}",
+        "auto f() -> int {",
+        "std::vector<int> v{1, 2};",
+        "return {1, 2};",
+        "}",
+        "};",
+        "}",
+    ]
+
+
+def test_objc_interface_lines_and_methods() -> None:
+    text = (
+        "@interface Foo : NSObject\n"
+        "@property int x;\n"
+        "@end\n"
+        "@implementation Foo\n"
+        "- (void)run {\n"
+        '  NSLog(@"%d", 1);\n'
+        "}\n"
+        "@end\n"
+    )
+    assert stmt_texts("objc", text) == [
+        "@interface Foo : NSObject",
+        "@property int x;",
+        "@end",
+        "@implementation Foo",
+        "- (void)run {",
+        'NSLog(@"%d", 1);',
+        "}",
+        "@end",
+    ]
+
+
+def test_csharp_initializers_and_blocks() -> None:
+    text = (
+        "var o = new Options\n"
+        "{\n"
+        "    Indent = true,\n"
+        "};\n"
+        "Foo(new Bar { A = 1 });\n"
+        'var y = x switch { 1 => "a", _ => "b" };\n'
+        'var p = new Person("a") { Age = 1 };\n'
+        "list.ForEach(x => { Use(x); });\n"
+        "if (a == b)\n"
+        "{\n"
+        "    Run();\n"
+        "}\n"
+        "class C<T> where T : new()\n"
+        "{\n"
+        "}\n"
+        "#region it's\n"
+    )
+    assert stmt_texts("csharp", text) == [
+        "var o = new Options\n{\n    Indent = true,\n};",
+        "Foo(new Bar { A = 1 });",
+        'var y = x switch { 1 => "a", _ => "b" };',
+        'var p = new Person("a") { Age = 1 };',
+        "list.ForEach(x => {",
+        "Use(x);",
+        "});",
+        "if (a == b)\n{",
+        "Run();",
+        "}",
+        "class C<T> where T : new()\n{",
+        "}",
+        "#region it's",
+    ]
+
+
+def test_newline_ends_statements_in_swift_scala_and_groovy() -> None:
+    assert stmt_texts(
+        "swift", 'import Foundation\nlet a = [1]\n    .map { $0 }\nlet b = "x"\n'
+    ) == [
+        "import Foundation",
+        "let a = [1]\n    .map {",
+        "$0",
+        "}",
+        'let b = "x"',
+    ]
+    assert stmt_texts("scala", "val a = 1 +\n  2\ndef f(x: Int): Int = {\n  x\n}\n") == [
+        "val a = 1 +\n  2",
+        "def f(x: Int): Int = {",
+        "x",
+        "}",
+    ]
+    assert stmt_texts("groovy", "pipeline {\n  agent any\n  sh '''\n  x\n  '''\n}\n") == [
+        "pipeline {",
+        "agent any",
+        "sh '''\n  x\n  '''",
+        "}",
+    ]
+    # Near miss: Dart, like Java, needs semicolons.
+    assert stmt_texts("dart", "final a = 1\n    + 2;\nfinal b = {'k': 1};\n") == [
+        "final a = 1\n    + 2;",
+        "final b = {'k': 1};",
+    ]
+
+
+def test_php_statements_inside_regions() -> None:
+    text = (
+        "<p><?php if ($x): ?>\n<b><?= $y ?></b>\n<?php endif; ?>\n"
+        "<?php\nfunction f() {\n  return 1;\n}\n"
+    )
+    assert stmt_texts("php", text) == [
+        "if ($x):",
+        "$y",
+        "endif;",
+        "function f() {",
+        "return 1;",
+        "}",
+    ]

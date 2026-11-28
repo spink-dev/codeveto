@@ -14,9 +14,19 @@ A :class:`Statement` is a source range that rules can treat as one unit:
   statement. A brace opens a block after ``)``, ``=>`` or a name (in
   JavaScript/TypeScript not after ``return`` and similar keywords; in Go and
   Rust only when the statement starts with a block keyword such as ``if``,
-  ``fn`` or ``struct``). JavaScript, TypeScript, Go and Kotlin also end a
-  statement at a line break unless the line ends with an operator or the next
-  line starts with ``.``, ``?.``, ``&&`` or ``||``; Java and Rust do not.
+  ``fn`` or ``struct``). C, C++ and Objective-C keep brace initialization
+  (``T v{1}``, ``return {a, b}``) inside the statement and open a block
+  after ``case x:``; C# keeps object and collection initializers, switch and
+  ``with`` expressions inside a statement that is an expression (``=``,
+  ``=>``, ``new``, ``return``...); Swift, Scala and Groovy open a block after
+  ``=``. A preprocessor directive (C family, C#) is a statement of its own
+  line, and so is an Objective-C ``@interface``/``@implementation``/``@end``
+  line. JavaScript, TypeScript, Go, Kotlin, Swift, Scala and Groovy also end
+  a statement at a line break unless the line ends with an operator or the
+  next line starts with ``.``, ``?.``, ``&&`` or ``||``; Java, Rust, C, C++,
+  Objective-C, C# and Dart do not.
+- PHP: the C-family rules inside ``<?php ... ?>`` regions; ``?>`` ends a
+  statement and markup is blank.
 - Shell and Dockerfile: physical lines joined by line continuations, trailing
   ``|``/``&&``/``||``, multi-line strings and heredoc bodies.
 - YAML: physical lines joined by multi-line strings and block scalar bodies.
@@ -277,7 +287,11 @@ _JS_KEYWORD_EXPR = frozenset(
     {"return", "yield", "await", "case", "typeof", "in", "of", "new", "delete", "void", "throw"}
 )
 _LINE_END_OPS = frozenset("=+-*%&|^<>?,.!~")
-_ASI_LANGUAGES = frozenset({"javascript", "typescript", "go", "kotlin"})
+_ASI_LANGUAGES = frozenset({"javascript", "typescript", "go", "kotlin", "swift", "scala", "groovy"})
+_PREPROCESSED = frozenset({"c", "cpp", "objc", "csharp"})
+_C_LIKE = frozenset({"c", "cpp", "objc"})
+# No brace literals: "= {" opens a method body, block expression or closure.
+_EQ_BLOCK = frozenset({"swift", "scala", "groovy"})
 
 
 def _is_word(c: str) -> bool:
@@ -314,6 +328,47 @@ _BLOCK_KEYWORDS = {
         }
     ),
 }
+# C, C++ and Objective-C write brace initialization as ``T v{...}`` and
+# ``return {...}``; a brace after a name opens a block only after one of
+# these words, in a statement led by one of the leading keywords, in an
+# Objective-C method definition or after a trailing return type.
+_C_BLOCK_WORDS = frozenset(
+    {
+        "else",
+        "do",
+        "try",
+        "const",
+        "override",
+        "final",
+        "noexcept",
+        "mutable",
+        "volatile",
+        "struct",
+        "class",
+        "union",
+        "enum",
+        "namespace",
+    }
+)
+_C_LEADING = frozenset(
+    {
+        "class",
+        "struct",
+        "union",
+        "enum",
+        "namespace",
+        "extern",
+        "template",
+        "interface",
+        "implementation",
+        "protocol",
+    }
+)
+# C#: a statement holding one of these words (or "=" or "=>") at its own
+# level is an expression, so a "{" in it starts an object or collection
+# initializer, a switch expression or a "with" expression, not a block.
+_CS_EXPR_WORDS = frozenset({"new", "return", "yield", "throw", "await", "with"})
+_OBJC_LINE = re.compile(r"@(?:interface|implementation|protocol|end)(?![A-Za-z0-9_])")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -322,7 +377,9 @@ class _Leading:
 
     def __init__(self, flat: str, language: str) -> None:
         self.flat = flat
-        self.keywords = _BLOCK_KEYWORDS.get(language, frozenset())
+        self.keywords = _BLOCK_KEYWORDS.get(language) or (
+            _C_LEADING if language in _C_LIKE else frozenset()
+        )
         self.start = -1
         self.value = False
 
@@ -349,18 +406,49 @@ def _go_header(flat: str, start: int, stop: int) -> bool:
     return m is not None and m.group() in _GO_HEADERS
 
 
-def _block_brace(flat: str, i: int, k: int, floor: int, language: str, leading: _Leading) -> bool:
+def _block_brace(
+    flat: str,
+    i: int,
+    k: int,
+    floor: int,
+    language: str,
+    leading: _Leading,
+    *,
+    expr: bool = False,
+    inside: bool = False,
+) -> bool:
     """Does the ``{`` at ``i`` open a block (rather than an object or struct literal)?
 
-    ``k`` is the last non-blank index before it in the statement (or ``-1``).
+    ``k`` is the last non-blank index before it in the statement (or ``-1``);
+    ``expr`` (C#) says the statement is an expression so far and ``inside``
+    that the brace sits inside brackets.
     """
     if k < floor:
         return True
     c = flat[k]
-    if c == ")":
+    arrow = c == ">" and k > floor and flat[k - 1] == "="
+    if language == "csharp":
+        if arrow:
+            return True  # a lambda body
+        if expr or inside:
+            return False  # an initializer, switch or with expression
+        return c in ")]>:;}" or _is_word(c)
+    if c == ")" or arrow or (c == "=" and language in _EQ_BLOCK):
         return True
-    if c == ">" and k > floor and flat[k - 1] == "=":
-        return True
+    if language in _C_LIKE:
+        if c == ":":
+            return True  # case 1: {
+        if not _is_word(c):
+            return c in ";}"
+        s = k
+        while s > floor and _is_word(flat[s - 1]):
+            s -= 1
+        return (
+            flat[s : k + 1] in _C_BLOCK_WORDS
+            or leading(floor, i)
+            or (language == "objc" and flat[floor] in "-+")
+            or flat.find("->", max(floor, i - 256), i) >= 0
+        )
     if language in _BLOCK_KEYWORDS:
         # Go and Rust: a statement led by a block keyword opens a block
         # ("for i := 0; i < n; i++ {", "if v[0] {"), unless the brace sits
@@ -381,23 +469,41 @@ def _block_brace(flat: str, i: int, k: int, floor: int, language: str, leading: 
     return c in ";}"
 
 
-def _c_family(b: _Builder, flat: str, language: str) -> None:
+def _c_family(b: _Builder, flat: str, language: str, stops: frozenset[int] = frozenset()) -> None:
+    """Bracket-balanced statements; ``stops`` are offsets that end one (PHP ``?>``)."""
     n = len(flat)
     asi = language in _ASI_LANGUAGES
+    directives = language in _PREPROCESSED
+    csharp = language == "csharp"
+    objc = language == "objc"
     leading = _Leading(flat, language)
     scopes: list[list[str]] = [[]]
     start: int | None = None
     last_sig = -1  # last non-blank index of the current statement
     next_sig = -1  # first non-blank index after the latest line break looked at
+    expr = False  # C#: the statement is an expression so far
+    line_stmt = False  # an Objective-C @interface/@implementation/@end line
     i = 0
     while i < n:
         c = flat[i]
+        if stops and start is not None and i in stops:
+            b.add(start, i)
+            start = None
         if start is None:
             if c in _WS:
                 i += 1
                 continue
+            if directives and c == "#" and _line_start(flat, i):
+                # A preprocessor directive is its own statement, to the end of
+                # its line (C: after line splices).
+                e = _directive_end(flat, i, splices=not csharp)
+                b.add(i, e)
+                i = e
+                continue
             start = i
             last_sig = -1
+            expr = False
+            line_stmt = objc and _OBJC_LINE.match(flat, i) is not None
         cur = scopes[-1]
         if c in "([":
             cur.append(c)
@@ -405,7 +511,9 @@ def _c_family(b: _Builder, flat: str, language: str) -> None:
             if cur:
                 cur.pop()
         elif c == "{":
-            if _block_brace(flat, i, last_sig, start, language, leading):
+            if _block_brace(
+                flat, i, last_sig, start, language, leading, expr=expr, inside=bool(cur)
+            ):
                 b.add(start, i + 1)
                 start = None
                 scopes.append([])
@@ -434,22 +542,59 @@ def _c_family(b: _Builder, flat: str, language: str) -> None:
             start = None
             i += 1
             continue
-        elif c == "\n" and not cur and asi:
-            if next_sig <= i:
+        elif c == "\n" and not cur and (asi or line_stmt):
+            if not line_stmt and next_sig <= i:
                 j = i + 1
                 while j < n and flat[j] in _WS:
                     j += 1
                 next_sig = j
-            if not _continues(flat, start, last_sig, next_sig):
+            if line_stmt or not _continues(flat, start, last_sig, next_sig):
                 b.add(start, i)
                 start = None
                 i += 1
                 continue
+        elif csharp and not cur and not expr:
+            expr = _cs_expression(flat, i, c)
         if c not in _WS:
             last_sig = i
         i += 1
     if start is not None:
         b.add(start, n)
+
+
+def _line_start(flat: str, i: int) -> bool:
+    k = i - 1
+    while k >= 0 and flat[k] in " \t\f\v":
+        k -= 1
+    return k < 0 or flat[k] == "\n"
+
+
+def _directive_end(flat: str, i: int, *, splices: bool) -> int:
+    """The line break ending the directive at ``i`` (or the end of ``flat``)."""
+    n = len(flat)
+    e = flat.find("\n", i)
+    while splices and e >= 0:
+        k = e - 1
+        if k >= i and flat[k] == "\r":
+            k -= 1
+        if k < i or flat[k] != "\\":
+            break
+        e = flat.find("\n", e + 1)
+    return n if e < 0 else e
+
+
+def _cs_expression(flat: str, i: int, c: str) -> bool:
+    """Does the character at ``i`` make a C# statement an expression?"""
+    if c == "=":
+        # "=", "+=", "??=" and "=>", not "==", "!=", "<=" or ">=".
+        return flat[i + 1 : i + 2] != "=" and (i == 0 or flat[i - 1] not in "=!<>")
+    if not ("a" <= c <= "z") or (i > 0 and _is_word(flat[i - 1])):
+        return False
+    m = _WORD.match(flat, i)
+    if m is None or m.group() not in _CS_EXPR_WORDS:
+        return False
+    # "where T : new()" is a constraint, not an object creation.
+    return not (m.group() == "new" and flat.startswith("()", m.end()))
 
 
 def _continues(flat: str, start: int, k: int, j: int) -> bool:
@@ -586,6 +731,9 @@ def split(
         return b.done()
     if fam == "c" or (fam == "sfc" and language in ("javascript", "typescript")):
         _c_family(b, flat, language)
+    elif fam == "php":
+        # Code regions only (markup is blank); "?>" ends a statement.
+        _c_family(b, flat, language, frozenset(end for _, end in result.regions or ()))
     elif fam == "shell":
         _lines(b, flat, joins=_joining_newlines(text, result), shell_esc="\\", pipes=True)
     elif fam == "dockerfile":
