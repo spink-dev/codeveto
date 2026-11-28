@@ -315,6 +315,9 @@ _INTERPRETERS: dict[str, str] = {
 _ENV_OPTIONS_WITH_ARG = frozenset({"-u", "-C", "-P", "--unset", "--chdir"})
 
 
+_DOCKERFILE_NAME = re.compile(r"[Dd]ockerfile[-_.]|[Cc]ontainerfile[-_.]")
+
+
 def _basename(path: str) -> str:
     return path.rsplit("/", 1)[-1]
 
@@ -387,10 +390,8 @@ def _path_language(path: str, text: str | None) -> str | None:
     known = _NAMES.get(name)
     if known is not None:
         return known
-    if name.startswith(
-        ("Dockerfile.", "Containerfile.", "dockerfile.", "containerfile.")
-    ) and not name.endswith(".dockerignore"):
-        return "dockerfile"
+    if _DOCKERFILE_NAME.match(name) and not name.endswith(".dockerignore"):
+        return "dockerfile"  # Dockerfile.prod, Dockerfile-prod, Dockerfile_api
     if name.endswith((".Dockerfile", ".Containerfile")):
         return "dockerfile"
     ext = _extension(name)

@@ -121,6 +121,11 @@ def test_extensions(path: str, language: str) -> None:
         ("docker/Dockerfile.prod", "dockerfile"),
         ("Dockerfile.dev", "dockerfile"),
         ("Containerfile.alpine", "dockerfile"),
+        ("Dockerfile-prod", "dockerfile"),  # docker build -f takes any name
+        ("docker/Dockerfile_api", "dockerfile"),
+        ("Containerfile-ubi", "dockerfile"),
+        ("dockerfile_dev", "dockerfile"),
+        ("Dockerfiles", "text"),
         ("api.Dockerfile", "dockerfile"),
         ("api.dockerfile", "dockerfile"),
         ("x.containerfile", "dockerfile"),
