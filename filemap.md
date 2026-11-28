@@ -20,7 +20,7 @@
 ## Docs
 - `docs/SPEC.md` — product and architecture spec; read before structural changes
 - `docs/PLAN.md` — task plan, ownership table, rule catalogue
-- `docs/precision.md` — the 0.1.0 precision audit: method, corpora, per-rule numbers, triaged errors, rule changes, performance, limitations
+- `docs/precision.md` — precision audits (0.1.0 and the 0.2.0 languages): method, corpora, per-rule and per-language numbers, triaged errors, partial rates, rule changes, performance, limitations
 - `docs/design/home-mockup.html` — approved visual reference for the website (tokens, layout, copy)
 - `docs/design/references.md` — distilled design rules (type, colour, motion, bans)
 - `docs/agents.md` — pointer to the agent and hook recipes, now in `site/src/content/docs/local-and-agents.md`
@@ -94,8 +94,8 @@
 - `tests/rules/test_base_api.py` — rule API tests: Hit, Severity, `@rule` validation, registry, example markers, FileContext helpers
 
 ## Scripts
-- `scripts/precision.py` — precision measurement over real code (`added` trees or commit `history`), JSON/Markdown reports, `summary`
-- `scripts/bench.py` — rule timing per rule and pack, slowest calls, memory, budget events, synthetic worst cases
+- `scripts/precision.py` — precision measurement over real code (`added` trees or commit `history`), JSON/Markdown reports split per language, `summary`
+- `scripts/bench.py` — rule timing per rule and pack, slowest calls, memory, budget events, synthetic worst cases (including the 0.2.0 languages)
 - `scripts/site_data.py` — generates `site/src/data/demo.json` and `rules.json` from the real CLI over `examples/demo/` (`--check` in CI)
 - `scripts/release_notes.py` — validates a release tag against `__version__` and extracts its CHANGELOG section
 

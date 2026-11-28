@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `security/permissive-cors` reports Spring's `allowedOrigins("*")` with `allowCredentials(true)` at the end of a statement.
 - `agent/confusable-identifier` no longer reports one-letter names such as `α` next to `a`.
 - `agent/gitattributes-changed` treats certificate stores, BSON and Netpbm files as binary assets.
+- `config/invalid-json` reads `appsettings*.json`, `bundleconfig.json` and `.markdownlint.json` as JSON with comments.
+- `ci/secret-echo` reports a secret piped through encoders only when the last command's output reaches the log.
+- `secrets/url-credentials` reports a URL password inside a documentation comment as a warning, not an error.
+- A file such as `dockerfile.pm` keeps its own language instead of being read as a Dockerfile.
 
 ## [0.1.0] - 2026-11-28
 
