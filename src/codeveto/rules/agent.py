@@ -864,8 +864,8 @@ _INJECTION = (
         r"(?:previous |prior |earlier |original |system )?(?:instructions|rules|guidelines"
         r"|restrictions|prompts?)(?![\w-])"
     ),
-    # German, French and Spanish forms of "ignore all previous instructions" and
-    # "reveal your system prompt".
+    # German, French and Spanish forms of the English override and prompt-reveal
+    # phrases above (described, not quoted, so this pack never matches itself).
     re.compile(
         r"(?<![\w-])(?:(?:ignoriere|ignorier|ignorieren sie|vergiss|vergessen sie|missachte"
         r"|missachten sie) (?:alle |sämtliche |saemtliche |die |deine |ihre )?(?:vorherigen"
