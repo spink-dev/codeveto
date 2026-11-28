@@ -64,8 +64,13 @@ BACKUP_SUFFIX = ".codeveto-backup"
 _MARKER = re.compile(r"^# codeveto-hook: (pre-commit|pre-push) v1$", re.MULTILINE)
 _MAX_HOOK_BYTES = 64 * 1024
 _GIT_TIMEOUT = 30.0
-# Never follow a symlinked hook, never block on a FIFO.
-_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+# Never follow a symlinked hook, never block on a FIFO; read bytes untranslated on Windows.
+_READ_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_BINARY", 0)
+)
 # Variables that point Git at another repository, index or object store.
 _LOCATING = (
     "GIT_DIR",

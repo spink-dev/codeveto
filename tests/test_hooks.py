@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -68,7 +69,7 @@ def test_install_writes_an_absolute_isolated_hook(
     text = path.read_text(encoding="utf-8")
     assert text.startswith("#!/bin/sh\n")
     assert f"# codeveto-hook: {name} v1\n" in text
-    assert f"{sys.executable} -I -m codeveto" in text
+    assert f"{shlex.quote(sys.executable)} -I -m codeveto" in text
     assert "uv run" not in text and "--no-verify" in text
     assert hooks.is_own_hook(path, name)
     other = "pre-push" if name == "pre-commit" else "pre-commit"
@@ -150,9 +151,13 @@ def test_a_symlinked_hook_is_foreign_and_never_followed(repo: GitRepo, tmp_path:
 def test_marker_checks_are_bounded(repo: GitRepo) -> None:
     path = _hook(repo, "pre-commit")
     path.parent.mkdir(exist_ok=True)
-    path.write_text(hooks.script("pre-commit") + "#" * (70 * 1024), encoding="utf-8")
+    path.write_text(
+        hooks.script("pre-commit") + "#" * (70 * 1024), encoding="utf-8", newline="\n"
+    )
     assert not hooks.is_own_hook(path, "pre-commit")
-    path.write_text("#!/bin/sh\n# codeveto-hook: pre-commit v1 (edited)\n", encoding="utf-8")
+    path.write_text(
+        "#!/bin/sh\n# codeveto-hook: pre-commit v1 (edited)\n", encoding="utf-8", newline="\n"
+    )
     assert not hooks.is_own_hook(path, "pre-commit")
 
 
