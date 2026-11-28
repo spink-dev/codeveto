@@ -3,7 +3,7 @@
 :func:`review` runs every enabled rule over a :class:`~codeveto.model.Changeset`
 and returns an :class:`EngineResult`. Configuration reaches the engine only
 through a :class:`Policy` (implemented by ``config.py``; :class:`DefaultPolicy`
-otherwise).
+otherwise), and the engine applies what the policy returns as is.
 
 Order of work:
 
@@ -12,9 +12,11 @@ Order of work:
    Files intake skipped (``skipped:<reason>``, ``invalid-path``) are
    ``skipped``; binary, symlink, submodule and LFS-pointer files are
    ``checked`` only when an enabled ``file`` rule handles their kind, else
-   ``skipped`` (benign for a deleted file, a pure rename or an image binary).
-   Lexer and YAML ``text_issues`` and changed lines over ``MAX_LINE_CHARS``
-   make a text file ``partial``.
+   ``skipped``. That is benign only for a deleted file, a pure rename, or an
+   image binary: one intake identified by magic bytes (``image:<format>``
+   flag) that is not executable and did not change mode. Lexer and YAML
+   ``text_issues`` make a text file ``partial``; long lines do not, since
+   ``changed_lines()`` hands them to rules as overlapping windows.
 2. ``line`` and ``file`` rules run per file, sorted by ID, selected by
    language, class and kind. Classes suppress packs as SPEC 5.4 says: ``docs``
    suppresses the language bug-pattern packs, ``generated``/``vendored``/
@@ -30,54 +32,72 @@ Order of work:
    ``path`` on a change hit or a bad redact span is a rule error.
 4. Introduced-only filter (``line`` rules with ``introduced_only``): when a
    rule's call leaves new-side hits, it runs again on the paired old side (a
-   reversed ``FileContext`` of ``old_text`` whose changed lines are the
-   removed lines). A new hit is dropped when an unused old hit of the same
-   rule matches it: first in the same hunk with equal *identity* (normalized
-   evidence, or both without evidence), else anywhere in the file with an
-   equal *moved key* (normalized evidence, or the normalized line text when
-   there is none) for moved blocks. Normalization (:func:`normalize`) removes
-   all whitespace and maps ``'`` and backticks to ``"``, so reformatting and
-   requoting do not re-report; a rename on a line matches when the rule's
-   evidence leaves the renamed name out (or the rule gives none). Each old
-   hit cancels at most one new hit.
-5. Exceptions and budgets: a rule exception makes the file ``partial`` with
-   an issue naming the rule and file (only the exception's type name is
-   shown, never its text); :class:`~codeveto.rules.base.PartialCoverage`
-   makes it ``partial`` with the rule's reason and keeps earlier hits. Rule
-   time is measured per call; once a rule has spent ``rule_budget_s`` in
-   total, or the review ``total_budget_s``, no further calls of it (or of any
-   rule) are scheduled, the files left out become ``partial`` and an issue
-   makes the review incomplete.
+   reversed ``FileContext`` of ``old_text``). Old hits count on removed lines
+   and on the old line next to each deletion point (the line a deletion-point
+   anchor stands for). Each hit's *key* is its normalized evidence, or its
+   normalized line text when it has none. A new hit is dropped when an
+   unused old hit of the same rule has the same key, first in the same hunk,
+   else anywhere in the file (a moved block); each old hit cancels at most
+   one new hit. :func:`normalize` strips the ends and collapses whitespace
+   runs to one space, so re-indenting does not re-report, while a changed
+   argument, string or quote does.
+5. Exceptions and budgets: a rule that raises (anything but
+   ``KeyboardInterrupt``: ``SystemExit`` and ``GeneratorExit`` too) keeps the
+   hits it yielded before, and its file becomes ``partial`` with an issue
+   naming the rule and file (only the exception's type name is shown, never
+   its text). :class:`~codeveto.rules.base.PartialCoverage` makes the file
+   ``partial`` with the rule's reason. Rule time is measured per call; on
+   POSIX in the main thread an interval timer (``SIGALRM``) also interrupts a
+   call that outlives its rule's remaining budget or the review's, and the
+   previous handler and timer are restored afterwards. Once a rule has spent
+   ``rule_budget_s`` in total, or the review ``total_budget_s``, no further
+   calls of it (or of any rule) are scheduled, the files left out become
+   ``partial`` and an issue naming the rule makes the review incomplete.
+   Code that ignores signals (a regex running in C, other threads, Windows)
+   cannot be interrupted: callers enforce :func:`hard_deadline_s` with a
+   watchdog (see there).
 6. Dedupe on ``(rule, path, side, line)``, severity as ``policy.severity``
    returns it, config ignores (``policy.ignore_reason``; the policy alone
    enforces the repository-config limits on non-waivable rules, SPEC 6.3),
-   inline ignores (SPEC 7.3: never for non-waivable rules or ``secrets/``,
-   ``agent/``, ``ci/``), redaction of every
-   snippet, message and evidence with every secret any hit marked, stable
-   fingerprints, then a cap of :data:`MAX_FINDINGS` keeping blocking findings
-   first, and the verdict.
+   inline ignores (SPEC 7.3, see :func:`inline_ignorable` and step 7),
+   redaction, stable fingerprints, then a cap of :data:`MAX_FINDINGS` keeping
+   blocking findings first, and the verdict.
+7. Inline ignores: a ``codeveto-ignore: <rule> -- <reason>`` comment covers
+   its own line when code precedes it, else its line and the next. It is
+   honoured only when the policy allows inline ignores, the rule is
+   :func:`inline_ignorable`, the old side had the same ignore comment at the
+   paired line (a comment created around an unchanged line does not count),
+   and the covered line is not a pure insertion. Any other ignore next to a
+   finding becomes a :class:`ProposedIgnore` and the finding stays; when
+   ``agent/suppression-added`` is registered and enabled, each added or
+   edited one also raises that rule at the finding's severity.
+8. Redaction: every secret any hit marked (``Hit.redact``) is replaced by
+   ``[redacted]`` in every snippet, message, evidence, proposed-ignore text
+   and coverage reason the result carries. Paths are not redacted: a secret
+   in a file name stays visible.
 """
 
 from __future__ import annotations
 
 import bisect
-import contextlib
 import dataclasses
 import hashlib
 import json
 import re
+import signal
+import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from types import FrameType
 from typing import Literal, Protocol
 
 from codeveto import languages, redact
-from codeveto.git import FLAG_INVALID_PATH, FLAG_MODE_CHANGE, SKIPPED_PREFIX
-from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Hunk, Side
+from codeveto.git import FLAG_IMAGE_PREFIX, FLAG_INVALID_PATH, FLAG_MODE_CHANGE, SKIPPED_PREFIX
+from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Hunk, Side, git_lines
 from codeveto.rules.base import (
-    MAX_LINE_CHARS,
     RULE_ID,
     ChangeContext,
     FileContext,
@@ -96,6 +116,7 @@ __all__ = [
     "BENIGN_REASONS",
     "DEFAULT_RULE_BUDGET_S",
     "DEFAULT_TOTAL_BUDGET_S",
+    "HARD_DEADLINE_GRACE_S",
     "LANGUAGE_PACKS",
     "MAX_FINDINGS",
     "MAX_HITS_PER_CALL",
@@ -115,6 +136,7 @@ __all__ = [
     "ProposedIgnore",
     "Suppressed",
     "Verdict",
+    "hard_deadline_s",
     "inline_ignorable",
     "normalize",
     "review",
@@ -133,6 +155,8 @@ DEFAULT_RULE_BUDGET_S = 10.0
 """Total time one rule may spend in a review before it is no longer scheduled."""
 DEFAULT_TOTAL_BUDGET_S = 120.0
 """Time the whole rule run may take before no further rule calls are scheduled."""
+HARD_DEADLINE_GRACE_S = 30.0
+"""Slack :func:`hard_deadline_s` adds on top of the budgets."""
 
 LANGUAGE_PACKS = frozenset({"python", "js", "go", "rust", "shell", "docker", "sql"})
 """Language bug-pattern packs (SPEC 6.1)."""
@@ -152,23 +176,6 @@ REASON_IMAGE_BINARY = "image binary"
 BENIGN_REASONS = frozenset({REASON_DELETED, REASON_PURE_RENAME, REASON_IMAGE_BINARY})
 """Coverage reasons that do not make a review incomplete (SPEC 5.6)."""
 
-_IMAGE_EXTENSIONS = frozenset(
-    {
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".webp",
-        ".ico",
-        ".bmp",
-        ".tif",
-        ".tiff",
-        ".avif",
-        ".heic",
-        ".heif",
-        ".icns",
-    }
-)
 _KIND_REASONS: dict[FileKind, str] = {
     FileKind.BINARY: "binary file",
     FileKind.SYMLINK: "symlink",
@@ -177,6 +184,24 @@ _KIND_REASONS: dict[FileKind, str] = {
 }
 _SUPPRESSION_RULE = "agent/suppression-added"
 _EXECUTABLE = "100755"
+_ALARM_REPEAT_S = 0.05
+
+
+def hard_deadline_s(
+    total_budget_s: float = DEFAULT_TOTAL_BUDGET_S, rule_budget_s: float = DEFAULT_RULE_BUDGET_S
+) -> float:
+    """Wall-clock seconds after which a caller should abandon :func:`review`.
+
+    The engine stops scheduling rules once ``total_budget_s`` is spent and
+    interrupts a running rule with ``SIGALRM`` where it can. Where it cannot
+    (Windows, a review outside the main thread, a rule stuck in C code such
+    as a backtracking regex, which holds off signal handlers), only the
+    caller can stop it: the CLI runs a watchdog thread that, if ``review``
+    has not returned within this many seconds of starting, reports the review
+    ``incomplete`` ("rule run exceeded its hard deadline") and exits with code
+    2 without waiting for the rule.
+    """
+    return total_budget_s + rule_budget_s + HARD_DEADLINE_GRACE_S
 
 
 # --- Policy ------------------------------------------------------------------------
@@ -277,8 +302,8 @@ class Issue:
 
     ``kind`` is a fixed code (``changeset``, ``file``, ``policy``,
     ``rule-error``, ``rule-partial``, ``rule-hits``, ``rule-budget``,
-    ``total-budget``, ``finding-cap``); ``message`` is text CodeVeto wrote,
-    never repository text (paths are kept apart in ``path``).
+    ``rule-timeout``, ``total-budget``, ``finding-cap``); ``message`` is text
+    CodeVeto wrote, never repository text (paths are kept apart in ``path``).
     ``incomplete`` issues force an ``incomplete`` verdict unless a finding
     blocks.
     """
@@ -327,7 +352,9 @@ class ProposedIgnore:
 
     ``line`` is the comment's line; ``rule`` and ``reason`` are the comment's
     text as written (bounded, redacted). ``why`` is ``malformed``,
-    ``not-ignorable``, ``added-by-change`` or ``inline-ignores-disabled``;
+    ``not-ignorable``, ``added-by-change`` (the old side had no such
+    comment at this line), ``covers-added-line`` (an unchanged comment above
+    a newly inserted line) or ``inline-ignores-disabled``;
     ``comment_changed`` says whether the change added or edited the comment.
     """
 
@@ -377,14 +404,7 @@ class EngineResult:
 
 
 def normalize(text: str) -> str:
-    """Evidence normalization for the introduced-only filter.
-
-    Removes every whitespace character and maps ``'`` and backticks to ``"``.
-    """
-    return "".join(text.split()).replace("'", '"').replace("`", '"')
-
-
-def _line_text(text: str) -> str:
+    """Key normalization for the introduced-only filter: strip, collapse whitespace runs."""
     return " ".join(text.split())
 
 
@@ -420,16 +440,24 @@ def _is_pure_rename(change: FileChange) -> bool:
     return change.similarity == 100
 
 
+def _is_benign_image(change: FileChange) -> bool:
+    return (
+        change.kind is FileKind.BINARY
+        and any(f.startswith(FLAG_IMAGE_PREFIX) for f in change.flags)
+        and change.status in (FileStatus.ADDED, FileStatus.MODIFIED, FileStatus.RENAMED)
+        and change.new_mode != _EXECUTABLE
+        and FLAG_MODE_CHANGE not in change.flags
+        and (change.old_mode is None or change.old_mode == change.new_mode)
+    )
+
+
 def _skip_reason(change: FileChange) -> str:
     if change.status is FileStatus.DELETED:
         return REASON_DELETED
     if _is_pure_rename(change):
         return REASON_PURE_RENAME
-    if change.kind is FileKind.BINARY:
-        name = change.path.rsplit("/", 1)[-1]
-        dot = name.rfind(".")
-        if dot > 0 and name[dot:].lower() in _IMAGE_EXTENSIONS:
-            return REASON_IMAGE_BINARY
+    if _is_benign_image(change):
+        return REASON_IMAGE_BINARY
     return _KIND_REASONS.get(change.kind, "not reviewable")
 
 
@@ -461,8 +489,99 @@ def _reversed(change: FileChange) -> FileChange:
     )
 
 
+def _paired_old_lines(change: FileChange) -> dict[int, int]:
+    """Old line each deletion point stands for, mapped to its hunk index.
+
+    A deletion point is the new line before a pure deletion (``new_start``),
+    which is old line ``old_start - 1``; a deletion at the top anchors at new
+    line 1, the old line right after the removed block.
+    """
+    old_count = len(git_lines(change.old_text))
+    paired: dict[int, int] = {}
+    for i, h in enumerate(change.hunks):
+        if not h.is_pure_deletion:
+            continue
+        line = h.old_start - 1 if h.new_start >= 1 else h.old_start + h.old_count
+        if 1 <= line <= old_count:
+            paired.setdefault(line, i)
+    return paired
+
+
+def _old_line_of(change: FileChange, line: int) -> int:
+    """Old line number of new line ``line``, which no hunk changed."""
+    delta = 0
+    for h in change.hunks:
+        new_end = h.new_start + h.new_count - 1 if h.new_count else h.new_start
+        if line > new_end:
+            delta += h.old_count - h.new_count
+    return line + delta
+
+
 class _InvalidHit(Exception):
     pass
+
+
+class _RuleTimeout(BaseException):
+    """Raised inside a running rule by the interval timer once its budget is spent."""
+
+
+class _Alarm:
+    """Interrupts a rule call with ``SIGALRM`` (POSIX, main thread only).
+
+    The previous handler and timer are saved on entry and restored on exit;
+    a timer that was pending is re-armed with the time it had left (or fires
+    right away if that has passed). The handler raises only while a rule call
+    is armed, and it repeats every ``_ALARM_REPEAT_S`` seconds so a rule that
+    swallows the first interruption gets another.
+    """
+
+    def __init__(self) -> None:
+        self.enabled = (
+            hasattr(signal, "setitimer")
+            and hasattr(signal, "SIGALRM")
+            and threading.current_thread() is threading.main_thread()
+        )
+        self.armed = False
+        self._old_handler: object = None
+        self._old_timer: tuple[float, float] = (0.0, 0.0)
+        self._entered = 0.0
+
+    def _handle(self, signum: int, frame: FrameType | None) -> None:
+        if self.armed:
+            raise _RuleTimeout
+
+    def __enter__(self) -> _Alarm:
+        if self.enabled:
+            try:
+                self._old_handler = signal.signal(signal.SIGALRM, self._handle)
+            except (ValueError, OSError):
+                self.enabled = False
+                return self
+            self._old_timer = signal.setitimer(signal.ITIMER_REAL, 0)
+            self._entered = time.monotonic()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if not self.enabled:
+            return
+        self.armed = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        old = self._old_handler
+        signal.signal(signal.SIGALRM, old if old is not None else signal.SIG_DFL)  # type: ignore[arg-type]
+        delay, interval = self._old_timer
+        if delay > 0:
+            left = delay - (time.monotonic() - self._entered)
+            signal.setitimer(signal.ITIMER_REAL, max(left, 0.001), interval)
+
+    def arm(self, seconds: float) -> None:
+        if self.enabled:
+            self.armed = True
+            signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001), _ALARM_REPEAT_S)
+
+    def disarm(self) -> None:
+        if self.enabled:
+            self.armed = False
+            signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 @dataclass(slots=True, eq=False)
@@ -500,15 +619,19 @@ class _Raw:
             return None
         return self.lines[self.line - 1]
 
+    def match_key(self) -> str:
+        """Identity for the introduced-only filter (module docstring, step 4)."""
+        return normalize(self.evidence if self.evidence is not None else self.text() or "")
+
 
 @dataclass(frozen=True, slots=True)
 class _Ignore:
     line: int
+    first_line: int
     targets: tuple[int, ...]
     token: str
     reason: str | None
     valid: bool
-    changed: bool
 
 
 _IGNORE_WORD = "codeveto-ignore"
@@ -516,6 +639,33 @@ _IGNORE = re.compile(
     r"codeveto-ignore(?P<colon>:?)[ \t]*(?P<rule>[^\s]{0,200})"
     r"(?:[ \t]+--(?:[ \t]+(?P<reason>[^\r\n]{0,500}))?)?"
 )
+
+
+def _parse_ignores(ctx: FileContext) -> list[_Ignore]:
+    """Every ``codeveto-ignore`` occurrence inside a comment of ``ctx``'s new side."""
+    text = ctx.new_text or ""
+    found: list[_Ignore] = []
+    if _IGNORE_WORD not in text:
+        return found
+    index = ctx.line_index
+    for comment in ctx.comments():
+        content = text[comment.content_start : comment.content_end]
+        pos = content.find(_IGNORE_WORD)
+        first_line = index.line_of(comment.start)
+        while pos >= 0:
+            offset = comment.content_start + pos
+            line = index.line_of(offset)
+            code_before = (
+                line == first_line and text[index.line_start(line) : comment.start].strip()
+            )
+            match = _IGNORE.match(text, offset, comment.content_end)
+            token = match.group("rule") if match else ""
+            reason = (match.group("reason") or "").strip() if match else ""
+            valid = bool(match and match.group("colon") and RULE_ID.fullmatch(token) and reason)
+            targets = (line,) if code_before else (line, line + 1)
+            found.append(_Ignore(line, first_line, targets, token, reason or None, valid))
+            pos = content.find(_IGNORE_WORD, pos + len(_IGNORE_WORD))
+    return found
 
 
 class _FileState:
@@ -529,19 +679,17 @@ class _FileState:
         self.reasons: list[str] = []
         self._valid: dict[Side, list[int]] = {}
         self._hunk_of: dict[Side, dict[int, int]] = {}
+        self._paired: dict[int, int] | None = None
+        self._old_valid: list[int] | None = None
         self._old_ctx: FileContext | None = None
         self._old_ctx_built = False
-        self._ignores: dict[int, list[_Ignore]] | None = None
+        self._ignores: dict[int, list[tuple[_Ignore, bool]]] | None = None
 
     def mark(self, status: CoverageStatus, reason: str) -> None:
         if _STATUS_RANK[status] > _STATUS_RANK[self.status]:
             self.status = status
         if reason not in self.reasons:
             self.reasons.append(reason)
-
-    def coverage(self) -> Coverage:
-        reasons = () if self.status is CoverageStatus.CHECKED else tuple(self.reasons)
-        return Coverage(self.change.path, self.status, reasons)
 
     def valid(self, side: Side) -> list[int]:
         if side not in self._valid:
@@ -552,17 +700,34 @@ class _FileState:
             self._valid[side] = sorted(lines)
         return self._valid[side]
 
+    def paired(self) -> dict[int, int]:
+        if self._paired is None:
+            self._paired = _paired_old_lines(self.change)
+        return self._paired
+
+    def old_run_valid(self) -> list[int]:
+        """Anchors of an old-side run: removed lines and deletion-point partners."""
+        if self._old_valid is None:
+            self._old_valid = sorted(set(self.change.removed_lines) | set(self.paired()))
+        return self._old_valid
+
     def hunk_of(self, side: Side, line: int) -> int | None:
         if side not in self._hunk_of:
             table: dict[int, int] = {}
             for i, h in enumerate(self.change.hunks):
-                rng = h.new_lines if side is Side.NEW else h.old_lines
-                for n in rng:
+                for n in h.new_lines if side is Side.NEW else h.old_lines:
                     table[n] = i
                 if side is Side.NEW and h.is_pure_deletion:
                     table.setdefault(max(h.new_start, 1), i)
+            if side is Side.OLD:
+                for n, i in self.paired().items():
+                    table.setdefault(n, i)
             self._hunk_of[side] = table
         return self._hunk_of[side].get(line)
+
+    def pure_insertion(self, line: int) -> bool:
+        hunk = self.hunk_of(Side.NEW, line)
+        return hunk is not None and self.change.hunks[hunk].is_pure_insertion
 
 
 # --- The review ------------------------------------------------------------------------
@@ -574,6 +739,7 @@ class _Call:
     error: str | None = None
     gap: str | None = None
     overflow: bool = False
+    timed_out: bool = False
 
 
 class _Review:
@@ -585,6 +751,7 @@ class _Review:
         rule_budget_s: float,
         total_budget_s: float,
         clock: Callable[[], float],
+        alarm: _Alarm,
     ) -> None:
         self.changeset = changeset
         self.registry = registry
@@ -592,6 +759,7 @@ class _Review:
         self.rule_budget_s = rule_budget_s
         self.total_budget_s = total_budget_s
         self.clock = clock
+        self.alarm = alarm
         self.start = clock()
         self.issues: list[Issue] = []
         self.secrets: set[str] = set()
@@ -625,15 +793,19 @@ class _Review:
             self.rule_errors.add((rule.id, path))
             self.issue("rule-error", message, path=path, rule=rule.id)
 
-    def schedulable(self, rule: Rule, fs: _FileState | None) -> bool:
-        """May ``rule`` run now? Marks the file and records an issue when not."""
-        if not self.out_of_time and self.clock() - self.start > self.total_budget_s:
+    def spend_total(self) -> None:
+        if not self.out_of_time:
             self.out_of_time = True
             self.issue(
                 "total-budget",
                 f"the {self.total_budget_s:g}-second rule time budget was spent; "
                 "the remaining rule runs were not scheduled",
             )
+
+    def schedulable(self, rule: Rule, fs: _FileState | None) -> bool:
+        """May ``rule`` run now? Marks the file when not."""
+        if self.clock() - self.start >= self.total_budget_s:
+            self.spend_total()
         if self.out_of_time:
             if fs is not None:
                 fs.mark(CoverageStatus.PARTIAL, "total rule time budget spent")
@@ -647,34 +819,55 @@ class _Review:
     def call(self, rule: Rule, arg: FileContext | ChangeContext) -> _Call:
         result = _Call()
         started = self.clock()
-        iterator = None
+        left = min(
+            self.rule_budget_s - self.rule_time[rule.id],
+            self.total_budget_s - (started - self.start),
+        )
         try:
-            iterator = iter(rule.func(arg))  # type: ignore[arg-type]
-            for hit in iterator:
-                result.hits.append(hit)
-                if len(result.hits) >= MAX_HITS_PER_CALL:
-                    result.overflow = True
-                    break
+            try:
+                self.alarm.arm(left)
+                iterator = iter(rule.func(arg))  # type: ignore[arg-type]
+                for hit in iterator:
+                    result.hits.append(hit)
+                    if len(result.hits) >= MAX_HITS_PER_CALL:
+                        result.overflow = True
+                        close = getattr(iterator, "close", None)
+                        if close is not None:
+                            close()
+                        break
+            finally:
+                self.alarm.disarm()
+        except _RuleTimeout:
+            result.timed_out = True
         except PartialCoverage as exc:
             result.gap = exc.reason
-        except Exception as exc:
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:  # SystemExit, GeneratorExit and the like are rule bugs too
             result.error = type(exc).__name__
-        finally:
-            close = getattr(iterator, "close", None)
-            if close is not None:
-                with contextlib.suppress(Exception):  # a rule failing to close changes nothing
-                    close()
-            self.ran.add(rule.id)
-            self.rule_time[rule.id] += self.clock() - started
-            if self.rule_time[rule.id] > self.rule_budget_s and rule.id not in self.exhausted:
-                self.exhausted.add(rule.id)
-                self.issue(
-                    "rule-budget",
-                    f"rule spent more than its {self.rule_budget_s:g}-second time budget; "
-                    "it was not run on the remaining files",
-                    rule=rule.id,
-                )
+        self.ran.add(rule.id)
+        self.rule_time[rule.id] += self.clock() - started
+        if result.timed_out and self.clock() - self.start >= self.total_budget_s:
+            self.spend_total()
+        if self.rule_time[rule.id] >= self.rule_budget_s and rule.id not in self.exhausted:
+            self.exhausted.add(rule.id)
+            self.issue(
+                "rule-budget",
+                f"rule spent more than its {self.rule_budget_s:g}-second time budget; "
+                "it was not run on the remaining files",
+                rule=rule.id,
+            )
         return result
+
+    def timed_out(self, rule: Rule, fs: _FileState | None) -> None:
+        if fs is not None:
+            fs.mark(CoverageStatus.PARTIAL, f"rule {rule.id} stopped: time budget spent")
+        self.issue(
+            "rule-timeout",
+            "rule was stopped because it ran past its time budget",
+            path=fs.change.path if fs is not None else None,
+            rule=rule.id,
+        )
 
     # Contexts.
 
@@ -729,7 +922,7 @@ class _Review:
         """Anchor ``hit`` (reported against ``ctx``) or return ``None`` when off the change.
 
         ``old_valid`` is given for an old-side run: the anchors of that run's
-        new side (the original removed lines).
+        new side (removed lines and deletion-point partners).
         """
         side = hit.side
         lines = ctx.lines if side is Side.NEW else ctx.old_lines
@@ -768,7 +961,7 @@ class _Review:
         old_run: bool = False,
     ) -> list[_Raw]:
         raws: list[_Raw] = []
-        old_valid = sorted(ctx.added_lines) if old_run else None
+        old_valid = fs.old_run_valid() if old_run else None
         for hit in hits:
             try:
                 if not isinstance(hit, Hit) or hit.path is not None:
@@ -794,15 +987,16 @@ class _Review:
         if not self.schedulable(rule, None):
             return raws
         result = self.call(rule, old_ctx)
-        if result.error is not None or result.overflow:
-            return raws  # old side unknown: keep every new hit
+        # Anchoring collects the old hits' secrets for redaction in every case.
         old = [
             r
             for r in self.anchor_all(rule, fs, result.hits, old_ctx, old_run=True)
             if r.side is Side.NEW and r.line is not None
         ]
-        if not old:
-            return raws
+        if result.timed_out:
+            self.timed_out(rule, fs)
+        if result.error is not None or result.overflow or result.timed_out or not old:
+            return raws  # old side unknown or empty: keep every new hit
         dropped = _match(fs, fresh, old)
         return [r for r in raws if id(r) not in dropped]
 
@@ -845,23 +1039,17 @@ class _Review:
                 ]
                 for reason in ctx.text_issues:
                     fs.mark(CoverageStatus.PARTIAL, reason)
-                if ctx.long_lines:
-                    fs.mark(
-                        CoverageStatus.PARTIAL,
-                        f"{len(ctx.long_lines)} changed line(s) over "
-                        f"{MAX_LINE_CHARS} characters not scanned",
-                    )
             for rule in selected:
-                if not self.schedulable(rule, fs):
-                    continue
-                self.run_file_rule(rule, fs)
+                if self.schedulable(rule, fs):
+                    self.run_file_rule(rule, fs)
 
     def run_file_rule(self, rule: Rule, fs: _FileState) -> None:
         result = self.call(rule, fs.ctx)
+        raws = self.anchor_all(rule, fs, result.hits, fs.ctx)
         if result.error is not None:
             self.rule_error(rule, fs, f"rule raised {result.error}")
-            return
-        raws = self.anchor_all(rule, fs, result.hits, fs.ctx)
+        if result.timed_out:
+            self.timed_out(rule, fs)
         if result.gap is not None:
             fs.mark(CoverageStatus.PARTIAL, f"{rule.id}: {result.gap}")
         if result.overflow:
@@ -888,7 +1076,8 @@ class _Review:
             result = self.call(rule, context)
             if result.error is not None:
                 self.rule_error(rule, None, f"rule raised {result.error}")
-                continue
+            if result.timed_out:
+                self.timed_out(rule, None)
             if result.gap is not None:
                 self.issue("rule-partial", "rule could not fully check the change", rule=rule.id)
             if result.overflow:
@@ -912,22 +1101,21 @@ class _Review:
 
 
 def _match(fs: _FileState, fresh: list[_Raw], old: list[_Raw]) -> set[int]:
-    """IDs of new raws an old raw of the same rule cancels (see module docstring, step 4)."""
+    """IDs of new raws an old raw of the same rule cancels (module docstring, step 4)."""
     used = [False] * len(old)
-    same: dict[tuple[int | None, str | None], deque[int]] = defaultdict(deque)
-    moved: dict[str, deque[int]] = defaultdict(deque)
+    same: dict[tuple[int | None, str], deque[int]] = defaultdict(deque)
+    anywhere: dict[str, deque[int]] = defaultdict(deque)
     for i, raw in enumerate(old):
-        ident = normalize(raw.evidence) if raw.evidence is not None else None
-        same[(fs.hunk_of(Side.OLD, raw.line or 0), ident)].append(i)
-        moved[ident if ident is not None else normalize(raw.text() or "")].append(i)
+        key = raw.match_key()
+        same[(fs.hunk_of(Side.OLD, raw.line or 0), key)].append(i)
+        anywhere[key].append(i)
     dropped: set[int] = set()
     for raw in fresh:
-        ident = normalize(raw.evidence) if raw.evidence is not None else None
+        key = raw.match_key()
         hunk = fs.hunk_of(Side.NEW, raw.line or 0)
-        match = _take(same.get((hunk, ident)), used) if hunk is not None else None
+        match = _take(same.get((hunk, key)), used) if hunk is not None else None
         if match is None:
-            key = ident if ident is not None else normalize(raw.text() or "")
-            match = _take(moved.get(key), used)
+            match = _take(anywhere.get(key), used)
         if match is not None:
             used[match] = True
             dropped.add(id(raw))
@@ -953,40 +1141,6 @@ def _blocks(severity: Severity, fail_on: str) -> bool:
     return severity >= Severity(fail_on)
 
 
-def _ignores(fs: _FileState) -> dict[int, list[_Ignore]]:
-    """Inline ignore comments of a file, by the line each one targets."""
-    if fs._ignores is not None:
-        return fs._ignores
-    table: dict[int, list[_Ignore]] = defaultdict(list)
-    ctx = fs.ctx
-    text = ctx.new_text or ""
-    if _IGNORE_WORD in text:
-        index = ctx.line_index
-        for comment in ctx.comments():
-            content = text[comment.content_start : comment.content_end]
-            pos = content.find(_IGNORE_WORD)
-            first_line = index.line_of(comment.start)
-            while pos >= 0:
-                offset = comment.content_start + pos
-                line = index.line_of(offset)
-                code_before = (
-                    line == first_line and text[index.line_start(line) : comment.start].strip()
-                )
-                targets = (line,) if code_before else (line, line + 1)
-                match = _IGNORE.match(text, offset, comment.content_end)
-                token = match.group("rule") if match else ""
-                reason = (match.group("reason") or "").strip() if match else ""
-                valid = bool(match and match.group("colon") and RULE_ID.fullmatch(token) and reason)
-                entry = _Ignore(
-                    line, targets, token, reason or None, valid, line in ctx.added_lines
-                )
-                for target in targets:
-                    table[target].append(entry)
-                pos = content.find(_IGNORE_WORD, pos + len(_IGNORE_WORD))
-    fs._ignores = table
-    return table
-
-
 @dataclass(slots=True)
 class _Prepared:
     raw: _Raw
@@ -1003,12 +1157,23 @@ def _fingerprint(rule: str, path: str, side: str, text: str, index: int) -> str:
     return hashlib.sha256(payload.encode("ascii")).hexdigest()[:16]
 
 
+@dataclass(frozen=True, slots=True)
+class _Proposal:
+    ignore: _Ignore
+    changed: bool
+    path: str
+    target_rule: str
+    target_line: int
+    severity: Severity
+    why: str
+
+
 class _Finisher:
     def __init__(self, review: _Review, fail_on: FailOn, severities: dict[str, Severity]) -> None:
         self.review = review
         self.fail_on = fail_on
         self.severities = severities
-        self.proposed: list[ProposedIgnore] = []
+        self.proposed: list[_Proposal] = []
         self.notes: dict[tuple[str, str], ConfigNote] = {}
         self._config: dict[tuple[str, str], str | None] = {}
 
@@ -1021,19 +1186,27 @@ class _Finisher:
                 self.notes[key] = ConfigNote(key[0], key[1], reason)
         return self._config[key]
 
-    def prepare(self, raw: _Raw, secrets: Sequence[str]) -> _Prepared:
-        line_text = raw.text()
-        snippet: str | None = None
-        text = ""
-        if line_text is not None:
-            redacted = redact.redact_line(line_text, raw.line or 0, raw.spans, secrets)
-            text = _line_text(redacted)
-            snippet = redacted
-            if len(snippet) > MAX_SNIPPET_CHARS:
-                snippet = snippet[:MAX_SNIPPET_CHARS] + "…"
-        message = redact.redact_text(raw.message or raw.rule.meta.title, secrets) or ""
-        evidence = redact.redact_text(raw.evidence, secrets)
-        return _Prepared(raw, snippet, message, evidence, text)
+    def ignores(self, fs: _FileState) -> dict[int, list[tuple[_Ignore, bool]]]:
+        """New-side ignore comments by target line, each with "added or edited by the change"."""
+        if fs._ignores is not None:
+            return fs._ignores
+        table: dict[int, list[tuple[_Ignore, bool]]] = defaultdict(list)
+        found = _parse_ignores(fs.ctx)
+        if found:
+            old_ctx = self.review.old_context(fs)
+            old = (
+                {(i.line, i.token, i.reason) for i in _parse_ignores(old_ctx)}
+                if old_ctx is not None
+                else set()
+            )
+            for ignore in found:
+                changed = ignore.line in fs.change.added_lines or (
+                    (_old_line_of(fs.change, ignore.line), ignore.token, ignore.reason) not in old
+                )
+                for target in ignore.targets:
+                    table[target].append((ignore, changed))
+        fs._ignores = table
+        return table
 
     def inline(self, raws: list[_Raw]) -> dict[int, str]:
         """Apply inline ignores; return honoured reasons by raw id and record proposals."""
@@ -1042,44 +1215,46 @@ class _Finisher:
         for raw in raws:
             if raw.side is not Side.NEW or raw.line is None or raw.file.ctx.new_text is None:
                 continue
-            comments = _ignores(raw.file).get(raw.line)
+            comments = self.ignores(raw.file).get(raw.line)
             if not comments:
                 continue
             ignorable = inline_ignorable(raw.rule.meta)
-            for comment in comments:
+            inserted = raw.file.pure_insertion(raw.line)
+            for ignore, changed in comments:
                 if (
-                    comment.token == raw.rule.id
-                    and comment.valid
+                    allow
                     and ignorable
-                    and allow
-                    and (not comment.changed)
+                    and ignore.valid
+                    and ignore.token == raw.rule.id
+                    and not changed
+                    and not inserted
                 ):
-                    honoured[id(raw)] = comment.reason or ""
+                    honoured[id(raw)] = ignore.reason or ""
                     break
             if id(raw) in honoured:
                 continue
-            for comment in comments:
-                if comment.token != raw.rule.id and "*" not in comment.token:
+            for ignore, changed in comments:
+                if ignore.token != raw.rule.id and "*" not in ignore.token:
                     continue
-                if not comment.valid:
+                if not ignore.valid:
                     why = "malformed"
                 elif not ignorable:
                     why = "not-ignorable"
-                elif comment.changed:
+                elif changed:
                     why = "added-by-change"
+                elif inserted:
+                    why = "covers-added-line"
                 else:
                     why = "inline-ignores-disabled"
                 self.proposed.append(
-                    ProposedIgnore(
-                        path=raw.file.change.path,
-                        line=comment.line,
-                        rule=comment.token,
-                        reason=comment.reason,
-                        target_rule=raw.rule.id,
-                        target_line=raw.line,
-                        severity=raw.severity,
-                        why=why,
-                        comment_changed=comment.changed,
+                    _Proposal(
+                        ignore,
+                        changed,
+                        raw.file.change.path,
+                        raw.rule.id,
+                        raw.line,
+                        raw.severity,
+                        why,
                     )
                 )
         return honoured
@@ -1091,30 +1266,38 @@ class _Finisher:
             return []
         added: list[_Raw] = []
         candidates = sorted(
-            (p for p in self.proposed if p.comment_changed),
-            key=lambda p: (-p.severity.rank, p.path, p.line),
+            (p for p in self.proposed if p.changed),
+            key=lambda p: (-p.severity.rank, p.path, p.ignore.line),
         )
         for p in candidates:
             fs = review.by_path[p.path]
+            changed = fs.change.added_lines
+            span = range(p.ignore.first_line, p.ignore.line + 1)
+            line = next((n for n in span if n in changed), p.target_line)
             message = f"Inline ignore for {p.target_rule} added by this change"
+            blocking = _blocks(p.severity, self.fail_on)
             raw = _Raw(
-                entry,
-                fs,
-                Side.NEW,
-                p.line,
-                None,
-                None,
-                message,
-                p.target_rule,
-                (),
-                fs.ctx.lines,
-                p.severity,
-                _blocks(p.severity, self.fail_on),
+                entry, fs, Side.NEW, line, None, None, message, p.target_rule, (), fs.ctx.lines
             )
+            raw.severity, raw.blocking = p.severity, blocking
             added.append(raw)
         return added
 
-    def finish(self) -> tuple[list[Finding], list[Suppressed]]:
+    def prepare(self, raw: _Raw, secrets: Sequence[str]) -> _Prepared:
+        line_text = raw.text()
+        snippet: str | None = None
+        text = ""
+        if line_text is not None:
+            redacted = redact.redact_line(line_text, raw.line or 0, raw.spans, secrets)
+            text = normalize(redacted)
+            snippet = redacted
+            if len(snippet) > MAX_SNIPPET_CHARS:
+                snippet = snippet[:MAX_SNIPPET_CHARS] + "…"
+        message = redact.redact_text(raw.message or raw.rule.meta.title, secrets) or ""
+        evidence = redact.redact_text(raw.evidence, secrets)
+        return _Prepared(raw, snippet, message, evidence, text)
+
+    def finish(self, secrets: Sequence[str]) -> tuple[list[Finding], list[Suppressed]]:
         review = self.review
         raws: list[_Raw] = []
         seen: set[tuple[str, str, Side, int | None]] = set()
@@ -1139,7 +1322,6 @@ class _Finisher:
             reason = self.config_reason(raw)
             if reason is not None:
                 config[id(raw)] = reason
-        secrets = sorted(review.secrets, key=lambda s: (-len(s), s))
         prepared = [self.prepare(raw, secrets) for raw in raws]
         for item in prepared:
             if id(item.raw) in config:
@@ -1162,7 +1344,8 @@ class _Finisher:
             if item.suppressed is None:
                 findings.append(finding)
             else:
-                suppressed.append(Suppressed(finding, item.suppressed[0], item.suppressed[1]))
+                reason = redact.redact_text(item.suppressed[0], secrets) or ""
+                suppressed.append(Suppressed(finding, reason, item.suppressed[1]))
         return findings, suppressed
 
     def finding(self, item: _Prepared) -> Finding:
@@ -1185,6 +1368,25 @@ class _Finisher:
             snippet=item.snippet,
             evidence=item.evidence,
         )
+
+    def proposals(self, secrets: Sequence[str]) -> tuple[ProposedIgnore, ...]:
+        by_path = self.review.by_path
+        items = [
+            ProposedIgnore(
+                path=p.path,
+                line=p.ignore.line,
+                rule=redact.redact_text(p.ignore.token, secrets) or "",
+                reason=redact.redact_text(p.ignore.reason, secrets),
+                target_rule=p.target_rule,
+                target_line=p.target_line,
+                severity=p.severity,
+                why=p.why,
+                comment_changed=p.changed,
+            )
+            for p in self.proposed
+        ]
+        items.sort(key=lambda p: (by_path[p.path].index, p.target_line, p.target_rule, p.line))
+        return tuple(items)
 
 
 def _cap(findings: list[Finding], what: str, review: _Review) -> tuple[Finding, ...]:
@@ -1213,8 +1415,26 @@ def review(
     total_budget_s: float = DEFAULT_TOTAL_BUDGET_S,
     clock: Callable[[], float] = time.perf_counter,
 ) -> EngineResult:
-    """Run every enabled rule of ``registry`` over ``changeset`` (see the module docstring)."""
-    run = _Review(changeset, registry, policy, rule_budget_s, total_budget_s, clock)
+    """Run every enabled rule of ``registry`` over ``changeset`` (see the module docstring).
+
+    ``clock`` measures rule time for the budgets (tests inject a fake one);
+    the ``SIGALRM`` interruption uses real time. A caller that must bound the
+    wall-clock time in every case enforces :func:`hard_deadline_s`.
+    """
+    with _Alarm() as alarm:
+        return _run(changeset, registry, policy, rule_budget_s, total_budget_s, clock, alarm)
+
+
+def _run(
+    changeset: Changeset,
+    registry: Registry,
+    policy: Policy,
+    rule_budget_s: float,
+    total_budget_s: float,
+    clock: Callable[[], float],
+    alarm: _Alarm,
+) -> EngineResult:
+    run = _Review(changeset, registry, policy, rule_budget_s, total_budget_s, clock, alarm)
     fail_on = policy.fail_on
     if fail_on not in _FAIL_ON:
         run.issue("policy", "policy has an unknown fail_on value; using 'error'")
@@ -1235,10 +1455,10 @@ def review(
     run.build_files()
     run.run_files(rules)
     run.run_change(rules)
+    secrets = sorted(run.secrets, key=lambda s: (-len(s), s))
     finisher = _Finisher(run, fail_on, severities)
-    findings, suppressed = finisher.finish()
+    findings, suppressed = finisher.finish(secrets)
     capped = _cap(findings, "findings", run)
-    suppressed_kept = suppressed[:MAX_FINDINGS]
     if len(suppressed) > MAX_FINDINGS:
         run.issue(
             "finding-cap",
@@ -1246,32 +1466,35 @@ def review(
             f"{MAX_FINDINGS}-finding cap were not reported",
             incomplete=False,
         )
-    coverage = tuple(fs.coverage() for fs in run.files)
+    coverage = tuple(
+        Coverage(
+            fs.change.path,
+            fs.status,
+            ()
+            if fs.status is CoverageStatus.CHECKED
+            else tuple(redact.redact_text(r, secrets) or "" for r in fs.reasons),
+        )
+        for fs in run.files
+    )
     if any(f.blocking for f in capped):
         verdict = Verdict.VETOED
     elif any(c.incomplete for c in coverage) or any(i.incomplete for i in run.issues):
         verdict = Verdict.INCOMPLETE
     else:
         verdict = Verdict.CLEAR
-    secrets = sorted(run.secrets, key=lambda s: (-len(s), s))
-    proposed = tuple(
-        sorted(
-            (
-                dataclasses.replace(p, reason=redact.redact_text(p.reason, secrets))
-                for p in finisher.proposed
-            ),
-            key=lambda p: (run.by_path[p.path].index, p.target_line, p.target_rule, p.line),
-        )
+    notes = tuple(
+        dataclasses.replace(n, reason=redact.redact_text(n.reason, secrets) or "")
+        for _, n in sorted(finisher.notes.items())
     )
     return EngineResult(
         verdict=verdict,
         fail_on=fail_on,  # type: ignore[arg-type]
         findings=capped,
-        suppressed=tuple(suppressed_kept),
-        proposed_ignores=proposed,
+        suppressed=tuple(suppressed[:MAX_FINDINGS]),
+        proposed_ignores=finisher.proposals(secrets),
         coverage=coverage,
         issues=tuple(run.issues),
-        config_notes=tuple(finisher.notes[k] for k in sorted(finisher.notes)),
+        config_notes=notes,
         files=len(changeset.files),
         rules_enabled=len(rules),
         rules_run=len(run.ran),

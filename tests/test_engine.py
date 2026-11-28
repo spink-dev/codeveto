@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import sys
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -16,7 +18,7 @@ from codeveto.engine import (
     review,
 )
 from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Side
-from codeveto.rules import PackError, _check_prefixes, load_rules, pack_names
+from codeveto.rules import PackError, load_rules, pack_names
 from codeveto.rules.base import (
     MAX_LINE_CHARS,
     ChangeContext,
@@ -86,17 +88,55 @@ def test_load_rules_is_idempotent_and_finds_reference_packs() -> None:
         assert rule_id in first
 
 
-def test_pack_prefix_is_enforced() -> None:
-    reg = Registry()
+_RULE_HEADER = (
+    'from codeveto.rules.base import rule\nT = {"title": "t", "rationale": "r", "hint": "h"}\n'
+)
+_FAKE_PACKS = {
+    # e12/fakepacks1: registers, then fails to import.
+    "broken": {
+        "zz.py": _RULE_HEADER
+        + '@rule(id="zz/ok", severity="error", **T)\ndef ok(ctx):\n    yield from ()\n'
+        + 'raise ImportError("broken pack")\n'
+    },
+    # e12/fakepacks2: a helper module registers another pack's rule.
+    "helper": {
+        "_zyhelp.py": _RULE_HEADER
+        + "def make():\n"
+        + '    @rule(id="secrets/fake-from-helper", severity="note", **T)\n'
+        + "    def f(ctx):\n        yield from ()\n",
+        "zy.py": "from codeveto.rules._zyhelp import make\nmake()\n",
+    },
+    # e12/fakepacks3: a duplicate of a registered ID.
+    "duplicate": {
+        "zx.py": _RULE_HEADER
+        + '@rule(id="hygiene/conflict-marker", severity="note", **T)\n'
+        + "def dup(ctx):\n    yield from ()\n"
+    },
+    # A pack module naming another pack in its own decorator.
+    "foreign": {
+        "zw.py": _RULE_HEADER
+        + '@rule(id="python/misplaced", severity="note", **T)\ndef m(ctx):\n    yield from ()\n'
+    },
+}
 
-    def check(ctx: FileContext) -> Iterator[Hit]:
-        yield from ()
 
-    check.__module__ = "codeveto.rules.hygiene"
-    reg.rule(id="python/misplaced", severity="note", **_TEXT)(check)  # type: ignore[arg-type]
-    with pytest.raises(PackError, match="python/misplaced"):
-        _check_prefixes(reg, ("hygiene",))
-    _check_prefixes(reg, ("python",))  # defined elsewhere: not a pack module rule
+@pytest.mark.parametrize("case", sorted(_FAKE_PACKS))
+def test_broken_packs_are_rolled_back(
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import codeveto.rules as rules_pkg
+
+    registry = load_rules()
+    before = registry.ids()
+    for name, source in _FAKE_PACKS[case].items():
+        (tmp_path / name).write_text(source)
+    monkeypatch.setattr(rules_pkg, "__path__", [*rules_pkg.__path__, str(tmp_path)])
+    for _ in range(2):  # a failing pack fails the same way every time
+        with pytest.raises(PackError):
+            load_rules()
+        assert registry.ids() == before
+    assert not any(m.startswith("codeveto.rules.z") for m in sys.modules)
+    assert "codeveto.rules._zyhelp" not in sys.modules
 
 
 # --- Anchoring ------------------------------------------------------------------------
@@ -254,12 +294,16 @@ def test_changed_evidence_is_reported() -> None:
     assert found(run(cs(FileChange.from_texts("c.ini", old, new)), reg)) == [("c.ini", 1, "new")]
 
 
-def test_rename_on_a_line_without_evidence_is_not_reported() -> None:
-    reg = Registry()
-    word_rule(reg, "eval(", evidence=False)
+def test_rename_on_a_line_matches_only_through_evidence() -> None:
     old = "x = eval(user_input)\n"
     new = "x = eval(user_data)\n"
-    assert run(cs(FileChange.from_texts("m.py", old, new)), reg).findings == ()
+    with_evidence = Registry()
+    word_rule(with_evidence, "eval(")
+    assert run(cs(FileChange.from_texts("m.py", old, new)), with_evidence).findings == ()
+    # e2/N1: without evidence the line text is the key, so the edited line is new.
+    without = Registry()
+    word_rule(without, "eval(", evidence=False)
+    assert found(run(cs(FileChange.from_texts("m.py", old, new)), without)) == [("m.py", 1, "new")]
 
 
 def test_moved_block_is_not_reported() -> None:
@@ -333,11 +377,26 @@ def _binary(path: str, status: FileStatus = FileStatus.ADDED, **kw: object) -> F
     return FileChange(**fields)  # type: ignore[arg-type]
 
 
+_IMAGE = frozenset({"image:png"})
+
+
 @pytest.mark.parametrize(
     ("change", "reason", "verdict"),
     [
         (_binary("app.exe"), "binary file", Verdict.INCOMPLETE),
-        (_binary("logo.PNG"), engine.REASON_IMAGE_BINARY, Verdict.CLEAR),
+        (_binary("logo.PNG", flags=_IMAGE), engine.REASON_IMAGE_BINARY, Verdict.CLEAR),
+        (_binary("logo.png"), "binary file", Verdict.INCOMPLETE),  # no magic bytes
+        (_binary("tool.png", flags=_IMAGE, new_mode="100755"), "binary file", Verdict.INCOMPLETE),
+        (
+            _binary(
+                "x.png",
+                FileStatus.MODIFIED,
+                flags=_IMAGE | {"mode-change"},
+                old_mode="100755",
+            ),
+            "binary file",
+            Verdict.INCOMPLETE,
+        ),
         (_binary("app.exe", FileStatus.DELETED), engine.REASON_DELETED, Verdict.CLEAR),
         (
             _binary("b/app.exe", FileStatus.RENAMED, old_path="a/app.exe", similarity=100),
@@ -352,7 +411,18 @@ def _binary(path: str, status: FileStatus = FileStatus.ADDED, **kw: object) -> F
         (_binary("vendor/lib", kind=FileKind.SUBMODULE), "submodule", Verdict.INCOMPLETE),
         (_binary("big.psd", kind=FileKind.LFS_POINTER), "LFS pointer", Verdict.INCOMPLETE),
     ],
-    ids=["binary", "image", "deleted", "pure-rename", "symlink", "submodule", "lfs"],
+    ids=[
+        "binary",
+        "image",
+        "image-name-only",
+        "image-executable",
+        "image-mode-change",
+        "deleted",
+        "pure-rename",
+        "symlink",
+        "submodule",
+        "lfs",
+    ],
 )
 def test_non_text_coverage_by_kind(change: FileChange, reason: str, verdict: Verdict) -> None:
     result = run(cs(change), Registry())
@@ -410,15 +480,26 @@ def test_lexer_issues_make_coverage_partial() -> None:
     assert result.verdict is Verdict.INCOMPLETE
 
 
-def test_long_lines_are_left_out_and_make_coverage_partial() -> None:
+def test_long_lines_are_scanned_in_windows_at_real_columns() -> None:
     reg = Registry()
-    word_rule(reg, "eval(")
-    long_line = "eval(" + "x" * MAX_LINE_CHARS
-    result = run(cs(FileChange.from_texts("m.txt", None, f"{long_line}\neval(y)\n")), reg)
-    assert found(result) == [("m.txt", 2, "new")]
-    [cov] = result.coverage
-    assert cov.status is CoverageStatus.PARTIAL
-    assert "1 changed line(s) over 4000 characters not scanned" in cov.reasons
+
+    @reg.rule(id="demo/word", severity="error", **_TEXT)  # type: ignore[arg-type]
+    def word(ctx: FileContext) -> Iterator[Hit]:
+        for number, text in ctx.changed_lines():
+            at = text.find("eval(")
+            if at >= 0:
+                yield Hit(number, column=text.column(at), evidence="eval(")
+
+    long_line = "x" * (3 * MAX_LINE_CHARS) + "eval(1)"
+    across = "y" * (MAX_LINE_CHARS - 2) + "eval(2)"  # straddles the first window's end
+    text = f"{long_line}\n{across}\neval(3)\n"
+    result = run(cs(FileChange.from_texts("m.txt", None, text)), reg)
+    assert [(f.line, f.column) for f in result.findings] == [
+        (1, 3 * MAX_LINE_CHARS + 1),
+        (2, MAX_LINE_CHARS - 1),
+        (3, 1),
+    ]
+    assert result.coverage[0].status is CoverageStatus.CHECKED
 
 
 def test_deleted_text_files_are_checked() -> None:
@@ -516,13 +597,13 @@ def test_rule_exceptions_are_contained_and_never_echo_their_text() -> None:
 
     word_rule(reg, "secret", rule_id="demo/other", severity="note")
     result = run(cs(FileChange.from_texts("a.txt", None, "secret text\n")), reg)
-    assert found(result) == [("a.txt", 1, "new")]
-    assert result.findings[0].rule == "demo/other"  # hits before the exception are dropped
+    # e5/M2: hits yielded before the exception are kept.
+    assert [(f.rule, f.line) for f in result.findings] == [("demo/boom", 1), ("demo/other", 1)]
     [issue] = result.issues
     assert issue.message == "rule raised ValueError" and "secret" not in issue.message
     assert (issue.rule, issue.path) == ("demo/boom", "a.txt")
     assert result.coverage[0].status is CoverageStatus.PARTIAL
-    assert result.verdict is Verdict.INCOMPLETE
+    assert result.verdict is Verdict.VETOED  # the kept error finding blocks
 
 
 def test_partial_coverage_signal_keeps_earlier_hits() -> None:
