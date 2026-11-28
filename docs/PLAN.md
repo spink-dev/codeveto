@@ -80,7 +80,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 - **docker**: `secret-in-env` E, `latest-tag` W, `root-user` W, `add-remote-url` W.
 - **sql**: `delete-without-where` E, `update-without-where` E, `drop-table` W, `drop-column` W, `truncate` W, `not-null-without-default` W, `grant-all` W.
 - **config**: `invalid-json` E (JSONC for tsconfig*.json, jsconfig*.json, `.vscode/**`, `.devcontainer/devcontainer.json`, `*.jsonc`), `duplicate-json-key` E, `invalid-toml` E, `invalid-yaml` E (yamlish hard syntax errors only), `yaml-tab-indent` E (outside block scalars), `duplicate-yaml-key` W.
-- **hygiene**: `conflict-marker` E, `nul-in-source` E, `debug-artifact` E, `symlink-escapes-repo` E (absolute target or normalized target outside the repo), `symlink-added` W, `large-file` W, `blanket-suppression` W, `quality-gate-weakened` W (tsconfig `strict`/`noImplicitAny` off, new ruff `ignore`/`per-file-ignores`, eslint rules set to off, mypy `ignore_errors`), `generated-file-edited` W, `minified-file` W, `binary-file` N, `todo-added` N, `commented-out-code` N, `executable-bit` N.
+- **hygiene**: `conflict-marker` E, `nul-in-source` E, `debug-artifact` E, `symlink-escapes-repo` E (absolute target or normalized target outside the repo), `symlink-added` W (E since phase G for code and sensitive config paths), `large-file` W, `blanket-suppression` W, `quality-gate-weakened` W (tsconfig `strict`/`noImplicitAny` off, new ruff `ignore`/`per-file-ignores`, eslint rules set to off, mypy `ignore_errors`), `generated-file-edited` W, `minified-file` W, `binary-file` N, `todo-added` N, `commented-out-code` N, `executable-bit` N.
 
 ## Phase C: AI, integrations, forges, release (after A4b)
 
@@ -165,15 +165,34 @@ Self-audit against SECURITY.md's threat model, differential fuzzing of the text 
 
 | # | Task | Tier | Depends | Status |
 | --- | --- | --- | --- | --- |
-| G1 | Audit and fix Git intake, worktree mode, anchor, config trust | Heavy | — | running |
-| G2 | Audit and fix engine: introduced-only, inline ignores, long-line windows, budgets, coverage, redaction | Heavy | — | running |
-| G3 | Differential fuzzing of lexers, statements, yamlish, globs, languages; fix desyncs; `scripts/` fuzz harness | Heavy | — | running |
-| G4 | Audit and fix renderers, publishing, action, init templates, MCP, hooks, AI layer | Heavy | — | running |
-| G5 | Patch Python and npm dependencies; harden `.github/workflows`; site Markdown | Careful | — | running |
-| G6 | Research vulnerable coding patterns (CWE, OWASP, zizmor, Semgrep, CodeQL) against the catalogue | Heavy | — | running |
-| G7 | Probe existing rules for bypasses with real CLI runs | Heavy | — | running |
-| G8 | New security rules and sinks (from G6, G7) | Careful | G6, G7 | planned |
-| G9 | New ci and deps rules (from G6, G7) | Careful | G6, G7 | planned |
-| G10 | New sql, docker, secrets rules (from G6, G7) | Medium | G6, G7 | planned |
-| G11 | Coverage gaps in security-critical modules | Medium | G1–G5 | planned |
-| G12 | Precision pass on the new rules (`docs/precision.md`) | Careful | G8–G10 | planned |
+| G1 | Audit and fix Git intake, worktree mode, anchor, config trust (3 rounds) | Heavy | — | done |
+| G2 | Audit and fix engine: introduced-only, inline ignores, long-line windows, renames into another class, coverage, redaction, symlinks (3 rounds) | Heavy | — | done |
+| G3 | Differential fuzzing of lexers, statements, yamlish, globs, languages; fix desyncs; `scripts/fuzz_text.py` (3 rounds) | Heavy | — | done |
+| G4 | Audit and fix renderers, publishing, action, init templates, MCP, hooks, AI layer; then CI-log shielding, SARIF links, key names | Heavy, Medium | — | done |
+| G5 | Patch Python and npm dependencies; harden `.github/workflows`; site Markdown | Careful | — | done |
+| G6 | Research vulnerable coding patterns (CWE, OWASP, zizmor, Semgrep, CodeQL) against the catalogue | Heavy | — | done |
+| G7 | Probe existing rules for bypasses with real CLI runs (924 variants, 114 causes) | Heavy | — | done |
+| G8a | security: injection-rule bypasses, evidence keys, changed-binding anchoring | Careful | G6, G7 | done |
+| G8b | security: crypto, transport and config rules | Careful | G6, G7 | done |
+| G8c | security: request-flow rules and JVM eval sinks | Careful | G8a | done |
+| G9 | ci rules and bypasses | Careful | G6, G7 | done |
+| G9b | deps bypasses and `dependabot-code-execution` | Medium | G6, G7 | done |
+| G10a | sql: Postgres/Supabase access-control rules and bypasses | Careful | G6, G7 | done |
+| G10b | secrets: provider tokens, Supabase keys, key formats, bypasses | Careful | G6, G7 | done |
+| G10c | docker, shell, python, js bypasses; `docker/copy-secret-file` | Medium | G6, G7 | done |
+| G10d | agent pack bypasses | Careful | G6, G7 | done |
+| G10e | agent-config class covers the agent pack's instruction and tool-config paths | Medium | G10d | done |
+| G11 | Coverage gaps in security-critical modules (`tests/test_<module>_gaps.py`) | Medium | G1–G5 | done |
+| G12 | Precision and performance pass on phase G (`docs/precision.md`) | Careful | G8–G10 | running |
+
+Research and probe outputs were working files in the orchestrator's scratchpad; their decisions are recorded in the catalogue below, in SPEC and in `docs/precision.md`. Left open for phase F owners: C digit separators before C23 and Swift regex literals against a custom `/` operator (lexer readings that depend on compiler mode).
+
+### Phase G catalogue (new IDs and widened scopes)
+
+- **security**: `model-remote-code` E/W, `host-key-verification-disabled` E/W, `open-database-rules` E/W/N (Firebase rules), `llm-code-execution` W, `weak-cipher` W, `insecure-tls-version` W, `fast-password-hash` W, `electron-insecure-webpreferences` E/W, `ssrf` W, `open-redirect` W, `nosql-injection` E/W, `mass-assignment` W, `template-injection` E/W (owns Velocity). `eval` adds Node `vm` (W) and JVM SpEL/OGNL/MVEL/`ScriptEngine`/`GroovyShell`; `xss-sink` adds Java/Kotlin servlets; `unsafe-deserialization` adds Keras `safe_mode=False`, `torch.load(weights_only=False)` (E), LangChain, Jackson, Kryo, Hessian. Injection evidence carries the normalized sink argument; a changed binding feeding an unchanged sink is reported at the binding. TLS, host-key, world-writable and model-loading checks read Dockerfile `RUN` and workflow `run:` scripts.
+- **secrets**: `provider-token` E (one table-driven ID for 18 more providers; Azure AD client secrets W), `supabase-service-key` E. `private-key` also finds base64-encoded PEM, SSH.com, PuTTY, age and private JWK keys.
+- **ci**: `insecure-commands` E (W for an expression), `hardcoded-credentials` E, `unsound-condition` W, `overprovisioned-secrets` W, `cache-poisoning` W, `spoofable-bot-check` W (privileged triggers). Steps written through YAML aliases and merge keys are read; PowerShell steps by the `powershell` language.
+- **deps**: `dependabot-code-execution` W. `registry-override` and `insecure-registry` read bunfig, conda, pre-commit and registry settings in scripts, Dockerfiles and workflows (`GOPROXY` is W); `lockfile-source-changed` checks npm tarball names and integrity.
+- **sql**: `policy-user-metadata` E, `rls-disabled` E/W, `permissive-policy` E/W/N, `security-definer-search-path` W, `grant-to-public` W. `drop-table` covers schemas and databases; `grant-all` default privileges and SUPERUSER; SQL in code counts in any letter case when a known execute call runs it.
+- **docker**: `copy-secret-file` W; `secret-in-env` warns on secret-named `ARG`s without a value.
+- **hygiene**: `symlink-added` is E when the link's path is code, agent-config, workflow, manifest or lockfile (added, renamed or retargeted), W otherwise.
