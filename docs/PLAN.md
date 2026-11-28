@@ -53,7 +53,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 
 | # | Pack(s) | Tier |
 | --- | --- | --- |
-| B1 | secrets | Medium |
+| B1 | secrets | Medium (done) |
 | B2 | security | Careful |
 | B3 | agent | Careful |
 | B4 | ci, deps | Careful (done) |
