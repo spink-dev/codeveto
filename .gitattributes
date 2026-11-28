@@ -1,0 +1,5 @@
+# Check out every file byte for byte on every platform. Windows runners set
+# core.autocrlf, which would turn LF into CRLF in a checkout and change the
+# packaged prompt, schemas, examples and test inputs that CodeVeto hashes and
+# compares exactly. Tests that need CRLF build it in code.
+* -text
