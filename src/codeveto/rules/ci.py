@@ -24,6 +24,7 @@ from codeveto import lexers
 from codeveto.embedded import Embedded
 from codeveto.lexers import CommentSpan, StringSpan
 from codeveto.model import FileStatus
+from codeveto.rules._placeholders import is_placeholder
 from codeveto.rules.base import FileContext, Hit, PartialCoverage, rule
 from codeveto.yamlish import (
     Resolver,
@@ -3116,9 +3117,6 @@ def hardcoded_credentials(ctx: FileContext) -> Iterator[Hit]:
     Expressions and placeholders (the secrets pack's list: ``changeme``,
     ``<password>``, ``$VAR``, default words) are not reported.
     """
-    # Imported here: importing a pack at load time would register its rules under ci.
-    from codeveto.rules.secrets import is_placeholder
-
     for wf in workflows(ctx.yaml):
         for where, key, value in _credential_nodes(wf):
             text = value.value.strip()
