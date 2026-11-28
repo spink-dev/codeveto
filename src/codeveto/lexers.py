@@ -200,6 +200,13 @@ class _Abort(Exception):
 
 
 class _Base:
+    # Characters besides LF that end a line comment in the language (Python,
+    # JavaScript, C and others also break lines at a lone CR, JavaScript at
+    # U+2028/U+2029), and ones some readers of the language may take as a
+    # line break: a line comment holding one of those is ``partial``.
+    breaks = ""
+    unsure_breaks = ""
+
     def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
         self.text = text
         self.start = start
@@ -234,8 +241,23 @@ class _Base:
         return j + 3 if self.text.startswith("\r\n", j + 1) else j + 2
 
     def line_comment(self, pos: int, marker: int, kind: CommentKind = "line") -> CommentSpan:
-        e = self.trim_cr(pos, self.eol(pos))
+        e = self.comment_break(pos + marker, self.trim_cr(pos, self.eol(pos)))
         return CommentSpan(kind, pos, e, min(pos + marker, e), e)
+
+    def comment_break(self, lo: int, e: int) -> int:
+        """Where a line comment running from ``lo`` to the line end ``e`` really ends."""
+        chars = self.breaks + self.unsure_breaks
+        if not chars or lo >= e:
+            return e
+        m = _rx(chars).search(self.text, lo, e)
+        if m is None:
+            return e
+        if m.group() in self.breaks:
+            return m.start()
+        self.issue(
+            m.start(), f"line break U+{ord(m.group()):04X} inside a comment: readers disagree"
+        )
+        return e
 
     def result(self) -> LexResult:
         return LexResult(tuple(self.out), self.partial, tuple(self.issues))
@@ -260,14 +282,16 @@ def _scan_quoted(
     escapes: bool,
     multiline: bool,
     limit: int | None = None,
+    breaks: str = "",
 ) -> tuple[int, int, bool]:
     """Scan a simple quoted body starting after the opening quote.
 
     Returns ``(content_end, end, terminated)``; nothing past ``limit``.
+    ``breaks`` are characters besides LF that end a single-line body.
     """
     text = lx.text
     end = lx.end if limit is None else limit
-    rx = _rx(quote + ("\\" if escapes else "") + ("" if multiline else "\n"))
+    rx = _rx(quote + ("\\" if escapes else "") + ("" if multiline else "\n" + breaks))
     i = pos
     while True:
         m = rx.search(text, i, end)
@@ -281,6 +305,8 @@ def _scan_quoted(
         if c == "\n":
             e = lx.trim_cr(pos, j)
             return e, e, False
+        if c != quote[0]:
+            return j, j, False  # a line break in ``breaks``
         return j, j + len(quote), True
 
 
@@ -388,6 +414,8 @@ def _cookie_issue(text: str, start: int) -> tuple[int, str] | None:
 
 
 class _PythonLexer(_Base):
+    breaks = "\r"
+
     def run(self) -> LexResult:
         stack: list[_PyCode | _PyStr] = [_PyCode(None, self.out)]
         pos = self.start
@@ -485,6 +513,8 @@ class _PythonLexer(_Base):
         pos = m.start()
         c = text[pos]
         if c == "\\":
+            if s.fmt and text[pos + 1 : pos + 2] in ("{", "}"):
+                return pos + 1  # a backslash never escapes a brace: f"\{x}" has a field
             if not s.raw and text.startswith("N{", pos + 1):
                 close = text.find("}", pos + 3, min(end, pos + 200))
                 if close >= 0 and "\n" not in text[pos:close]:
@@ -568,14 +598,34 @@ _REGEX_KEYWORDS = frozenset(
         "await",
     }
 )
+_JS_LINE_BREAK = re.compile("[\r\n\u2028\u2029]")
 _JSX_NAME = re.compile(r"[A-Za-z0-9_$.:\-\x80-\U0010ffff]+")
 _NESTED_COMMENT = re.compile(r"/\*|\*/")
-_REGEX_BODY = re.compile(r"[\\/\[\]\n]")
+_REGEX_BODY = re.compile("[\\\\/\\[\\]\n\r\u2028\u2029]")
+_CONTEXTUAL_KEYWORDS = frozenset({"of", "await", "yield"})
 _KOTLIN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX = frozenset("0123456789abcdefABCDEF")
 
 
 _CONTROL_HEADS = frozenset({"if", "while", "for", "with"})
+# Line comment ends besides LF, per language (javac, tsc, clang, Roslyn and
+# the others read a lone CR as a line break; Go and Rust do not). Kotlin
+# reads sources through IntelliJ's text loading: not certain, so partial.
+_JS_BREAKS = "\r\u2028\u2029"
+_COMMENT_BREAKS = {
+    "javascript": _JS_BREAKS,
+    "typescript": _JS_BREAKS,
+    "java": "\r",
+    "c": "\r",
+    "cpp": "\r",
+    "objc": "\r",
+    "csharp": "\r\x85\u2028\u2029",
+    "swift": "\r",
+    "dart": "\r",
+    "scala": "\r",
+    "groovy": "\r",
+}
+_UNSURE_BREAKS = {"kotlin": "\r"}
 _BLOCK_WORDS = frozenset({"else", "do"})
 _DOLLAR_RUN = re.compile(r"\$+")
 
@@ -650,9 +700,15 @@ class _CLexer(_Base):
         lang: str,
         *,
         jsx: bool = False,
+        module: bool | None = None,
     ) -> None:
         super().__init__(text, start, end, index)
         self.lang = lang
+        # A script (not a module) reads "<!--" as a line comment (ECMAScript
+        # Annex B); None: either one (.js files run as both).
+        self.module = module
+        self.breaks = _COMMENT_BREAKS.get(lang, "")
+        self.unsure_breaks = _UNSURE_BREAKS.get(lang, "")
         self.js = lang in ("javascript", "typescript")
         self.ts = lang == "typescript"
         self.jsx = jsx and self.js
@@ -662,9 +718,7 @@ class _CLexer(_Base):
         if lang in ("javascript", "typescript", "go"):
             code += "`"
         if self.js:
-            code += "()"
-        if self.jsx:
-            code += "<"
+            code += "()<-"
         self.code_rx = _rx(code)
 
     def run(self) -> LexResult:
@@ -820,8 +874,44 @@ class _CLexer(_Base):
                 owner = cast("_CStr", stack[-1])
                 owner.interps.append(Interp(fr.interp_start or 0, pos, tuple(fr.spans)))
             return pos + 1
-        # "<": JSX at expression start.
+        if c == "-":
+            if text.startswith("-->", pos) and self._html_close(fr, pos):
+                # Annex B: "-->" at the start of a line is a line comment
+                # (in a module it is a syntax error).
+                return self._comment(fr, self.line_comment(pos, 3))
+            return pos + 1
+        # "<": an Annex B "<!--" comment, or JSX at expression start.
+        if text.startswith("<!--", pos) and self.module is not True:
+            if self.module is None:
+                self.issue(pos, "<!-- is a comment in a script and code in a module")
+            return self._comment(fr, self.line_comment(pos, 4))
+        if not self.jsx:
+            return pos + 1
         return self._jsx_open(stack, fr, pos)
+
+    def _html_close(self, fr: _CCode, pos: int) -> bool:
+        """Does only blank space or comments come before ``pos`` on its line?"""
+        text = self.text
+        spans = fr.spans
+        si = len(spans) - 1
+        k = pos - 1
+        while k >= self.start:
+            c = text[k]
+            if c in "\n\r\u2028\u2029":
+                return True
+            if c in " \t\f\v\xa0\ufeff":
+                k -= 1
+                continue
+            while si >= 0 and spans[si].end > k + 1:
+                si -= 1
+            span = spans[si] if si >= 0 else None
+            if not (isinstance(span, CommentSpan) and span.end == k + 1 and span.kind != "line"):
+                return False
+            if _JS_LINE_BREAK.search(text, span.start, span.end):
+                return True  # a comment holding a line break counts as one
+            k = span.start - 1
+            si -= 1
+        return True
 
     def _slash(self, fr: _CCode, pos: int) -> int:
         text, end = self.text, self.end
@@ -866,8 +956,29 @@ class _CLexer(_Base):
                 m = _JS_WORD_RUN.match(text, e, end)
                 if m is not None:
                     e = m.end()
+                unsure = self._regex_unsure(fr, pos)
+                if unsure:
+                    self.issue(pos, f"/ after {unsure} may be a regex or a division")
                 return self._emit(fr, StringSpan("regex", pos, e, pos + 1, close))
         return pos + 1
+
+    def _regex_unsure(self, fr: _CCode, pos: int) -> str:
+        """The token before a regex at ``pos`` when it may end a value instead.
+
+        ``of``, ``await`` and ``yield`` are names outside for-of heads, async
+        functions and generators, and a block's ``}`` ends a value when the
+        block is a function or class expression body: ``f = function(){} / x``.
+        """
+        text = self.text
+        k = pos - 1
+        while k >= fr.fence and text[k] in " \t\r\n\f\v":
+            k -= 1
+        if k < fr.fence:
+            return ""
+        if text[k] == "}":
+            return "}"
+        word = self._word_before(fr, k + 1)
+        return word if word in _CONTEXTUAL_KEYWORDS else ""
 
     def _comment(self, fr: _CCode, span: CommentSpan) -> int:
         # Comments are transparent to the regex/JSX decision: the token before
@@ -908,11 +1019,11 @@ class _CLexer(_Base):
             j = m.start()
             c = text[j]
             if c == "\\":
-                if text[j + 1 : j + 2] in ("\n", "\r", ""):
+                if text[j + 1 : j + 2] in ("\n", "\r", "\u2028", "\u2029", ""):
                     return None
                 i = j + 2
-            elif c == "\n":
-                return None
+            elif c in "\n\r\u2028\u2029":
+                return None  # a regex never holds a line terminator
             elif c == "[":
                 in_class = True
                 i = j + 1
@@ -1216,15 +1327,25 @@ _TRIPLE_SLASH_DOC = frozenset({"c", "cpp", "objc", "csharp", "swift", "dart"})
 _C_PREFIXES = frozenset({"u8", "u", "U", "L"})
 _C_RAW_PREFIXES = frozenset({"R", "u8R", "uR", "UR", "LR"})
 _C_RAW_DELIM = re.compile(r'[^ ()\\\t\v\f\r\n"]{0,16}\(')
-_C_BLOCK_END = re.compile(r"\*(?:\\\r?\n)*/")
-_C_SPLICES = re.compile(r"(?:\\\r?\n)+")
+# A line splice: a backslash, optional blanks (GCC and Clang accept them) and
+# a line break, where a lone CR is one too.
+_C_SPLICE = r"\\[ \t\f\v]*(?:\r\n?|\n)"
+_C_BLOCK_END = re.compile(r"\*(?:" + _C_SPLICE + r")*/")
+_C_SPLICES = re.compile(r"(?:" + _C_SPLICE + r")+")
+_C_BREAK = re.compile(r"[\r\n]")
+_BLANK_SPLICE = re.compile(r"\\[ \t\f\v]")
 _PP_NUMBER_REST = re.compile(
     r"(?:'[A-Za-z0-9_\x80-\U0010ffff]|[A-Za-z0-9_.\x80-\U0010ffff]|(?<=[eEpP])[+-])*"
 )
 _PP_NAME = re.compile(r"[ \t]*([A-Za-z_]+)")
 _HEADER_DIRECTIVES = frozenset({"include", "include_next", "import"})
 _CS_MESSAGE_DIRECTIVES = frozenset({"region", "endregion", "error", "warning"})
-_CS_CONDITIONAL = re.compile(r"^[ \t]*#[ \t]*(if|elif|else|endif)(?![A-Za-z0-9_])", re.MULTILINE)
+# A directive starts a line: after LF, or after a CR, NEL, LS or PS (Roslyn).
+_CS_CONDITIONAL = re.compile(
+    "(?:^|(?<=[\r\x85\u2028\u2029]))[ \t]*#[ \t]*(if|elif|else|endif)(?![A-Za-z0-9_])",
+    re.MULTILINE,
+)
+_CS_NEWLINE = re.compile("[\n\r\x85\u2028\u2029]")
 _HASH_RUN = re.compile(r"#+")
 _QUOTE_RUN = re.compile(r'"+')
 _OPEN_RUN = re.compile(r"\{+")
@@ -1400,9 +1521,21 @@ class _CxLexer(_CLexer):
     ``gr``/``gr3`` (Groovy GStrings), ``grs`` (slashy) and ``grd`` (dollar-slashy).
     """
 
-    def __init__(self, text: str, start: int, end: int, index: LineIndex | None, lang: str) -> None:
+    def __init__(
+        self,
+        text: str,
+        start: int,
+        end: int,
+        index: LineIndex | None,
+        lang: str,
+        *,
+        cxx: bool = False,
+    ) -> None:
         super().__init__(text, start, end, index, lang)
         self.cpp = lang in _PREPROCESSED
+        # ISO C (and Objective-C) without GNU extensions has no raw strings;
+        # C++ (and Objective-C++) has them.
+        self.plain_c = self.cpp and not (lang == "cpp" or cxx)
         self.nested = lang in ("swift", "dart", "scala")
         self.slashy = lang in ("swift", "groovy")
         code = _CX_CODE_CHARS[lang]
@@ -1543,6 +1676,8 @@ class _CxLexer(_CLexer):
                 m = _C_BLOCK_END.search(text, pos + 2, end)
                 if m is not None:
                     close = (m.start(), m.end())
+                    if m.end() - m.start() > 2 and _BLANK_SPLICE.search(m.group()):
+                        self.issue(m.start(), "backslash and line break separated by whitespace")
             else:
                 b = self._block_end(pos)
                 if b is not None:
@@ -1602,9 +1737,12 @@ class _CxLexer(_CLexer):
         return close + 1
 
     def _scan_line(self, pos: int, quote: str) -> tuple[int, int, bool]:
-        """A single-line string body: a backslash cannot continue it on the next line."""
+        """A single-line string body: a backslash cannot continue it on the next line.
+
+        Any line break of the language ends it (C# also takes CR, NEL, LS and PS).
+        """
         text, end = self.text, self.end
-        rx = _rx(quote + "\\\n")
+        rx = _rx(quote + "\\\n" + self.breaks)
         i = pos
         while True:
             m = rx.search(text, i, end)
@@ -1613,11 +1751,14 @@ class _CxLexer(_CLexer):
             j = m.start()
             c = text[j]
             if c == "\\":
-                i = j + 1 if text[j + 1 : j + 2] in ("\n", "\r") else j + 2
+                nxt = text[j + 1 : j + 2]
+                i = j + 1 if nxt and nxt in "\n\r" + self.breaks else j + 2
                 continue
             if c == "\n":
                 e = self.trim_cr(pos, j)
                 return e, e, False
+            if c != quote:
+                return j, j, False  # another line break
             return j, j + len(quote), True
 
     def _unterminated_line(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
@@ -1723,22 +1864,24 @@ class _CxLexer(_CLexer):
     # --- C, C++, Objective-C --------------------------------------------------------------
 
     def _c_line_end(self, pos: int, floor: int) -> int:
-        """The line break ending the logical line at ``pos`` (after line splices)."""
+        """The line break ending the logical line at ``pos`` (after line splices).
+
+        Compilers take a lone CR as a line break, so this is the first CR or LF.
+        """
         text, end = self.text, self.end
-        e = self.eol(pos)
+        m = _C_BREAK.search(text, pos, end)
+        e = end if m is None else m.start()
         while e < end:
-            k = e - 1
-            if k >= floor and text[k] == "\r":
-                k -= 1
-            j = k
+            j = e - 1
             while j >= floor and text[j] in " \t\f\v":
                 j -= 1
             if j < floor or text[j] != "\\":
                 break
-            if j != k:
+            if j != e - 1:
                 self.issue(j, "backslash and line break separated by whitespace")
-            floor = e + 1
-            e = self.eol(e + 1)
+            floor = e + 2 if text.startswith("\r\n", e) else e + 1
+            m = _C_BREAK.search(text, floor, end)
+            e = end if m is None else m.start()
         return e
 
     def _c_dquote(self, fr: _XCode, pos: int) -> int:
@@ -1755,12 +1898,21 @@ class _CxLexer(_CLexer):
                 if close < 0:
                     self.issue(s, "unterminated raw string")
                     return self._emit(fr, StringSpan("raw", s, end, m.end(), end))
-                return self._emit(fr, StringSpan("raw", s, close + len(closer), m.end(), close))
+                e = close + len(closer)
+                if self.plain_c:
+                    # ISO C reads a name and an ordinary string here.
+                    _c, plain_end, _ok = _scan_quoted(
+                        self, pos + 1, '"', escapes=True, multiline=False, breaks="\r"
+                    )
+                    if plain_end != e:
+                        self.issue(s, "raw string: C without GNU extensions reads a plain string")
+                return self._emit(fr, StringSpan("raw", s, e, m.end(), close))
             self.issue(s, "raw string without a valid delimiter")
         start = s if word in _C_PREFIXES else pos
         if start == pos and self.lang == "objc" and pos > self.start and text[pos - 1] == "@":
             start = pos - 1
-        cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=False)
+        # A lone CR ends a line for C compilers, inside a literal too.
+        cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=False, breaks="\r")
         if not ok:
             self.issue(start, "unterminated string")
         return self._emit(fr, StringSpan("plain", start, e, pos + 1, cend))
@@ -1776,7 +1928,7 @@ class _CxLexer(_CLexer):
             m = _PP_NUMBER_REST.match(text, pos, end)
             return pos + 1 if m is None else max(m.end(), pos + 1)
         start = tok if kind == "ident" and text[tok:pos] in _C_PREFIXES else pos
-        cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False)
+        cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False, breaks="\r")
         if ok:
             return self._emit(fr, StringSpan("char", start, e, pos + 1, cend))
         # GCC and Clang read a ' without a closing quote on its line as one
@@ -1814,7 +1966,11 @@ class _CxLexer(_CLexer):
         i = text.find("??/", self.start, self.end)
         reported = 0
         while i >= 0 and reported < 3:
-            if text[i + 3 : i + 4] in ("\n", "\r", '"', "'"):
+            # Blanks may stand between it and a line break (a splice), and
+            # before a quote or backslash it changes how a literal ends.
+            k = _HSPACE.match(text, i + 3, self.end).end()  # type: ignore[union-attr]
+            nxt = text[k : k + 1]
+            if nxt in ("\n", "\r") or (k == i + 3 and nxt in ('"', "'", "\\")):
                 self.issue(i, "trigraph ??/ is a backslash where trigraphs are enabled")
                 reported += 1
             i = text.find("??/", i + 3, self.end)
@@ -1957,12 +2113,12 @@ class _CxLexer(_CLexer):
         """
         text = self.text
         for span in self.out:
-            nl = text.find("\n", span.start, span.end)
-            if nl < 0:
+            nl = _CS_NEWLINE.search(text, span.start, span.end)
+            if nl is None:
                 continue
             depth = 0
             crossed: re.Match[str] | None = None
-            for m in _CS_CONDITIONAL.finditer(text, nl + 1, span.end):
+            for m in _CS_CONDITIONAL.finditer(text, nl.end(), span.end):
                 name = m.group(1)
                 if name == "if":
                     depth += 1
@@ -2346,7 +2502,7 @@ _PHP_OFFSET = re.compile(r"(?:-?[0-9]+|" + _PHP_LABEL + r"|\$" + _PHP_LABEL + r"
 _PHP_PROPERTY = re.compile(r"\??->" + _PHP_LABEL)
 _PHP_HALT = re.compile(r"__halt_compiler", re.IGNORECASE | re.ASCII)
 _PHP_HALT_END = re.compile(r"[ \t\r\n]*\([ \t\r\n]*\)[ \t\r\n]*(?:;|\?>)")
-_PHP_COMMENT_END = re.compile(r"\n|\?>")
+_PHP_COMMENT_END = re.compile(r"[\r\n]|\?>")  # PHP ends a line comment at a lone CR too
 
 
 class _PCode:
@@ -2509,7 +2665,7 @@ class _PhpLexer(_Base):
         # The comment ends at the line break or at "?>", whichever comes first.
         m = _PHP_COMMENT_END.search(self.text, pos, fr.limit)
         e = fr.limit if m is None else m.start()
-        if m is None or m.group() == "\n":
+        if m is None:
             e = self.trim_cr(pos, e)
         fr.spans.append(CommentSpan("line", pos, e, pos + marker, e))
         return e
@@ -3240,6 +3396,9 @@ class _DockerLexer(_Base):
 class _RequirementsLexer(_Base):
     """``#`` comments at line start or after whitespace; no strings."""
 
+    # pip splits requirement files with str.splitlines().
+    breaks = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
     def run(self) -> LexResult:
         text, end = self.text, self.end
         pos = self.start
@@ -3311,6 +3470,9 @@ class _TomlLexer(_Base):
 _SPACES = re.compile(r" *")
 
 
+_YAML_ODD_BREAK = re.compile("\r(?!\n)|[\x85\u2028\u2029]")
+
+
 class _YamlLexer(_Base):
     """YAML ``#`` comments (at line start or after whitespace), quoted scalars
     (only where a scalar may start, so ``key: don't`` is plain text) and block
@@ -3321,6 +3483,11 @@ class _YamlLexer(_Base):
         pos = self.start
         flow = 0
         plain: int | None = None
+        odd = _YAML_ODD_BREAK.search(self.text, self.start, self.end)
+        if odd is not None:
+            # PyYAML, libyaml and YamlDotNet break lines there (YAML 1.1), the
+            # yaml npm package does not: a comment may end early for a runner.
+            self.issue(odd.start(), "line break other than LF: YAML readers disagree")
         while pos < self.end:
             pos, flow, block, plain = self._line(pos, flow, plain)
             if block is not None:
@@ -3514,6 +3681,8 @@ _DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ff
 
 
 class _SqlLexer(_Base):
+    unsure_breaks = "\r"  # PostgreSQL ends "--" comments at a CR, SQLite does not
+
     def run(self) -> LexResult:
         text, end = self.text, self.end
         rx = _rx("-/'\"`$")
@@ -3635,6 +3804,8 @@ class _SqlLexer(_Base):
 
 
 class _JsonLexer(_Base):
+    breaks = "\r"  # JSONC readers (jsonc-parser) end "//" comments at a CR
+
     def __init__(
         self, text: str, start: int, end: int, index: LineIndex | None, *, comments: bool
     ) -> None:
@@ -3791,11 +3962,43 @@ def script_blocks(text: str) -> tuple[ScriptBlock, ...]:
 _SHOWN_LANG = re.compile(r"[a-z0-9][a-z0-9+._-]{0,23}")
 
 
-def _lex_sfc(text: str, index: LineIndex) -> LexResult:
+_ASTRO_FENCE = re.compile(r"[ \t]*---[ \t]*\r?(?:\n|\Z)")
+
+
+def _lex_sfc(text: str, index: LineIndex, markup: str = "sfc") -> LexResult:
+    """``<script>`` blocks of Vue/Svelte (``sfc``), HTML (``html``) or Astro files.
+
+    Vue and Svelte compile their scripts as ES modules; an HTML script is a
+    classic script unless ``type="module"``; Astro's ``---`` frontmatter is
+    TypeScript that runs on the server, and its scripts may be either.
+    """
     spans: list[Span] = []
     issues: list[str] = []
     partial = False
     regions: list[tuple[int, int]] = []
+    if markup == "astro":
+        begin = 1 if text.startswith("\ufeff") else 0
+        begin = _SPACE.match(text, begin).end()  # type: ignore[union-attr]
+        fence = _ASTRO_FENCE.match(text, begin)
+        if fence is not None:
+            close = fence.end()
+            stop = -1
+            while close < len(text):
+                m = _ASTRO_FENCE.match(text, close)
+                if m is not None:
+                    stop = close
+                    break
+                nl = text.find("\n", close)
+                close = len(text) if nl < 0 else nl + 1
+            end = len(text) if stop < 0 else stop
+            if stop < 0:
+                partial = True
+                issues.append(f"line {index.line_of(begin)}: unterminated --- frontmatter")
+            sub = _CLexer(text, fence.end(), end, index, "typescript", module=True).run()
+            spans.extend(sub.spans)
+            issues.extend(sub.issues)
+            partial = partial or sub.partial
+            regions.append((fence.end(), end))
     for block in script_blocks(text):
         start, stop, lang, tag = block[:4]
         if not block.is_code:
@@ -3813,7 +4016,12 @@ def _lex_sfc(text: str, index: LineIndex) -> LexResult:
             continue
         language = "typescript" if lang in _TS_LANGS else "javascript"
         jsx = flavour in ("jsx", "tsx") or language == "javascript"
-        sub = _CLexer(text, start, end, index, language, jsx=jsx).run()
+        module: bool | None = True  # Vue and Svelte compile scripts as ES modules
+        if markup == "html":
+            module = block.type.split(";", 1)[0].strip() == "module"
+        elif markup == "astro":
+            module = None
+        sub = _CLexer(text, start, end, index, language, jsx=jsx, module=module).run()
         spans.extend(sub.spans)
         issues.extend(sub.issues)
         partial = partial or sub.partial
@@ -4205,6 +4413,8 @@ _LUA_LONG = re.compile(r"\[(=*)\[")
 
 
 class _LuaLexer(_ScriptLexer):
+    breaks = "\r"
+
     def begin(self, stack: list[_QFrame]) -> int:
         if self.text.startswith("#", self.start):
             # Lua skips a first line starting with "#" (a shebang).
@@ -4273,6 +4483,8 @@ _R_RAW_OPEN = re.compile(r"(-*)([(\[{])")
 
 
 class _RLexer(_ScriptLexer):
+    unsure_breaks = "\r"  # readLines() and source() take a lone CR as a line end
+
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text, end = self.text, self.end
         m = _R_CODE.search(text, pos, end)
@@ -4331,6 +4543,7 @@ _HCL_HEREDOC = re.compile(r"<<(-?)([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n")
 
 class _HclLexer(_ScriptLexer):
     style = "hcl"
+    unsure_breaks = "\r"
 
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text = self.text
@@ -4390,6 +4603,7 @@ _PS_HELP = re.compile(
 
 class _PowerShellLexer(_ScriptLexer):
     style = "ps"
+    unsure_breaks = "\r\x85\u2028\u2029"
 
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text = self.text
@@ -4503,6 +4717,7 @@ _EX_MODIFIERS = re.compile(r"[A-Za-z0-9]*")
 
 class _ElixirLexer(_ScriptLexer):
     style = "ruby"
+    unsure_breaks = "\r"
 
     def code(self, stack: list[_QFrame], fr: _QCode, pos: int) -> int:
         text = self.text
@@ -4593,6 +4808,12 @@ _RB_FLAGS = re.compile(r"[a-z]*")
 _RB_IDENT = re.compile(r"[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*")
 _RB_OPSYM = re.compile(r"\[\]=?|<=>|===?|=~|!=|!~|\*\*|<<|>>|<=|>=|[-+]@|[-+*/%<>!~^&|`]")
 _RB_GVAR_PUNCT = frozenset("'\"`/\\;,.<>~=*$?:!@&+")
+# "#@ivar", "#@@cvar" and "#$gvar" interpolate a variable without braces; a
+# punctuation global such as $" takes the quote that would end the string.
+_RB_DVAR = re.compile(
+    r"#(?:@@?|\$)[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*"
+    r"|#\$(?:[0-9]+|-[A-Za-z0-9_]|[~*$?!@/\\;,.=:<>\"&`'+])"
+)
 _RB_CHAR_ESC = re.compile(
     r"\\(?:u\{[0-9A-Fa-f \t]{1,64}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{1,2}|[0-7]{1,3}"
     r"|(?:(?:[CM]-|c)\\?)+.|.)",
@@ -4660,11 +4881,26 @@ _RB_LVAR_PATTERNS = (
     re.compile(_NW + r"for[ \t]+([a-z_][A-Za-z0-9_, \t]{0,200})[ \t]in" + _NWA),
     re.compile(r"\(\?<([a-z_][A-Za-z0-9_]*)>"),
 )
+# A one-line "def name(params)" ending at the search end (single-level parens).
+_RB_DEF_PARAMS = re.compile(
+    r"(?:^|[;\n])[ \t]*def[ \t]+(?:[A-Za-z_][A-Za-z0-9_]*\.)?"
+    r"(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*[?!=]?|"
+    + _RB_OPSYM.pattern
+    + r")[ \t]*\([^()\n]*\)\Z"
+)
 _RB_LOWER_WORD = re.compile(r"[a-z_][A-Za-z0-9_]*")
 
 
 class _RubyLexer(_ScriptLexer):
     style = "ruby"
+
+    def interp_at(self, stack: list[_QFrame], s: _QStr, j: int) -> int:
+        if s.interp == "ruby":
+            m = _RB_DVAR.match(self.text, j, s.limit)
+            if m is not None:
+                s.interps.append(Interp(j + 1, m.end()))
+                return m.end()
+        return super().interp_at(stack, s, j)
 
     def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
         super().__init__(text, start, end, index)
@@ -4739,6 +4975,8 @@ class _RubyLexer(_ScriptLexer):
             if "A" <= word[0] <= "Z" or word[-1] in "?!" or word not in self.lvars():
                 return "arg", space
             return "lvar", space
+        if c == ")" and _RB_DEF_PARAMS.search(text, max(fence, k - 512), k + 1):
+            return "beg", space  # after "def name(params)" the body begins
         if c in ")]}":
             return "end", space
         return "beg", space
@@ -5397,12 +5635,14 @@ _SCRIPT_LEXERS: dict[str, type[_ScriptLexer]] = {
 # --- Dispatch ------------------------------------------------------------------------
 
 _REQUIREMENTS = re.compile(r"(?:requirements|constraints)[^/]*\.txt")
+# Markup files whose <script> blocks (and Astro frontmatter) are code.
+_SFC_SUFFIXES = (".vue", ".svelte", ".html", ".htm", ".astro")
 
 
 def family(language: str, path: str | None = None) -> str:
     """The lexer family used for ``language`` (and ``path``, when it matters)."""
     name = path.rsplit("/", 1)[-1] if path else ""
-    if name.endswith((".vue", ".svelte")):
+    if name.endswith(_SFC_SUFFIXES):
         return "sfc"
     if language == "text":
         return "requirements" if _REQUIREMENTS.fullmatch(name) else "none"
@@ -5456,16 +5696,26 @@ def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
     begin = 1 if text.startswith("\ufeff") else 0
     try:
         if fam == "sfc":
-            return _lex_sfc(text, index)
+            name = (path or "").rsplit("/", 1)[-1]
+            markup = "html" if name.endswith((".html", ".htm")) else "sfc"
+            if name.endswith(".astro"):
+                markup = "astro"
+            return _lex_sfc(text, index, markup)
         if fam == "python":
             return _PythonLexer(text, begin, end, index).run()
         if fam == "c" and language in _CX_LANGUAGES:
-            return _CxLexer(text, begin, end, index, language).run()
+            cxx = bool(path and path.endswith(".mm"))
+            return _CxLexer(text, begin, end, index, language, cxx=cxx).run()
         if fam == "php":
             return _PhpLexer(text, begin, end, index).run()
         if fam == "c":
             jsx = language == "javascript" or bool(path and path.endswith(".tsx"))
-            return _CLexer(text, begin, end, index, language, jsx=jsx).run()
+            module = None
+            if path and path.endswith((".mjs", ".mts")):
+                module = True
+            elif path and path.endswith((".cjs", ".cts")):
+                module = False
+            return _CLexer(text, begin, end, index, language, jsx=jsx, module=module).run()
         if fam == "shell":
             return _ShellLexer(text, begin, end, index).run()
         if fam == "dockerfile":

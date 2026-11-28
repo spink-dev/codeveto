@@ -148,6 +148,7 @@ _EXTENSIONS: dict[str, str] = {
     ".zsh": "shell",
     ".ksh": "shell",
     ".bats": "shell",
+    ".command": "shell",  # macOS runs it in Terminal on a double click
     ".sql": "sql",
     ".yml": "yaml",
     ".yaml": "yaml",
@@ -249,6 +250,9 @@ _NAMES: dict[str, str] = {
     ".zlogin": "shell",
     ".zlogout": "shell",
     ".kshrc": "shell",
+    ".envrc": "shell",  # direnv sources it on entering the directory
+    "SConstruct": "python",  # SCons runs these as Python
+    "SConscript": "python",
     "Jenkinsfile": "groovy",
     "Rakefile": "ruby",
     "Podfile": "ruby",
@@ -278,12 +282,14 @@ _JSONC = tuple(
 _INTERPRETERS: dict[str, str] = {
     "python": "python",
     "pypy": "python",
+    "uv": "python",  # #!/usr/bin/env -S uv run --script (PEP 723)
     "node": "javascript",
     "nodejs": "javascript",
     "bun": "javascript",
     "deno": "typescript",
     "ts-node": "typescript",
     "tsx": "typescript",
+    "zx": "javascript",
     "sh": "shell",
     "bash": "shell",
     "dash": "shell",
@@ -307,6 +313,9 @@ _INTERPRETERS: dict[str, str] = {
     "powershell": "powershell",
 }
 _ENV_OPTIONS_WITH_ARG = frozenset({"-u", "-C", "-P", "--unset", "--chdir"})
+
+
+_DOCKERFILE_NAME = re.compile(r"[Dd]ockerfile[-_.]|[Cc]ontainerfile[-_.]")
 
 
 def _basename(path: str) -> str:
@@ -381,14 +390,14 @@ def _path_language(path: str, text: str | None) -> str | None:
     known = _NAMES.get(name)
     if known is not None:
         return known
-    if name.startswith(
-        ("Dockerfile.", "Containerfile.", "dockerfile.", "containerfile.")
-    ) and not name.endswith(".dockerignore"):
-        return "dockerfile"
+    if _DOCKERFILE_NAME.match(name) and not name.endswith(".dockerignore"):
+        return "dockerfile"  # Dockerfile.prod, Dockerfile-prod, Dockerfile_api
     if name.endswith((".Dockerfile", ".Containerfile")):
         return "dockerfile"
     ext = _extension(name)
-    if ext in (".vue", ".svelte"):
+    if ext == ".astro":
+        return "typescript"  # the frontmatter is TypeScript
+    if ext in (".vue", ".svelte", ".html", ".htm"):
         return _sfc_language(text)
     if ext == ".jsonc" or (ext == ".json" and any(g.match(path) for g in _JSONC)):
         return "jsonc"
@@ -612,8 +621,20 @@ _CLASS_TABLE: tuple[tuple[str, tuple[Glob, ...]], ...] = (
 )
 
 
+# Agents find their instruction and settings files on case-insensitive file
+# systems (macOS, Windows) whatever the case: claude.md is read as CLAUDE.md.
+_AGENT_CONFIG_CASELESS = tuple(
+    compile_glob(g.pattern.lower())
+    for name, globs in _CLASS_TABLE
+    if name == "agent-config"
+    for g in globs
+)
+
+
 @lru_cache(maxsize=8192)
 def _path_class(path: str) -> str | None:
+    if any(g.match(path.lower()) for g in _AGENT_CONFIG_CASELESS):
+        return "agent-config"
     for name, patterns in _CLASS_TABLE:
         if any(g.match(path) for g in patterns):
             return name
@@ -683,8 +704,16 @@ def _cfg_test(masked: str, pos: int) -> tuple[bool, int] | None:
     return None
 
 
+# What "go test" runs: a top-level TestX(t *testing.T), BenchmarkX(b *testing.B) or
+# FuzzX(f *testing.F), or a parameterless ExampleX(). A method or a function
+# with other parameters is ordinary code whatever its name.
 _GO_TEST_FUNC = re.compile(
-    r"^func[ \t]*(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)(?![a-z])", re.MULTILINE
+    r"^func[ \t]+(?:"
+    r"(?:Test|Benchmark|Fuzz)(?![a-z])[A-Za-z0-9_]*[ \t]*"
+    r"\([ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]+\*[ \t]*testing[ \t]*\.[ \t]*[TBF][ \t]*\)"
+    r"|Example(?![a-z])[A-Za-z0-9_]*[ \t]*\([ \t]*\)"
+    r")",
+    re.MULTILINE,
 )
 
 
@@ -726,9 +755,11 @@ def test_regions(
     Rust: each ``#[cfg(test)]`` attribute (also ``cfg(all(test, …))`` and
     ``cfg(any(test, …))``) through the end of the item after it; an inner
     ``#![cfg(test)]`` makes the whole file a test region. Go: each top-level
-    ``func Test…``/``Benchmark…``/``Fuzz…``/``Example…`` (methods included)
-    through its closing brace. Strings and comments are skipped via the
-    lexer; pass ``masked`` to reuse an existing masked text.
+    ``func TestX(t *testing.T)`` (``BenchmarkX(b *testing.B)``,
+    ``FuzzX(f *testing.F)``, parameterless ``ExampleX()``) through its closing
+    brace; methods and functions with other parameters are not tests.
+    Strings and comments are skipped via the lexer; pass ``masked`` to reuse
+    an existing masked text.
     """
     if not text or language not in ("rust", "go"):
         return ()

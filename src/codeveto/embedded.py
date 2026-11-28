@@ -8,7 +8,8 @@ them here instead:
   ``runs.steps[*]``). The language comes from the step's ``shell:``, else
   ``defaults.run.shell`` of the job, else of the workflow: ``bash``/``sh`` (and
   no shell at all) are ``shell``, ``python`` is ``python``, anything else
-  (``pwsh``, ``cmd``, a custom command) is ``text``.
+  (``pwsh``, ``cmd``, a custom command) is ``text``. Aliases and ``<<``
+  merge keys are followed, as runners expand them.
 - Dockerfile ``RUN`` commands in shell form, with line continuations
   removed as Docker removes them (escape directive honoured, blank and comment
   lines inside a continuation dropped, leading ``--flags`` skipped). They are
@@ -27,9 +28,9 @@ import bisect
 import re
 from dataclasses import dataclass
 
-from codeveto import languages
+from codeveto import jsonsafe, languages
 from codeveto.lexers import LexResult, LineIndex, StringSpan, docker_escape
-from codeveto.yamlish import YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq
+from codeveto.yamlish import Resolver, YamlMap, YamlNode, YamlResult, YamlSeq
 
 __all__ = ["Embedded", "dockerfile_scripts", "workflow_scripts"]
 
@@ -61,18 +62,10 @@ class Embedded:
 # --- Workflows --------------------------------------------------------------------
 
 
-def _scalar(node: YamlNode | None) -> YamlScalar | None:
-    return node if isinstance(node, YamlScalar) else None
-
-
-def _map(node: YamlNode | None) -> YamlMap | None:
-    return node if isinstance(node, YamlMap) else None
-
-
-def _default_shell(owner: YamlMap | None, inherited: str | None) -> str | None:
-    defaults = _map(owner.get("defaults")) if owner is not None else None
-    run = _map(defaults.get("run")) if defaults is not None else None
-    shell = _scalar(run.get("shell")) if run is not None else None
+def _default_shell(nodes: Resolver, owner: YamlMap | None, inherited: str | None) -> str | None:
+    defaults = nodes.map(nodes.get(owner, "defaults"))
+    run = nodes.map(nodes.get(defaults, "run"))
+    shell = nodes.scalar(nodes.get(run, "shell"))
     return shell.value if shell is not None and shell.value else inherited
 
 
@@ -92,17 +85,18 @@ def _shell_language(shell: str | None) -> str:
     return "text"
 
 
-def _steps(steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> None:
-    if not isinstance(steps, YamlSeq):
+def _steps(nodes: Resolver, steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> None:
+    seq = nodes.deref(steps)
+    if not isinstance(seq, YamlSeq):
         return
-    for item in steps.items:
-        step = _map(item)
+    for item in seq.items:
+        step = nodes.map(item)
         if step is None:
             continue
-        run = _scalar(step.get("run"))
+        run = nodes.scalar(nodes.get(step, "run"))
         if run is None or not run.value:
             continue
-        own = _scalar(step.get("shell"))
+        own = nodes.scalar(nodes.get(step, "shell"))
         chosen = own.value if own is not None and own.value else shell
         line_map = run.line_map or ((0, run.start_line),)
         out.append(
@@ -119,24 +113,29 @@ def _steps(steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> No
 
 
 def workflow_scripts(result: YamlResult | None) -> tuple[Embedded, ...]:
-    """The ``run:`` scripts of a workflow or composite action, in file order."""
+    """The ``run:`` scripts of a workflow or composite action, in file order.
+
+    A script reached through an alias is listed once per use, at the lines
+    of its anchored definition.
+    """
     if result is None:
         return ()
     out: list[Embedded] = []
     for document in result.documents:
-        root = _map(document.root)
+        nodes = Resolver(document.root)
+        root = nodes.map(document.root)
         if root is None:
             continue
-        top = _default_shell(root, None)
-        jobs = _map(root.get("jobs"))
+        top = _default_shell(nodes, root, None)
+        jobs = nodes.map(nodes.get(root, "jobs"))
         if jobs is not None:
             for entry in jobs.entries:
-                job = _map(entry.value)
+                job = nodes.map(entry.value)
                 if job is not None:
-                    _steps(job.get("steps"), _default_shell(job, top), out)
-        runs = _map(root.get("runs"))
+                    _steps(nodes, nodes.get(job, "steps"), _default_shell(nodes, job, top), out)
+        runs = nodes.map(nodes.get(root, "runs"))
         if runs is not None:
-            _steps(runs.get("steps"), top, out)
+            _steps(nodes, nodes.get(runs, "steps"), top, out)
     out.sort(key=lambda e: e.start_line)
     return tuple(out)
 
@@ -235,7 +234,7 @@ def dockerfile_scripts(text: str, result: LexResult) -> tuple[Embedded, ...]:
                 posix = _program(q.group(1)).removesuffix(".exe") in _POSIX
         command = "".join(text[a:b] for a, b in command_pieces)
         owner = (keyword, command)
-        if keyword == "RUN" and command_pieces and not command.lstrip(" \t").startswith("["):
+        if keyword == "RUN" and command_pieces and _exec_form(command) is None:
             line_map: list[tuple[int, int]] = []
             length = 0
             for a, b in command_pieces:
@@ -252,6 +251,24 @@ def dockerfile_scripts(text: str, result: LexResult) -> tuple[Embedded, ...]:
                 )
             )
     return tuple(out)
+
+
+def _exec_form(command: str) -> list[str] | None:
+    """The argument list of an exec-form command, ``None`` for shell form.
+
+    Docker reads the command as a JSON array of strings when it parses as
+    one; anything else (``RUN [ -f x ] || make``) is shell form.
+    """
+    body = command.strip(" \t\r\n")
+    if not body.startswith("["):
+        return None
+    try:
+        value = jsonsafe.loads(body)
+    except ValueError:
+        return None
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return value
+    return None
 
 
 def _instruction(text: str, pieces: list[tuple[int, int]]) -> tuple[str, list[tuple[int, int]]]:

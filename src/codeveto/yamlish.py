@@ -31,12 +31,13 @@ from __future__ import annotations
 
 import bisect
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 __all__ = [
     "MAX_BYTES",
     "MAX_DEPTH",
     "MAX_NODES",
+    "Resolver",
     "YamlAlias",
     "YamlDocument",
     "YamlDuplicate",
@@ -213,6 +214,68 @@ def to_python(node: YamlNode | None) -> object:
     return {e.key_text: to_python(e.value) for e in node.entries}
 
 
+class Resolver:
+    """Node access that follows aliases and ``<<`` merge keys, for one document.
+
+    The reader never expands aliases; readers that must see what a runner
+    sees (GitHub supports anchors and aliases, Go's yaml.v3 behind Forgejo and
+    act also merges ``<<``) look values up through this. An alias names the
+    latest anchor of that name before it; resolution is bounded, and nothing
+    is copied, so alias bombs stay cheap.
+    """
+
+    _DEPTH = 16
+
+    def __init__(self, root: YamlNode | None) -> None:
+        self.anchors: dict[str, list[tuple[int, YamlNode]]] = {}
+        pending: list[YamlNode | None] = [root]
+        while pending:
+            node = pending.pop()
+            if node is None or isinstance(node, YamlAlias):
+                continue
+            if node.anchor:
+                self.anchors.setdefault(node.anchor, []).append((node.start_line, node))
+            if isinstance(node, YamlMap):
+                pending.extend(e.value for e in node.entries)
+            elif isinstance(node, YamlSeq):
+                pending.extend(node.items)
+        for found in self.anchors.values():
+            found.sort(key=lambda pair: pair[0])
+
+    def deref(self, node: YamlNode | None) -> YamlNode | None:
+        for _ in range(self._DEPTH):
+            if not isinstance(node, YamlAlias):
+                return node
+            found = self.anchors.get(node.name, ())
+            before = [n for line, n in found if line <= node.start_line]
+            node = before[-1] if before else None
+        return None
+
+    def scalar(self, node: YamlNode | None) -> YamlScalar | None:
+        node = self.deref(node)
+        return node if isinstance(node, YamlScalar) else None
+
+    def map(self, node: YamlNode | None) -> YamlMap | None:
+        node = self.deref(node)
+        return node if isinstance(node, YamlMap) else None
+
+    def get(self, owner: YamlMap | None, key: str, depth: int = 0) -> YamlNode | None:
+        """``owner[key]``: its own entry first, then the maps merged in with ``<<``."""
+        if owner is None:
+            return None
+        if owner.entry(key) is not None:
+            return owner.get(key)
+        merge = self.deref(owner.get("<<"))
+        sources = merge.items if isinstance(merge, YamlSeq) else (merge,)
+        for source in sources:
+            found = self.map(source)
+            if found is not None and depth < self._DEPTH:
+                value = self.get(found, key, depth + 1)
+                if value is not None:
+                    return value
+        return None
+
+
 # --- Parser --------------------------------------------------------------------------
 
 
@@ -231,6 +294,7 @@ class _Limit(Exception):
     """A global bound was hit; stop reading."""
 
 
+_ODD_BREAK = re.compile("\r(?!\n)|[\x85\u2028\u2029]")
 _KEY_INDICATOR = re.compile(r":(?:[ \t]|$)|[ \t]#")
 _RESERVED = frozenset("@`%")
 _FLOW_PLAIN_STOP = re.compile(r"[,\[\]{}]|:(?:[ \t,\[\]{}]|$)|[ \t]#")
@@ -351,7 +415,18 @@ class _Parser:
         row = self.lines[li]
         n = len(row) - len(row.lstrip(" "))
         if n < len(row) and row[n] == "\t":
-            raise self.error_at(li, "tab-indent", "tab character in indentation")
+            k = self.skip_space(row, n)
+            c = row[k : k + 1]
+            if c in ("-", "?", ":") and (k + 1 == len(row) or row[k + 1] in " \t"):
+                block = True
+            else:
+                block = self.key_line(row, k)
+            if block:
+                raise self.error_at(li, "tab-indent", "tab character in indentation")
+            # A tab before a plain scalar's continuation or flow content: the
+            # yaml npm package and Go's yaml.v3 accept some of these, PyYAML
+            # none, so this reader cannot tell what a runner sees.
+            raise self.unsupported_at(li, "tab before content in indentation; readers disagree")
         return n
 
     def at_doc_marker(self, li: int) -> bool:
@@ -1174,6 +1249,16 @@ def parse(text: str) -> YamlResult:
     ):
         return YamlResult(unsupported=(f"input over {MAX_BYTES} bytes; not read",))
     try:
-        return _Parser(text).parse()
+        result = _Parser(text).parse()
     except Exception as exc:  # a reader bug must not become a crash
         return YamlResult(unsupported=(f"internal reader error ({type(exc).__name__})",))
+    odd = _ODD_BREAK.search(text)
+    if odd is not None:
+        # PyYAML, libyaml and YamlDotNet break lines there, the yaml npm
+        # package does not: a comment or scalar may end early for a runner.
+        line = text.count("\n", 0, odd.start()) + 1
+        note = (
+            f"line {line}: line break U+{ord(odd.group()[0]):04X} other than LF; readers disagree"
+        )
+        result = replace(result, unsupported=(*result.unsupported, note))
+    return result
