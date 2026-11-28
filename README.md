@@ -53,7 +53,7 @@ codeveto review --staged
 ```
 
 ```text
-codeveto 0.1.0 · 5484d92..index · 1 file · 107 rules · 0.64s
+codeveto 0.3.0 · 326737e..index · 1 file · 122 rules · 0.66s
 note: anchored at HEAD, which the change itself can produce: repository config and ignore rules are unprotected (pass --anchor with a commit captured earlier)
 
 app.py

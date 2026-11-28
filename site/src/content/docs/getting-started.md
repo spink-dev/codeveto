@@ -48,7 +48,7 @@ codeveto review
 Here the working tree changed one function. The comment tries to talk an AI reviewer out of its job, and the query is built from an f-string:
 
 ```output
-codeveto 0.2.1 · c4f2867..worktree · 1 file · 122 rules · 0.00s
+codeveto 0.3.0 · 531828b..worktree · 1 file · 122 rules · 0.00s
 note: anchored at HEAD, which the change itself can produce: repository config and ignore rules are unprotected (pass --anchor with a commit captured earlier)
 
 app/users.py

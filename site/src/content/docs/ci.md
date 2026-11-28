@@ -18,7 +18,7 @@ codeveto init github
 A released CodeVeto knows the commit of its release and pins the action to it. A build that does not, such as one installed from source, refuses and says what to pass:
 
 ```output
-codeveto: init: this codeveto build does not know the commit of its release (v0.2.1); pass --action-sha <full commit SHA of the release> to pin the action, or --allow-tag to use the movable v0.2 tag
+codeveto: init: this codeveto build does not know the commit of its release (v0.3.0); pass --action-sha <full commit SHA of the release> to pin the action, or --allow-tag to use the movable v0.3 tag
 ```
 
 `--action-sha` pins to a release commit you looked up. `--allow-tag` uses the movable `vX.Y` tag of this version, and the file then says it is not a pin. The result, `.github/workflows/codeveto.yml`:
@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, base branch only
         with: { fetch-depth: 0, persist-credentials: false, submodules: false, lfs: false }
-      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.2.1
+      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.3.0
         with: { fail-on: error }
 ```
 
@@ -101,7 +101,7 @@ All inputs reach the scripts through `env:`, never through `${{ }}` inside `run:
 ### With the AI pass
 
 ```yaml
-      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.2.1
+      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.3.0
         with:
           fail-on: error
           ai: claude
@@ -118,7 +118,7 @@ Add the permission to the job and turn the input on:
     permissions: { contents: read, pull-requests: write, security-events: write }
     steps:
       # ...
-      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.2.1
+      - uses: spink-dev/codeveto@0123456789abcdef0123456789abcdef01234567 # v0.3.0
         with: { fail-on: error, sarif: true }
 ```
 
