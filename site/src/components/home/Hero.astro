@@ -104,8 +104,10 @@ import { hero, installers, terminal } from '../../data/home';
   @media (max-width: 1000px) {
     .hero {
       grid-template-columns: minmax(0, 1fr);
-      /* Not in the mockup, which has no row gap, so the stacked terminal touched the links. */
-      row-gap: 48px;
+    }
+    /* Stacked: keep the mockup's headline-to-lead spacing and give only the terminal room. */
+    .hero > :global(figure.term) {
+      margin-top: 48px;
     }
   }
 </style>
