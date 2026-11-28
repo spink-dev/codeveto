@@ -490,6 +490,13 @@ EXAMPLES = {
             "DB_PASSWORD=postgres\n",
             note="Settings, references, public variables and local defaults.",
         ),
+        good(
+            "release.env",
+            "RELEASE_TAG=v0.12.0\n"
+            f"RELEASE_COMMITISH={'e27a5d1c' + '0123456789abcdef' * 2}\n"
+            f"GIT_REVISION={'9f3b' + '0123456789abcdef' * 2 + '77aa'}\n",
+            note="Commit IDs look random but are not secrets.",
+        ),
     ],
     "secrets/credentials-file": [
         bad(".npmrc", f"//registry.npmjs.org/:_authToken={UUID_TOKEN}  # expect\n"),

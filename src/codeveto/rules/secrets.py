@@ -907,9 +907,14 @@ def _env_secret(key: str, value: str) -> bool:
     if is_secret_name(key):
         short_number = value.isdigit() and len(value) < 8
         return len(value) >= 6 and not short_number and not is_known_hash(value)
-    if any(s in _NAME_EXCLUDED for s in name_segments(key)):
-        return False  # BUILD_ID, GIT_SHA, CACHE_PREFIX: not secrets however random
+    if any(s in _NAME_EXCLUDED or s in _REVISION_WORDS for s in name_segments(key)):
+        return False  # BUILD_ID, GIT_SHA, RELEASE_COMMITISH: not secrets however random
     return looks_random(value, minimum=20)
+
+
+# Names of Git revisions and releases, whose values (commit IDs) look random but are public.
+# Only for keys that are not secret names: GIT_COMMIT_TOKEN is still a token.
+_REVISION_WORDS = frozenset({"commit", "commitish", "committish", "rev", "revision", "tag"})
 
 
 def _credential_secret(key: str, value: str) -> bool:
