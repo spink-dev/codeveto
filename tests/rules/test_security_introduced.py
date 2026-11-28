@@ -181,6 +181,20 @@ SAME_LINE = [
     ("world-writable", "lib/a.ex", "def f(a, b) do\n  File.chmod({x}, 0o777)\nend\n", "a", "b"),
     (
         "world-writable",
+        "lib/a.pl",
+        "sub f {\n  my ($a, $b) = @_;\n  chmod 0777, {x};\n}\n",
+        "$a",
+        "$b",
+    ),
+    (
+        "world-writable",
+        "lib/a.pl",
+        "sub f {\n  my ($a, $b) = @_;\n  chmod(0777, {x}) or die;\n}\n",
+        "$a",
+        "$b",
+    ),
+    (
+        "world-writable",
         "src/a.js",
         "function f(a, b) {\n  fs.chmodSync({x}, 0o777);\n}\n",
         "a",

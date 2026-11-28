@@ -1700,6 +1700,8 @@ class _Pat:
     check: Callable[[_File, _View, re.Match[str]], bool] | None = None
     weak: bool = False
     """Report at warning severity under an error rule."""
+    evidence: Callable[[_File, _View, re.Match[str]], str] | None = None
+    """The hit's evidence; the match's text when ``None``."""
 
 
 def _scan(f: _File, pats: tuple[_Pat, ...]) -> Iterator[Hit]:
@@ -1742,7 +1744,8 @@ def _scan(f: _File, pats: tuple[_Pat, ...]) -> Iterator[Hit]:
                     continue
                 if p.check is not None and not p.check(f, view, m):
                     continue
-                hit = f.stmt_hit(view, m.start(), p.message, m.group(0), weak=p.weak)
+                evidence = m.group(0) if p.evidence is None else p.evidence(f, view, m)
+                hit = f.stmt_hit(view, m.start(), p.message, evidence, weak=p.weak)
                 if hit is not None:
                     yield hit
                 break
@@ -6270,12 +6273,34 @@ def _mode_group_ww(_f: _File, _view: _View, m: re.Match[str]) -> bool:
     return _world_writable(mode)
 
 
+def _perl_chmod_evidence(_f: _File, view: _View, m: re.Match[str]) -> str:
+    """``chmod 777: 0777, $path`` for Perl's ``chmod MODE, LIST``: the mode and the targets,
+    as the other languages' chmod evidence names its arguments."""
+    n = _MODE_NUMBER.match(m.group(1))
+    if n is None:
+        return m.group(0)
+    octal = n.group(1) or n.group(2)
+    shown = f"{int(octal, 8) if octal else int(n.group(3)):o}"
+    code = view.code
+    head = m.group(0)[: m.start(1) - m.start()]
+    if "(" in head:
+        lo = m.start() + head.index("(") + 1
+        close = _close(code, lo - 1)
+        hi = close if close is not None else len(code)
+    else:
+        lo = m.start(1)
+        hi = _bare_end(code, lo)
+    text = ", ".join(_norm(view.text[x:y]) for x, y in _split(code, lo, hi))
+    return f"chmod {shown}: {_arg_key(text)}"
+
+
 _WW_NEW = (
     _Pat(
         _PERL,
         re.compile(r"(?<![\w$>:&])chmod\s*(?:\(\s*)?(0[0-7]{3,4}|0o[0-7]{3,4}|[1-9]\d{0,3})\b"),
         "chmod lets every user write the file",
         check=_mode_group_ww,
+        evidence=_perl_chmod_evidence,
     ),
     _Pat(
         _SWIFT,
