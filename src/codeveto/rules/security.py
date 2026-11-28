@@ -8206,3 +8206,326 @@ def nosql_injection(ctx: FileContext) -> Iterator[Hit]:
                 break
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/mass-assignment --------------------------------------------------------------------
+
+_MA_BODY = {
+    "python": re.compile(
+        r"\A\s*(?:request\s*\.\s*(?:json|get_json\s*\([^()]{0,40}\)|form|data|POST|values)"
+        r"(?:\s*\.\s*(?:to_dict|dict|copy)\s*\(\s*\))?"
+        r"|json\s*\.\s*loads\s*\(\s*request\s*\.\s*(?:body|data)\s*\))\s*\Z"
+    ),
+    "javascript": re.compile(
+        r"\A\s*(?:await\s+)?(?:ctx\s*\.\s*request\s*\.\s*body|(?:req|request)\s*\.\s*body"
+        r"|(?:c\s*\.\s*)?(?:req|request)\s*\.\s*(?:json|parseBody|formData)\s*\(\s*\))\s*\Z"
+    ),
+}
+_MA_BODY["typescript"] = _MA_BODY["javascript"]
+"""The parsed request body itself (not one of its fields)."""
+_MA_SAFE = re.compile(
+    r"\b(?:parse|safeParse|parseAsync|safeParseAsync|validate\w{0,20}|pick|omit|matchedData|"
+    r"plainToInstance|plainToClass|model_validate|parse_obj|load|is_valid|sanitize\w{0,20}|"
+    r"permit|only|whitelist|allowlist|cleaned_data|validated_data)\b",
+    re.I,
+)
+"""A validator or field picker applied to the body (or a schema-cleaned value)."""
+_MA_JS_SINKS = (
+    (
+        re.compile(
+            r"\.\s*(?:create|insert|insertOne|insertMany|save|build|bulkCreate|createMany)\s*\("
+        ),
+        (0,),
+    ),
+    (
+        re.compile(
+            r"\.\s*(?:findByIdAndUpdate|findOneAndUpdate|updateOne|updateMany|replaceOne|"
+            r"findOneAndReplace|merge)\s*\("
+        ),
+        (1,),
+    ),
+    (re.compile(r"\.\s*(?:update|upsert)\s*\("), (0, 1)),
+    (re.compile(r"(?<![\w$])Object\s*\.\s*assign\s*\("), (1, 2, 3)),
+    (re.compile(r"\bnew\s+[A-Z][\w$]{0,63}\s*\("), (0,)),
+    (re.compile(r"\.\s*set\s*\("), (0,)),
+)
+_MA_NOT_MODELS = re.compile(
+    r"\bnew\s+(?:URLSearchParams|URL|Error|\w{0,40}Error|Map|Set|WeakMap|Date|Buffer|Response|Request|"
+    r"Headers|FormData|Blob|File|Promise|Array|Object|String|Number|Proxy|Event|CustomEvent|"
+    r"TextEncoder|TextDecoder|Uint8Array|DataView|Worker|Function|RegExp)\s*\("
+)
+_MA_HASHING = re.compile(
+    r"(?i:\b(?:create(?:Hash|Hmac|Cipher\w{0,4}|Sign|Verify)|\w{0,20}(?:hash|hmac|cipher)\w{0,20}|"
+    r"digest|signer|checksum)\b)"
+)
+"""A hash, HMAC or cipher whose ``update`` takes the body (webhook signatures)."""
+_MA_SET_RECEIVER = re.compile(
+    r"(?:\b(?:res|response|reply|headers|map|cache|params|searchParams|cookies|ctx|c)|\))\s*\.\s*set\s*\(\Z"
+)
+_MA_PY_STAR_CALL = re.compile(
+    r"(?:(?<![\w.])(?:[A-Za-z_]\w{0,63}\s*\.\s*){0,4}[A-Z]\w{0,63}"
+    r"|\.\s*(?:create|update|get_or_create|update_or_create|insert|insert_one|bulk_create))\s*\("
+)
+_MA_PY_UPDATE = re.compile(r"\.\s*update\s*\(")
+_MA_PY_UPDATE_RECEIVER = re.compile(
+    r"(?:\bquery|\bobjects|__dict__|\bfilter(?:_by)?\s*\([^()]{0,400}\)|\bwhere\s*\([^()]{0,400}\))"
+    r"\s*\.\s*update\s*\(\Z"
+)
+_SPREAD = re.compile(r"\.\.\.\s*")
+_MA_DATA_KEY = re.compile(r"([\"'`]?)(?:data|create|update|values|attributes)\1\s*:")
+
+
+def _ma_bound(f: _File, env: _Env, name: str) -> list[_Piece]:
+    """Bindings of ``name`` that hold the whole request body (a rest element counts)."""
+    body = _MA_BODY[f.lang]
+    out = []
+    for p in (env.lookup(name) or [])[:8]:
+        code = f.view(p.stmt).code
+        if _MA_SAFE.search(f.view(p.stmt).text[p.start : p.end]):
+            return []
+        if not body.match(code[p.start : p.end].rstrip().rstrip(";")):
+            continue
+        if _C_DESTRUCTURE.match(code) and not re.search(
+            r"\.\.\.\s*" + re.escape(name) + r"\b", code[: p.start]
+        ):
+            continue  # one field destructured from the body
+        out.append(p)
+    return out
+
+
+def _ma_value(
+    f: _File, view: _View, env: _Env, a: int, b: int, depth: int = 0
+) -> tuple[list[_Piece], str] | None:
+    """Does the whole request body reach ``view.code[a:b]``: as is, spread, or as ``data:``?"""
+    code = view.code
+    arg = code[a:b]
+    if _MA_SAFE.search(view.text[a:b]):
+        return None
+    if _MA_BODY[f.lang].match(arg):
+        return [], view.text[a:b]
+    stripped = arg.strip()
+    if re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", stripped):
+        pieces = _ma_bound(f, env, stripped)
+        return (pieces, stripped) if pieces else None
+    if f.lang == "python" or not stripped.startswith("{") or depth > 1:
+        return None
+    start = a + len(arg) - len(arg.lstrip())
+    close = _close(code, start)
+    if close is None:
+        return None
+    for ea, eb in _split(code, start + 1, close)[:64]:
+        entry = code[ea:eb]
+        lead = len(entry) - len(entry.lstrip())
+        spread = _SPREAD.match(entry, lead)
+        if spread:
+            found = _ma_value(f, view, env, ea + spread.end(), eb, depth + 1)
+            if found is not None:
+                return found
+            continue
+        if entry.strip() in ("data", "create", "update", "values", "attributes"):
+            found = _ma_value(f, view, env, ea, eb, depth + 1)  # { data } shorthand
+            if found is not None:
+                return found
+            continue
+        key = _MA_DATA_KEY.match(view.text, ea + lead, eb)
+        if key and _code_start(view, ea + lead):
+            found = _ma_value(f, view, env, key.end(), eb, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _ma_js(f: _File, view: _View, env: _Env) -> Iterator[tuple[int, str, list[_Piece], str]]:
+    code = view.code
+    for regex, indices in _MA_JS_SINKS:
+        for m in regex.finditer(code):
+            label = _norm(m.group(0).lstrip(". ").rstrip("( "))
+            if label.startswith("new") and _MA_NOT_MODELS.match(code, m.start()):
+                continue
+            if label in ("update", "upsert") and _MA_HASHING.search(code[: m.start()]):
+                continue
+            if label == "set" and _MA_SET_RECEIVER.search(code, 0, m.end()):
+                continue
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+            if parsed is None:
+                continue
+            args = parsed[1]
+            if label == "set" and len(args) != 1:
+                continue
+            if label == "Object.assign" and (
+                not args or code[args[0][0] : args[0][1]].strip() == "{}"
+            ):
+                continue
+            for i in indices:
+                if i >= len(args):
+                    break
+                found = _ma_value(f, view, env, *args[i])
+                if found is not None:
+                    yield m.start(), label, found[0], found[1]
+                    return
+
+
+def _ma_python(f: _File, view: _View, env: _Env) -> Iterator[tuple[int, str, list[_Piece], str]]:
+    code = view.code
+    if "**" in code:
+        for m in _MA_PY_STAR_CALL.finditer(code):
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+            if parsed is None:
+                continue
+            for a, b in parsed[1]:
+                star = re.match(r"\s*\*\*", code[a:b])
+                if star is None:
+                    continue
+                found = _ma_value(f, view, env, a + star.end(), b)
+                if found is not None:
+                    label = _norm(m.group(0).lstrip(". ").rstrip("( "))
+                    yield m.start(), label, found[0], found[1]
+                    return
+    for m in _MA_PY_UPDATE.finditer(code):
+        if not _MA_PY_UPDATE_RECEIVER.search(code, max(0, m.end() - 600), m.end()):
+            continue
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+        if parsed is None or not parsed[1]:
+            continue
+        found = _ma_value(f, view, env, *parsed[1][0])
+        if found is not None:
+            yield m.start(), "update", found[0], found[1]
+            return
+
+
+def _ma_setattr_loops(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    """``for k, v in request.json.items(): setattr(obj, k, v)`` (also through a variable)."""
+    body = _MA_BODY["python"]
+    scopes: list[ast.AST] = [tree]
+    scopes.extend(
+        n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    for scope in scopes:
+        assigned: dict[str, list[tuple[int, ast.expr]]] = {}
+        loops: list[ast.For | ast.AsyncFor] = []
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                t = node.targets[0]
+                if isinstance(t, ast.Name):
+                    assigned.setdefault(t.id, []).append((node.lineno, node.value))
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                loops.append(node)
+        for loop in loops:
+            it, target = loop.iter, loop.target
+            if not (
+                isinstance(it, ast.Call)
+                and isinstance(it.func, ast.Attribute)
+                and it.func.attr == "items"
+                and isinstance(target, ast.Tuple)
+                and len(target.elts) == 2
+                and isinstance(target.elts[0], ast.Name)
+            ):
+                continue
+            src = it.func.value
+            also: list[ast.AST] = []
+            if isinstance(src, ast.Name):
+                earlier = [v for line, v in assigned.get(src.id, []) if line < loop.lineno]
+                if not earlier:
+                    continue
+                also.append(earlier[-1])
+                src = earlier[-1]
+            text = ast.unparse(src)
+            if not body.match(text) or _MA_SAFE.search(text):
+                continue
+            key = target.elts[0].id
+            for sub in _bounded_walk(loop, 400):
+                if (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Name)
+                    and sub.func.id == "setattr"
+                    and len(sub.args) >= 3
+                    and isinstance(sub.args[1], ast.Name)
+                    and sub.args[1].id == key
+                ):
+                    hit = f.hit(
+                        _py_offset(f, sub),
+                        [_py_range(sub), _py_range(loop), *(_py_range(n) for n in also)],
+                        "setattr() copies every field of the request body onto an object",
+                        f"setattr: {_arg_key(text)}",
+                        name_sink=True,
+                    )
+                    if hit is not None:
+                        yield hit
+                    break
+
+
+@rule(
+    id="security/mass-assignment",
+    severity="warning",
+    title="Whole request body written into a model",
+    languages=_PY | _JS,
+    rationale=(
+        "Writing every field the client sends lets it set fields it should not control "
+        "(is_admin, owner_id, balance): OWASP API3 broken object property level authorization."
+    ),
+    hint="Copy the allowed fields one by one, or validate the body with a schema first.",
+    tags={"security", "cwe-915"},
+)
+def mass_assignment(ctx: FileContext) -> Iterator[Hit]:
+    """The request body itself (not one of its fields) reaches a model write.
+
+    Bodies: ``req.body``, ``ctx.request.body``, ``await req.json()``, Hono
+    ``c.req.json()``/``parseBody()``; ``request.json``,
+    ``request.get_json()``, ``request.form``, ``request.data``,
+    ``request.POST``, ``json.loads(request.body)``; directly, through a
+    variable, a rest element (``const { id, ...rest } = req.body``) or a
+    spread (``{ ...req.body }``). JS/TS writes: ``create``, ``insert*``,
+    ``save``, ``build``, ``bulkCreate``, ``update``/``upsert``,
+    ``findByIdAndUpdate``, ``findOneAndUpdate``, ``updateOne|Many``,
+    ``replaceOne``, ``merge``, a one-argument ``.set``, ``Object.assign``
+    onto an object, ``new Model(body)``, and the ``data``/``create``/
+    ``update`` value of a Prisma call. Python: ``Model(**body)``,
+    ``.create|update|get_or_create(**body)``, ``query|objects|filter(...)|
+    __dict__.update(body)`` and ``setattr(obj, k, v)`` in a loop over
+    ``body.items()``.
+
+    Ignores: bodies passed through a validator or picker (``schema.parse``,
+    ``safeParse``, ``validate``, ``pick``, ``matchedData``,
+    ``plainToInstance``, ``model_validate``, ``Schema().load``,
+    ``cleaned_data``), destructured fields, ``Object.assign({}, body)``, hash
+    and HMAC ``update`` calls, ``res.set``/``headers.set`` and built-in
+    constructors (``new URLSearchParams(body)``).
+    """
+    f = _File(ctx)
+    if f.lang not in _MA_BODY:
+        return
+    if f.lang == "python":
+        if "request" not in f.source:
+            return
+        tree = _py_tree(f)
+        if tree is not None and "setattr" in f.source:
+            yield from _ma_setattr_loops(f, tree)
+    elif not any(s in f.source for s in ("body", ".json(", "parseBody", "formData")):
+        return
+    finder = _ma_python if f.lang == "python" else _ma_js
+    for stmt, env in _walk(f):
+        if not re.search(r"\(", stmt.masked):
+            continue
+        view = f.view(stmt)
+        for offset, label, pieces, text in finder(f, view, env):
+            if pieces:
+                text = f"{text} = {_binding_text(f, pieces)}"
+            hit = f.hit(
+                stmt.start + offset,
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                f"The whole request body reaches {label}()",
+                f"{label}: {_arg_key(text)}",
+                name_sink=True,
+            )
+            if hit is not None:
+                yield hit
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
