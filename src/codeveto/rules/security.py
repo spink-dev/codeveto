@@ -4127,18 +4127,63 @@ def debug_enabled(ctx: FileContext) -> Iterator[Hit]:
 
 _WEAK_HASH = {
     "python": re.compile(
-        r"\bhashlib\s*\.\s*(md5|sha1)\s*\(|\bhashlib\s*\.\s*new\s*\(\s*[\"'](md5|sha1)[\"']|\b(MD5|SHA)\s*\.\s*new\s*\("
+        r"\bhashlib\s*\.\s*(md5|sha1)\s*\(|\bhashlib\s*\.\s*new\s*\(\s*[\"']((?i:md5|sha-?1|md4|ripemd-?160))[\"']|\b(MD5|SHA|SHA1|MD4|RIPEMD|RIPEMD160)\s*\.\s*new\s*\("
     ),
     "javascript": re.compile(
-        r"\bcreateHash\s*\(\s*[\"'`](md5|sha1)[\"'`]|\bCryptoJS\s*\.\s*(MD5|SHA1)\s*\(|(?<![\w$.])(md5|sha1)\s*\("
+        r"\bcreateHash\s*\(\s*[\"'`]((?i:md5|sha-?1|md4|ripemd-?160|rmd160))[\"'`]|\bCryptoJS\s*\.\s*(MD5|SHA1|RIPEMD160)\s*\(|(?<![\w$.])(md5|sha1)\s*\("
     ),
-    "go": re.compile(r"\b(md5|sha1)\s*\.\s*(?:New|Sum)\s*\("),
+    "go": re.compile(
+        r"\b(md5|sha1|md4|ripemd160)\s*\.\s*(?:New|Sum)\s*\(|\bcrypto\s*\.\s*(MD5|SHA1|MD4|RIPEMD160)\s*\.\s*New\s*\("
+    ),
     "java": re.compile(
-        r"\bMessageDigest\s*\.\s*getInstance\s*\(\s*\"(MD5|SHA-?1)\"|\bDigestUtils\s*\.\s*(md5|sha1)(?:Hex)?\s*\(|\bHashing\s*\.\s*(md5|sha1)\s*\("
+        r"\bMessageDigest\s*\.\s*getInstance\s*\(\s*\"((?i:MD5|SHA-?1|MD4|MD2|RIPEMD-?160))\"|\bDigestUtils\s*\.\s*(md5|sha1|md2)(?:Hex)?\s*\(|\bHashing\s*\.\s*(md5|sha1)\s*\("
     ),
 }
 _WEAK_HASH["typescript"] = _WEAK_HASH["javascript"]
 _WEAK_HASH["kotlin"] = _WEAK_HASH["java"]
+_ALGO_NAMES = {
+    "md5": "md5",
+    "sha1": "sha1",
+    "sha": "sha1",
+    "md4": "md4",
+    "md2": "md2",
+    "ripemd": "ripemd160",
+    "ripemd160": "ripemd160",
+    "rmd160": "ripemd160",
+}
+
+
+def _py_hash_aliases(f: _File, functions: frozenset[str]) -> tuple[list[str], dict[str, str]]:
+    """``hashlib`` module aliases and local names bound to ``hashlib.<fn>`` for ``functions``."""
+    tree = _py_tree(f)
+    if tree is None:
+        return [], {}
+    modules: list[str] = []
+    funcs: dict[str, str] = {}
+    for local, quals in _py_import_alts(tree).items():
+        for qual in quals:
+            if qual == "hashlib" and local != "hashlib":
+                modules.append(local)
+            head, _, fn = qual.rpartition(".")
+            if head in ("hashlib", "_hashlib") and fn in functions:
+                funcs[local] = fn
+            elif head == "Crypto.Hash" and fn.lower() in _ALGO_NAMES and local != fn:
+                funcs[local] = fn.lower()
+    return sorted(modules)[:8], dict(sorted(funcs.items())[:16])
+
+
+def _py_alias_sink(
+    base: re.Pattern[str], modules: list[str], funcs: dict[str, str], attrs: str
+) -> re.Pattern[str]:
+    """``base`` plus calls through module aliases (``h.md5(``) and imported names (``md5(``)."""
+    parts = [base.pattern]
+    if modules:
+        names = "|".join(re.escape(m) for m in modules)
+        parts.append(rf"(?<![\w.])(?:{names})\s*\.\s*({attrs})\s*\(")
+    if funcs:
+        names = "|".join(re.escape(n) for n in funcs)
+        parts.append(rf"(?<![\w.])({names})\s*(?:\.\s*new\s*)?\(")
+    return re.compile("|".join(parts))
 
 
 @rule(
@@ -4157,12 +4202,14 @@ _WEAK_HASH["kotlin"] = _WEAK_HASH["java"]
     tags={"security", "cwe-328"},
 )
 def weak_hash(ctx: FileContext) -> Iterator[Hit]:
-    """MD5/SHA-1 whose statement or enclosing function names a secret.
+    """MD5/SHA-1 (also MD4, MD2, RIPEMD-160) whose statement or enclosing function names a secret.
 
     A secret name contains password, passwd, passphrase, secret, token,
     nonce, salt, otp, signature/sign, credential, session, csrf, jwt, or an
     api/secret/private/signing key (camelCase and snake_case split into
-    words).
+    words). Algorithm names compare without case or ``-``; Python
+    ``hashlib`` functions are found through import aliases
+    (``from hashlib import md5``); Go also ``crypto.MD5.New()``.
 
     Ignores: ``usedforsecurity=False``, checksums, ETags, cache keys and
     other non-secret uses (no secret name in sight), HMAC constructions
@@ -4170,6 +4217,11 @@ def weak_hash(ctx: FileContext) -> Iterator[Hit]:
     """
     f = _File(ctx)
     sink = _WEAK_HASH[f.lang]
+    aliases: dict[str, str] = {}
+    if f.lang == "python":
+        modules, aliases = _py_hash_aliases(f, frozenset({"md5", "sha1"}))
+        if modules or aliases:
+            sink = _py_alias_sink(sink, modules, aliases, "md5|sha1")
     for stmt, env in _walk(f):
         if not f.touched(stmt) or not sink.search(stmt.text):
             continue
@@ -4186,8 +4238,9 @@ def weak_hash(ctx: FileContext) -> Iterator[Hit]:
         named = _security_named(_statement_names(f, view)) or _security_named(env.func_words)
         if named is None:
             continue
-        algo = next(g for g in m.groups() if g).lower().replace("-", "")
-        algo = "sha1" if algo in ("sha", "sha1") else algo
+        raw = next(g for g in m.groups() if g)
+        raw = aliases.get(raw, raw)
+        algo = _ALGO_NAMES.get(raw.lower().replace("-", ""), raw.lower())
         hit = f.stmt_hit(
             view,
             m.start(),

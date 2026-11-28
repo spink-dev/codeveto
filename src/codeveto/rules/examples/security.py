@@ -537,6 +537,12 @@ EXAMPLES = {
             "import hashlib\n\n\ndef etag(data):\n    return hashlib.sha1(data).hexdigest()\n",
             note="A checksum, not a secret.",
         ),
+        bad(
+            "app/accounts.py",
+            "from hashlib import md5\n\n\ndef hash_password(pw):\n"
+            "    return md5(pw.encode()).hexdigest()  # expect\n",
+            note="Imported names are followed.",
+        ),
     ],
     "security/insecure-random": [
         bad(
