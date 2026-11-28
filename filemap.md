@@ -23,7 +23,13 @@
 - `uv.lock` — locked dependency resolution for uv
 - `src/codeveto/__init__.py` — package docstring and `__version__`
 - `src/codeveto/__main__.py` — `python -m codeveto`
-- `src/codeveto/cli.py` — argparse CLI entry point `main()`
+- `src/codeveto/cli.py` — frozen SPEC 8 command surface; dispatches to `cli_<name>.run`, maps every error to exit 2
+- `src/codeveto/cli_review.py` — `review` wiring: mode, anchor, config at anchor, intake with limits, engine watchdog, report, render, atomic `--output`
+- `src/codeveto/cli_rules.py`, `src/codeveto/cli_explain.py` — `rules` and `explain` commands
+- `src/codeveto/cli_{packets,verify,mcp,hook,init,publish}.py` — subcommands (stubs until C1–C3)
+- `src/codeveto/report.py` — JSON report v1 builder (deterministic mode, coverage helpers, schema loader)
+- `src/codeveto/schema.py` — stdlib validator for the JSON Schema subset used under `data/`
+- `src/codeveto/render/` — renderer registry (`__init__.py`), `safe.py` untrusted-text sanitizer (SPEC 8.1), `text.py`, `json.py`, `agent.py`; `sarif.py`, `markdown.py`, `github.py` stubs until C3
 - `src/codeveto/py.typed` — PEP 561 typed marker
 - `src/codeveto/globs.py` — Git path globs (SPEC 5.4): compile_glob, Glob.match, match_any, GlobError; linear-time matching
 - `src/codeveto/languages.py` — frozen language and file-class table: classify, language_of, shebang_language, test_regions
@@ -42,7 +48,7 @@
 - `src/codeveto/rules/<pack>.py` — rule packs (now: hygiene, python, tests reference rules); one file per pack
 - `src/codeveto/rules/examples/` — rule examples as data, `EXAMPLES` dict per pack keyed by rule ID; `load_examples`, `example_changeset`
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
-- `src/codeveto/data/` — package data shipped in the wheel
+- `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`
 - `tests/test_cli_smoke.py` — CLI smoke tests
 - `tests/test_release_notes.py` — release notes script tests
 - `tests/test_globs.py`, `tests/test_languages.py`, `tests/test_lexers.py`, `tests/test_statements.py`, `tests/test_yamlish.py`, `tests/test_embedded.py` — text layer tests (random, adversarial and timing cases)
@@ -53,6 +59,8 @@
 - `tests/test_engine.py`, `tests/test_engine_review.py`, `tests/test_redact.py`, `tests/test_image_flags.py` — engine behaviour, adversarial reproductions, redaction, image magic flags
 - `tests/rules/test_examples.py`, `tests/rules/test_corpus.py`, `tests/rules/test_reference_rules.py`, `tests/rules/test_regex_bounds.py` — example harness, corpus runner, reference rule edge cases, nested-quantifier check
 - `tests/corpus/` — clean seed sets per language and defect cases per pack; manifest format in `tests/corpus/README.md` (excluded from pytest collection)
+- `tests/reportdata.py` — fake registry, synthetic changeset and the SPEC example report for report and renderer tests
+- `tests/test_report.py`, `tests/test_schema.py`, `tests/test_render_safe.py`, `tests/test_render_golden.py`, `tests/test_cli.py` — report, schema (cross-checked with jsonschema), sanitizer, golden renderers, CLI
 - `tests/gitrepo.py` — builds real fixture Git repos with isolated config, fixed identity and dates
 - `tests/conftest.py` — `git_repo` and `make_git_repo` fixtures
 - `tests/test_git.py` — Git intake tests: legacy protections, hostile repos and forged objects, statuses and kinds, limits, staged mode
