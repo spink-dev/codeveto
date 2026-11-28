@@ -1,0 +1,82 @@
+{
+  "_comment": "Fake release data in GitHub REST API shape. Used when CODEVETO_RELEASES_FIXTURE=1, and as the fallback for non-production builds when the API is unreachable. Not a real release: every SHA and digest below is made up.",
+  "latest": {
+    "tag_name": "v0.0.0",
+    "name": "Fixture release",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-01-15T12:00:00Z",
+    "html_url": "https://github.com/spink-dev/codeveto/releases/tag/v0.0.0",
+    "body": "Fixture data for site builds without the GitHub API. Not a real release.\n\n### Added\n\n- `codeveto review` with `--staged`, `--base` and `--commit` modes.\n- Rule packs for secrets, injection, agent safety, CI and tests.\n\n### Fixed\n\n- Nothing yet. See the [releases page](https://github.com/spink-dev/codeveto/releases) for real notes.\n",
+    "assets": [
+      {
+        "name": "codeveto-0.0.0-py3-none-any.whl",
+        "size": 184320,
+        "content_type": "application/zip",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "browser_download_url": "https://github.com/spink-dev/codeveto/releases/download/v0.0.0/codeveto-0.0.0-py3-none-any.whl"
+      },
+      {
+        "name": "codeveto-0.0.0.tar.gz",
+        "size": 2621440,
+        "content_type": "application/gzip",
+        "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "browser_download_url": "https://github.com/spink-dev/codeveto/releases/download/v0.0.0/codeveto-0.0.0.tar.gz"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 196,
+        "content_type": "text/plain",
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "browser_download_url": "https://github.com/spink-dev/codeveto/releases/download/v0.0.0/SHA256SUMS"
+      }
+    ]
+  },
+  "releases": [
+    {
+      "tag_name": "v0.0.1-rc.1",
+      "name": "Fixture prerelease (filtered out)",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-01-20T12:00:00Z",
+      "html_url": "https://github.com/spink-dev/codeveto/releases/tag/v0.0.1-rc.1",
+      "body": "Prereleases never appear on the site.",
+      "assets": []
+    },
+    {
+      "tag_name": "v0.0.0",
+      "name": "Fixture release",
+      "draft": false,
+      "prerelease": false,
+      "published_at": "2026-01-15T12:00:00Z",
+      "html_url": "https://github.com/spink-dev/codeveto/releases/tag/v0.0.0",
+      "body": "Fixture data for site builds without the GitHub API. Not a real release.\n\n### Added\n\n- `codeveto review` with `--staged`, `--base` and `--commit` modes.\n- Rule packs for secrets, injection, agent safety, CI and tests.\n\n### Fixed\n\n- Nothing yet. See the [releases page](https://github.com/spink-dev/codeveto/releases) for real notes.\n",
+      "assets": [
+        {
+          "name": "codeveto-0.0.0-py3-none-any.whl",
+          "size": 184320,
+          "content_type": "application/zip",
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "browser_download_url": "https://github.com/spink-dev/codeveto/releases/download/v0.0.0/codeveto-0.0.0-py3-none-any.whl"
+        },
+        {
+          "name": "codeveto-0.0.0.tar.gz",
+          "size": 2621440,
+          "content_type": "application/gzip",
+          "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "browser_download_url": "https://github.com/spink-dev/codeveto/releases/download/v0.0.0/codeveto-0.0.0.tar.gz"
+        },
+        {
+          "name": "SHA256SUMS",
+          "size": 196,
+          "content_type": "text/plain",
+          "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "browser_download_url": "https://github.com/spink-dev/codeveto/releases/download/v0.0.0/SHA256SUMS"
+        }
+      ]
+    }
+  ],
+  "tagCommits": {
+    "v0.0.0": "0000000000000000000000000000000000000000"
+  }
+}
