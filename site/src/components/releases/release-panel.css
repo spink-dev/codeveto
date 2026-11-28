@@ -1,0 +1,195 @@
+/* Download page release panel (ReleasePanel.tsx). Tokens from src/styles/global.css. */
+
+.rel-title {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin: 0 0 10px;
+}
+
+.rel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0 0 24px;
+  color: var(--ink-3);
+  font-size: 0.9375rem;
+}
+
+.rel-meta strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.rel-link {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--duration-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rel-link:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+.rel-note,
+.rel-muted {
+  color: var(--ink-3);
+  font-size: 0.9375rem;
+}
+
+.rel-note {
+  margin: 0;
+}
+
+.rel-table-wrap {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-lg);
+}
+
+.rel-table-wrap:focus-visible {
+  outline-offset: -2px;
+}
+
+.rel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.rel-table th,
+.rel-table td {
+  padding: 10px 16px;
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+  border-top: 1px solid var(--line);
+}
+
+.rel-table thead th {
+  border-top: 0;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  background: var(--bg-2);
+}
+
+.rel-table tbody th {
+  font-weight: 400;
+}
+
+.rel-table .rel-num {
+  text-align: right;
+}
+
+.rel-file {
+  color: var(--ink);
+}
+
+.rel-digest {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-2);
+}
+
+/* Same look and behaviour as the CodeBlock copy button, sized for a table row. */
+.rel-copy {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--duration-hover) ease,
+    color var(--duration-hover) ease,
+    transform var(--duration-press) ease-out;
+}
+
+.rel-copy:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rel-copy:hover {
+    background: var(--bg-2);
+    color: var(--ink);
+  }
+}
+
+.rel-icon {
+  grid-area: 1 / 1;
+  transition: opacity var(--duration-icon) var(--ease-icon);
+}
+
+.rel-icon-check,
+.rel-copy[data-copied] .rel-icon-copy {
+  opacity: 0;
+}
+
+.rel-copy[data-copied] .rel-icon-check {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rel-icon {
+    transition:
+      opacity var(--duration-icon) var(--ease-icon),
+      transform var(--duration-icon) var(--ease-icon),
+      filter var(--duration-icon) var(--ease-icon);
+  }
+
+  .rel-icon-check,
+  .rel-copy[data-copied] .rel-icon-copy {
+    transform: scale(0.25);
+    filter: blur(4px);
+  }
+
+  .rel-copy[data-copied] .rel-icon-check {
+    transform: none;
+    filter: none;
+  }
+}
+
+.rel-older {
+  margin-top: 32px;
+  font-size: 0.9375rem;
+}
+
+.rel-older summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-weight: 500;
+  width: fit-content;
+}
+
+.rel-older ul {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.rel-older li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.rel-older time {
+  color: var(--ink-3);
+}

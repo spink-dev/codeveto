@@ -1,11 +1,84 @@
 ---
 import Base from '../../layouts/Base.astro';
-import Placeholder from '../../components/Placeholder.astro';
+import InstallTabs from '../../components/InstallTabs.astro';
+import CodeBlock from '../../components/CodeBlock.astro';
+import ArrowLink from '../../components/home/ArrowLink.astro';
+import ReleasePanel from '../../components/releases/ReleasePanel';
+import { GITHUB_URL, REPO } from '../../config';
+import { installers } from '../../data/home';
+import { getReleaseData } from '../../lib/releases';
 
 const title = 'Download';
 const description = 'Install CodeVeto from PyPI or download a release from GitHub.';
+const { releases, latest } = await getReleaseData();
+const releasesUrl = `${GITHUB_URL}/releases`;
+// The download page does not show notes; keep them out of the island's serialised props.
+const panelReleases = releases.map((r) => ({ ...r, body: '' }));
 ---
 
 <Base title={`${title} · CodeVeto`} description={description}>
-  <Placeholder title={title} description={description} note="Release downloads are coming soon." />
+  <div class="wrap page">
+    <h1 class="page-title">{title}</h1>
+    <p class="sub">Python 3.11 or newer, Git 2.31 or newer. Install from PyPI with the tool you already use.</p>
+    <InstallTabs installers={installers} idPrefix="download-install" class="install" />
+
+    <div class="releases">
+      <ReleasePanel client:idle releases={panelReleases} latestTag={latest?.tag ?? null} repo={REPO}>
+        <div class="empty">
+          <p>No release has been published yet. When the first one is out, it installs from PyPI with:</p>
+          <CodeBlock code="pipx install codeveto" label="Copy install command" class="empty-cmd" />
+          <p class="empty-link">
+            <ArrowLink href={releasesUrl}>Releases on GitHub</ArrowLink>
+          </p>
+        </div>
+      </ReleasePanel>
+    </div>
+  </div>
 </Base>
+
+<style>
+  .page {
+    padding: clamp(72px, 10vw, 128px) 0;
+  }
+
+  /* Inner pages use the section heading role, not the hero display size. */
+  .page-title {
+    font-size: clamp(1.9rem, 1.4rem + 1.6vw, 2.75rem);
+    line-height: 1.08;
+    letter-spacing: -0.018em;
+    margin: 0 0 18px;
+    max-width: 20ch;
+  }
+
+  .page :global(.install) {
+    max-width: 30rem;
+    margin-top: 36px;
+  }
+
+  .releases {
+    margin-top: 64px;
+    padding-top: 32px;
+    border-top: 1px solid var(--line);
+  }
+
+  .empty {
+    max-width: 38rem;
+    color: var(--ink-2);
+  }
+
+  .empty p {
+    margin: 0;
+  }
+
+  .empty :global(.empty-cmd) {
+    max-width: 30rem;
+    margin: 16px 0 20px;
+    color: var(--ink);
+  }
+
+  .empty-link {
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--ink);
+  }
+</style>
