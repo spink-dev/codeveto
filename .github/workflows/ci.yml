@@ -52,7 +52,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv sync --locked --python ${{ matrix.python }}
+      - run: uv sync --locked --python "$PYTHON_VERSION"
+        shell: bash   # windows-latest defaults to pwsh, where $PYTHON_VERSION is not the env var
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
       - name: Run the tests
         shell: bash
         # Failures are also written as annotations, which are readable without

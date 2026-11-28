@@ -88,6 +88,8 @@ async function fromGitHub(): Promise<ReleaseData> {
     if (!(err instanceof NotFound)) throw err;
   }
   const listRaw = await getJson(`/repos/${REPO}/releases?per_page=100`, token);
+  // Fail closed: anything but an array would otherwise read as "no releases".
+  if (!Array.isArray(listRaw)) throw new Error(`GET /repos/${REPO}/releases: expected a JSON array`);
   const { latest, releases } = assembleReleases(latestRaw, listRaw);
   const latestCommit = latest ? await resolveTagCommit(latest.tag, token) : null;
   return { latest, releases, latestCommit, source: 'github' };
