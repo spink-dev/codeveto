@@ -106,7 +106,7 @@
 - `site/` — Astro website (own package.json, Node 24 via `.nvmrc`); run instructions in `site/README.md`
 - `site/astro.config.ts` — Astro config: static output, React integration, Tailwind vite plugin, site URL
 - `site/vercel.json` — Vercel build settings (npm ci, npm run build, dist)
-- `site/src/config.ts` — REPO slug, placeholder SITE_URL, GitHub and PyPI URLs
+- `site/src/config.ts` — REPO slug, SITE_URL (https://codeveto.x47.dev), GitHub and PyPI URLs
 - `site/src/styles/global.css` — Tailwind import, `@theme` tokens, light/dark colours, base styles
 - `site/src/layouts/Base.astro` — document shell: meta, canonical, OG, font preload, pre-paint theme script, nav, footer
 - `site/src/components/` — shared components: Nav, Footer, ThemeToggle, Brand, Button, CodeBlock (copy), InstallTabs, Snippet, InlineText, Placeholder

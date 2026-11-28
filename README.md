@@ -93,7 +93,7 @@ Output formats are `text`, `json` (a versioned report schema), `sarif`, `markdow
 ## Three ways to run it
 
 **Locally and in agent hooks.** `codeveto hook install --pre-commit` (or `--pre-push`)
-installs a Git hook. For coding agents, [the agents guide](site/src/content/docs/local-and-agents.md) has recipes for
+installs a Git hook. For coding agents, [the agents guide](https://codeveto.x47.dev/docs/local-and-agents/) has recipes for
 Claude Code and Codex hooks, which capture a trust anchor at session start, and for
 `codeveto mcp`, a stdio MCP server whose repository, revisions and anchor are fixed at
 launch. Local hooks can always be skipped (`--no-verify`); they catch problems early, and
@@ -187,7 +187,7 @@ max_packets = 20
 User config lives in `$XDG_CONFIG_HOME/codeveto/config.toml` (`%APPDATA%\codeveto\config.toml`
 on Windows) and is unrestricted; `--config FILE` adds another trusted file, and
 `--no-repo-config` ignores the repository's. The full schema is in
-[docs/SPEC.md section 7](docs/SPEC.md#7-configuration-and-trust-model).
+[docs/SPEC.md section 7](https://github.com/spink-dev/codeveto/blob/main/docs/SPEC.md#7-configuration-and-trust-model).
 
 ## Exit codes
 
@@ -200,16 +200,16 @@ on Windows) and is unrestricted; `--config FILE` adds another trusted file, and
 ## More
 
 - [Documentation][site-docs] and the [rule catalogue][site-rules] on the website
-- [the agents guide](site/src/content/docs/local-and-agents.md): Git hooks, Claude Code and Codex hooks, the MCP server
-- [docs/RULES-GUIDE.md](docs/RULES-GUIDE.md): writing rules
-- [docs/SPEC.md](docs/SPEC.md): the full specification
-- [SECURITY.md](SECURITY.md): reporting a vulnerability, threat model
-- [CONTRIBUTING.md](CONTRIBUTING.md): development setup and conventions
-- [CHANGELOG.md](CHANGELOG.md)
+- [the agents guide](https://codeveto.x47.dev/docs/local-and-agents/): Git hooks, Claude Code and Codex hooks, the MCP server
+- [docs/RULES-GUIDE.md](https://github.com/spink-dev/codeveto/blob/main/docs/RULES-GUIDE.md): writing rules
+- [docs/SPEC.md](https://github.com/spink-dev/codeveto/blob/main/docs/SPEC.md): the full specification
+- [SECURITY.md](https://github.com/spink-dev/codeveto/blob/main/SECURITY.md): reporting a vulnerability, threat model
+- [CONTRIBUTING.md](https://github.com/spink-dev/codeveto/blob/main/CONTRIBUTING.md): development setup and conventions
+- [CHANGELOG.md](https://github.com/spink-dev/codeveto/blob/main/CHANGELOG.md)
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/spink-dev/codeveto/blob/main/LICENSE).
 
-[site-docs]: https://github.com/spink-dev/codeveto/tree/main/site/src/content/docs
-[site-rules]: https://github.com/spink-dev/codeveto/blob/main/site/src/content/docs/rules.md
+[site-docs]: https://codeveto.x47.dev/docs/
+[site-rules]: https://codeveto.x47.dev/rules/

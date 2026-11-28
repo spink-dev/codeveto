@@ -40,8 +40,8 @@ ai = ["anthropic>=2.14", "openai>=3.60"]
 codeveto = "codeveto.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/spink-dev/codeveto"
-Documentation = "https://github.com/spink-dev/codeveto/tree/main/site/src/content/docs"
+Homepage = "https://codeveto.x47.dev"
+Documentation = "https://codeveto.x47.dev/docs/"
 Source = "https://github.com/spink-dev/codeveto"
 Issues = "https://github.com/spink-dev/codeveto/issues"
 Changelog = "https://github.com/spink-dev/codeveto/blob/main/CHANGELOG.md"
