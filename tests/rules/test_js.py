@@ -207,3 +207,8 @@ def test_var_in_an_es5_style_file_is_reported_once() -> None:
 def test_var_next_to_let_or_const_is_reported_on_each_line() -> None:
     text = "const a = 1;\nvar b = 2;\nfunction f() {\n  var c = 3;\n  return c;\n}\n"
     assert _hits("src/a.js", text, "js/var-declaration") == [2, 4]
+    many = "const a = 1;\n" + "".join(f"var v{i} = {i};\n" for i in range(11))
+    changeset = example_changeset(good("lib/compiled.js", many))
+    result = review(changeset, registry=REGISTRY, policy=DefaultPolicy(all_rules=True))
+    found = [(f.line, f.message) for f in result.findings if f.rule == "js/var-declaration"]
+    assert found == [(2, "var declarations (10 more changed lines)")]
