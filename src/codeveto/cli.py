@@ -108,7 +108,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     review.add_argument("--ai", choices=("claude", "openai", "none"), help="AI provider")
     review.add_argument("--ai-model", metavar="ID", help="AI model ID")
-    review.add_argument("--ai-base-url", metavar="URL", help="OpenAI-compatible endpoint")
+    review.add_argument(
+        "--ai-base-url", metavar="URL", help="model API base URL (https; http only for loopback)"
+    )
     review.add_argument(
         "--ai-optional", action="store_true", help="continue without AI if it is unavailable"
     )
