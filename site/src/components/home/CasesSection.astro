@@ -1,0 +1,132 @@
+---
+/**
+ * The featured example cases as tabs (scripts/tabs.ts, as in WhereSection): each panel is the
+ * case's real CodeVeto output. Without script the first panel shows.
+ */
+import ArrowLink from './ArrowLink.astro';
+import CaseTerminal from '../examples/CaseTerminal.astro';
+import { casesSection } from '../../data/home';
+import { examplesData, featuredCases, primaryRule } from '../../data/examples';
+
+const defaultValue = featuredCases[0]?.slug;
+---
+
+<section class="block">
+  <div class="wrap">
+    <h2>{casesSection.heading}</h2>
+    <p class="sub">{casesSection.sub}</p>
+    <div class="cases" data-tabs>
+      <div class="cases-list" role="tablist" aria-label="Example pull requests" aria-orientation="vertical">
+        {
+          featuredCases.map((c) => (
+            <button
+              type="button"
+              role="tab"
+              id={`cases-tab-${c.slug}`}
+              aria-controls={`cases-panel-${c.slug}`}
+              aria-selected={c.slug === defaultValue ? 'true' : 'false'}
+              tabindex={c.slug === defaultValue ? 0 : -1}
+              data-value={c.slug}
+            >
+              <b>{c.title}</b>
+              <span>{primaryRule(c)}</span>
+            </button>
+          ))
+        }
+      </div>
+      {
+        featuredCases.map((c) => (
+          <div
+            class="cases-panel"
+            role="tabpanel"
+            id={`cases-panel-${c.slug}`}
+            aria-labelledby={`cases-tab-${c.slug}`}
+            hidden={c.slug !== defaultValue}
+          >
+            <CaseTerminal case={c} />
+          </div>
+        ))
+      }
+    </div>
+    <p class="more">
+      <ArrowLink href="/examples/">{casesSection.more(examplesData.cases.length)}</ArrowLink>
+    </p>
+  </div>
+</section>
+
+<script>
+  import '../../scripts/tabs';
+</script>
+
+<style>
+  .cases {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+    gap: clamp(24px, 4vw, 56px);
+    margin-top: 48px;
+  }
+
+  .cases-list {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .cases-panel {
+    min-width: 0;
+  }
+
+  button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-md);
+    padding: 14px 16px;
+    cursor: pointer;
+    font: inherit;
+    color: var(--ink-2);
+    touch-action: manipulation;
+    transition:
+      background-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+
+  button b {
+    display: block;
+    font-weight: 500;
+    color: var(--ink);
+    font-size: 1rem;
+  }
+
+  button span {
+    display: block;
+    margin-top: 2px;
+    font: 400 0.8125rem/1.5 var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+
+  button[aria-selected='true'] {
+    background: var(--bg-2);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    button:hover {
+      background: var(--bg-2);
+    }
+  }
+
+  .more {
+    margin: 32px 0 0;
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+
+  @media (max-width: 1000px) {
+    .cases {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

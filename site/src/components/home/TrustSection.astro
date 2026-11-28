@@ -1,4 +1,5 @@
 ---
+import ArrowLink from './ArrowLink.astro';
 import InlineText from '../InlineText.astro';
 import { trustSection } from '../../data/home';
 
@@ -60,10 +61,19 @@ const columns = [
       }
     </div>
     <p class="foot-note">{trustSection.footNote}</p>
+    <p class="trust-more">
+      <ArrowLink href={trustSection.link.href}>{trustSection.link.label}</ArrowLink>
+    </p>
   </div>
 </section>
 
 <style>
+  .trust-more {
+    margin: 24px 0 0;
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+
   .trust {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

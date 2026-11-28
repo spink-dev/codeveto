@@ -81,6 +81,14 @@ export type TerminalDemo = {
 
 export const terminal = demo as TerminalDemo;
 
+/* Cases section: example pull requests from examples.json (scripts/site_data.py). */
+
+export const casesSection = {
+  heading: 'What it stopped in these pull requests',
+  sub: 'Each case is a small repository reviewed by CodeVeto when this site is built. Nothing here is typed by hand.',
+  more: (total: number) => `See all ${total} examples`,
+};
+
 /* Rules section */
 
 /** A row of the home page's rule overview: `packs` are the rule data's packs it counts. */
@@ -197,6 +205,7 @@ export const trustSection = {
     ],
   },
   footNote: 'Edits to configuration or agent instructions are reported, and they apply only after they merge.',
+  link: { label: 'Read the security model', href: '/docs/security/' } satisfies Link,
 };
 
 /* Where it runs */
