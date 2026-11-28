@@ -259,6 +259,7 @@ _ADDED = re.compile(r"^  +(\d+) ([+-]) (.*)$")
 _FINDING = re.compile(r"^ +(\S) (\S+)  +(.*)$")
 _VERDICT = re.compile(r"^(VETOED|CLEAR|INCOMPLETE)  (.*)$")
 _SYMBOLS = {"✕": "error", "▲": "warning", "·": "note"}
+_ZERO_DURATION = re.compile(r" · 0\.00s$")
 
 
 def terminal_lines(command: str, text: str, report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -266,7 +267,9 @@ def terminal_lines(command: str, text: str, report: Mapping[str, Any]) -> list[d
     rows = text.rstrip("\n").split("\n")
     lines: list[dict[str, Any]] = [
         {"kind": "command", "text": command},
-        {"kind": "meta", "text": rows[0]},
+        # Deterministic runs report a zero duration; the website leaves it out
+        # rather than show "0.00s" as if it were a measurement.
+        {"kind": "meta", "text": _ZERO_DURATION.sub("", rows[0])},
     ]
     seen: list[tuple[str, str, str, int]] = []
     path: str | None = None
