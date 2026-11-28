@@ -38,7 +38,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, get_args
+from typing import BinaryIO, Literal, get_args
 
 from codeveto.model import AnchorSource, Changeset, FileChange, FileKind, FileStatus, Hunk
 
@@ -362,8 +362,13 @@ class Git:
         data: bytes = b"",
         ok: Collection[int] = (0,),
         options: Sequence[str] = (),
+        stderr: BinaryIO | None = None,
     ) -> tuple[int, bytes]:
-        """Run Git; return (exit code, stdout). Exit codes outside ``ok`` raise."""
+        """Run Git; return (exit code, stdout). Exit codes outside ``ok`` raise.
+
+        Standard error is discarded unless ``stderr`` (a file the caller owns)
+        is given; its text must never reach output or messages.
+        """
         name = args[0]
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
@@ -381,7 +386,7 @@ class Git:
                 self.argv(args, source=source, options=options),
                 stdin=stdin,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if stderr is None else stderr,
                 cwd=self.tmp,
                 env=self.env,
             ) as child:
