@@ -14,6 +14,8 @@ them here instead:
   removed as Docker removes them (escape directive honoured, blank and comment
   lines inside a continuation dropped, leading ``--flags`` skipped). They are
   ``shell`` unless a ``SHELL`` instruction chose a non-POSIX shell (``text``).
+  In exec form (a JSON string array) only a POSIX shell's ``-c`` script is
+  read (``RUN ["/bin/sh", "-c", "..."]``), mapped to the line of its string.
 - the heredoc bodies of ``RUN`` instructions. A shebang on the body's first
   line, else an interpreter as the command (``RUN python3 <<EOF``) decides
   the language; a bare ``RUN <<EOF`` is the instruction's shell; a heredoc
@@ -145,6 +147,7 @@ def workflow_scripts(result: YamlResult | None) -> tuple[Embedded, ...]:
 _WORD = re.compile(r"[A-Za-z]+")
 _SHELL_ARG = re.compile(r'[ \t]*\[[ \t]*"([^"\r\n]*)"')
 _POSIX = frozenset({"sh", "bash", "ash", "dash", "zsh", "ksh", "mksh", "busybox"})
+_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 
 
 def _line_end(text: str, pos: int) -> tuple[int, int]:
@@ -234,7 +237,22 @@ def dockerfile_scripts(text: str, result: LexResult) -> tuple[Embedded, ...]:
                 posix = _program(q.group(1)).removesuffix(".exe") in _POSIX
         command = "".join(text[a:b] for a, b in command_pieces)
         owner = (keyword, command)
-        if keyword == "RUN" and command_pieces and _exec_form(command) is None:
+        exec_form = _exec_form(command) if keyword == "RUN" else None
+        script = _exec_script(exec_form, command) if exec_form is not None else None
+        if script is not None:
+            line = _piece_line(index, command_pieces, script[1])
+            out.append(
+                Embedded(
+                    language="shell",
+                    text=script[0],
+                    source="dockerfile-run",
+                    start_line=line,
+                    end_line=line,
+                    line_map=((0, line),),
+                    shell=_program(exec_form[0]) if exec_form else None,
+                )
+            )
+        elif keyword == "RUN" and command_pieces and exec_form is None:
             line_map: list[tuple[int, int]] = []
             length = 0
             for a, b in command_pieces:
@@ -269,6 +287,45 @@ def _exec_form(command: str) -> list[str] | None:
     if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
         return value
     return None
+
+
+def _exec_script(args: list[str], command: str) -> tuple[str, int] | None:
+    """The ``-c`` script of ``["/bin/sh", "-c", "..."]`` and its offset in ``command``.
+
+    Options before the script may be combined (``-ec``, ``-lc``) and ``-o``/``+o``
+    (also last in a group, ``-euo pipefail``) take a value. ``None`` when the
+    program is not a POSIX shell or there is no ``-c``.
+    """
+    if _program(args[0]).removesuffix(".exe") not in _POSIX:
+        return None
+    k = 1
+    command_flag = False
+    while k < len(args):
+        arg = args[k]
+        if arg in ("-o", "+o"):
+            k += 2
+            continue
+        if len(arg) > 1 and arg[0] in "-+" and arg != "--":
+            command_flag = command_flag or (arg[0] == "-" and "c" in arg[1:])
+            k += 2 if arg[-1] == "o" and arg[1] != "-" else 1
+            continue
+        if arg == "--":
+            k += 1
+        break
+    if not command_flag or k >= len(args):
+        return None
+    literals = list(_JSON_STRING.finditer(command))
+    return args[k], literals[k].start() if k < len(literals) else 0
+
+
+def _piece_line(index: LineIndex, pieces: list[tuple[int, int]], offset: int) -> int:
+    """File line of ``offset`` into the command text joined from ``pieces``."""
+    length = 0
+    for a, b in pieces:
+        if offset < length + (b - a):
+            return index.line_of(a + offset - length)
+        length += b - a
+    return index.line_of(pieces[-1][0]) if pieces else 1
 
 
 def _instruction(text: str, pieces: list[tuple[int, int]]) -> tuple[str, list[tuple[int, int]]]:

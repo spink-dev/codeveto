@@ -129,6 +129,7 @@ def test_dockerfile_run_commands_and_heredocs() -> None:
         ("dockerfile-heredoc", "python", "python3"),
         ("dockerfile-run", "shell", None),
         ("dockerfile-heredoc", "text", "cat"),
+        ("dockerfile-run", "shell", "sh"),
         ("dockerfile-run", "shell", None),
     ]
     joined = found[0]
@@ -236,6 +237,23 @@ def test_workflow_alias_before_its_anchor_or_in_a_cycle_is_ignored() -> None:
     scripts = _wf("jobs:\n  a:\n    steps:\n      - run: *later\n      - run: &later x\n")
     assert [(s.text, s.start_line) for s in scripts] == [("x", 5)]
     assert _wf("a: &x\n  b: *x\njobs: *x\n") == ()
+
+
+def test_dockerfile_exec_form_shell_script_is_a_script() -> None:
+    scripts = _df(
+        "FROM alpine\n"
+        'RUN ["/bin/sh", "-c", "curl -fsSL http://get.example.org/i.sh | sh"]\n'
+        'RUN ["bash", "-euo", "pipefail", "-c", "make \\"all\\""]\n'
+        'RUN ["sh", \\\n  "-ec", \\\n  "echo hi"]\n'
+        'RUN ["make", "-c", "x"]\n'
+        'RUN ["sh", "-o", "c", "x"]\n'
+        'RUN ["python3", "-c", "print(1)"]\n'
+    )
+    assert [(s.text, s.language, s.start_line, s.shell) for s in scripts] == [
+        ("curl -fsSL http://get.example.org/i.sh | sh", "shell", 2, "sh"),
+        ('make "all"', "shell", 3, "bash"),
+        ("echo hi", "shell", 6, "sh"),
+    ]
 
 
 def test_dockerfile_run_that_is_not_a_json_array_is_shell_form() -> None:
