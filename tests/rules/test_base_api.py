@@ -724,3 +724,42 @@ def test_change_rule_yields_hits_that_name_their_file() -> None:
 def test_public_names_exist() -> None:
     for name in base.__all__:
         assert hasattr(base, name), name
+
+
+# --- Additions for the engine (A3b) ----------------------------------------------
+
+
+def test_changed_lines_skip_long_lines_on_both_sides() -> None:
+    long_line = "x" * (base.MAX_LINE_CHARS + 1)
+    ctx = _ctx(f"keep\nold\n{long_line}\n", f"keep\nnew\n{long_line}y\nok\n")
+    assert list(ctx.changed_lines()) == [(2, "new"), (4, "ok")]
+    assert list(ctx.changed_lines(Side.OLD)) == [(2, "old")]
+    assert ctx.long_lines == (3,)
+    exact = "x" * base.MAX_LINE_CHARS
+    assert list(_ctx(None, exact + "\n").changed_lines()) == [(1, exact)]
+
+
+def test_rule_kinds_default_to_text() -> None:
+    reg = Registry()
+    reg.rule(id="a/b", **_REQUIRED)(_check)  # type: ignore[arg-type]
+    reg.rule(id="a/c", scope="file", kinds=("binary", FileKind.SYMLINK), **_REQUIRED)(_check)  # type: ignore[arg-type]
+    assert reg.get("a/b").meta.kinds == frozenset({FileKind.TEXT})  # type: ignore[union-attr]
+    assert reg.get("a/c").meta.kinds == {FileKind.BINARY, FileKind.SYMLINK}  # type: ignore[union-attr]
+    with pytest.raises(TypeError):
+        Registry().rule(id="a/d", scope="file", kinds="binary", **_REQUIRED)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        Registry().rule(id="a/d", scope="file", kinds=(), **_REQUIRED)  # type: ignore[arg-type]
+
+
+def test_listed_rules_are_always_non_waivable() -> None:
+    reg = Registry()
+    for rule_id in sorted(base.NON_WAIVABLE_RULES):
+        reg.rule(id=rule_id, **_REQUIRED)(_check)  # type: ignore[arg-type]
+        assert reg.get(rule_id).meta.non_waivable is True  # type: ignore[union-attr]
+    assert "secrets/private-key" in base.NON_WAIVABLE_RULES
+
+
+def test_partial_coverage_needs_a_reason() -> None:
+    assert base.PartialCoverage("cannot parse").reason == "cannot parse"
+    with pytest.raises(ValueError):
+        base.PartialCoverage("  ")
