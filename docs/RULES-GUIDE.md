@@ -154,6 +154,35 @@ space. Each old hit cancels one new hit. So `evidence` is the hit's identity:
   assertion, a weakened config value compared by the rule itself), or when
   the rule compares old and new itself. `file` and `change` rules are never
   filtered.
+- An old hit cancels a new one only when its severity (below) is at least
+  the new hit's, so a change that turns a pre-existing warning into an
+  error is reported.
+
+## Per-hit severity
+
+The decorator's `severity` is the rule's **maximum**. A rule whose catalogue
+entry has two levels (a weak and a strong case of the same problem) ships
+the higher one and lowers the weaker hits with `Hit(..., severity=...)`
+(a `Severity` or its string value):
+
+```python
+@rule(id="shell/pipe-to-shell", severity="error", ...)
+def pipe_to_shell(ctx: FileContext) -> Iterator[Hit]:
+    for number, text in ctx.changed_lines():
+        m = _PIPE.search(text)
+        if m:
+            weak = m.group("scheme") == "https"
+            yield Hit(number, evidence=m.group(0), severity="warning" if weak else None)
+```
+
+- Leave `severity=None` for the full-strength case; set it only to go lower.
+- The finding's severity is the lower of the hit's and the configured one,
+  so a config downgrade of the rule still lowers every hit. A hit above the
+  rule's maximum is a **rule error** (the file becomes `partial`).
+- Use it for one problem with graded impact, not to fold unrelated checks
+  into one rule: a separate concern deserves its own ID.
+- Give the weak case its own bad example and make sure good examples of
+  other packs still produce no `error`.
 
 ## Messages, evidence and secrets
 
