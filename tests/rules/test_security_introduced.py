@@ -230,6 +230,58 @@ def test_reformatted_sink_line_is_not_reported_again(
     assert _lines(rule, path, after, before) == []
 
 
+def _pad_brackets(text: str, line: int) -> str:
+    """Pad every bracket on line ``line`` outside string literals with a space inside."""
+    lines = text.split("\n")
+    out: list[str] = []
+    quote = ""
+    for c in lines[line - 1]:
+        if quote:
+            quote = "" if c == quote else quote
+            out.append(c)
+        elif c in "\"'`":
+            quote = c
+            out.append(c)
+        elif c in "([{":
+            out.append(c + " ")
+        elif c in ")]}":
+            out.append(" " + c)
+        else:
+            out.append(c)
+    lines[line - 1] = "".join(out)
+    return "\n".join(lines)
+
+
+def _filled(text: str, value: str) -> str:
+    return text.replace("{x}", value).replace("{{", "{").replace("}}", "}")
+
+
+PADDED = [
+    case
+    for case in SAME_LINE
+    if _pad_brackets(_filled(case[2], case[3]), _sink_line(case[2])) != _filled(case[2], case[3])
+]
+"""The cases whose sink line has a bracket outside string literals."""
+
+
+@pytest.mark.parametrize(("rule", "path", "text", "old", "new"), PADDED)
+def test_brackets_padded_by_a_formatter_are_not_reported_again(
+    rule: str, path: str, text: str, old: str, new: str
+) -> None:
+    line = _sink_line(text)
+    before = _filled(text, old)
+    assert _lines(rule, path, _pad_brackets(before, line), before) == []
+
+
+@pytest.mark.parametrize(("rule", "path", "text", "old", "new"), PADDED)
+def test_padded_brackets_with_a_changed_argument_are_reported(
+    rule: str, path: str, text: str, old: str, new: str
+) -> None:
+    line = _sink_line(text)
+    after = _pad_brackets(_filled(text, new), line)
+    assert _lines(rule, path, after, _filled(text, old)) == [line]
+
+
 # (rule, path, old, new, binding line, sink line)
 BINDING = [
     (

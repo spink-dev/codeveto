@@ -630,16 +630,21 @@ def _short_hash(text: str) -> str:
     return "#" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:10]
 
 
+_BRACKET_PAD = re.compile(r"(?<=[(\[{]) | (?=[)\]}])")
+"""A space just inside a bracket, as a formatter adds it (after whitespace is collapsed)."""
+
+
 def _arg_key(text: str) -> str:
     """A sink argument as evidence: whitespace collapsed, secret-looking runs hashed, bounded.
 
     Evidence is a finding's identity for the introduced-only filter, so a
-    changed argument reports again while re-indenting does not. Long runs
+    changed argument reports again while re-indenting, or padding brackets
+    with spaces (``f(a)`` as ``f( a )``), does not. Long runs
     holding letters and digits (tokens, keys) are replaced by a short hash
     so no secret reaches the evidence, and a long argument is cut at a space
     (never inside a word) with a hash of the whole.
     """
-    text = " ".join(text.split())
+    text = _BRACKET_PAD.sub("", " ".join(text.split()))
 
     def token(m: re.Match[str]) -> str:
         run = m.group(0)
