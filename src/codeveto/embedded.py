@@ -6,14 +6,19 @@ them here instead:
 
 - workflow ``run:`` values (``jobs.<id>.steps[*]`` and a composite action's
   ``runs.steps[*]``). The language comes from the step's ``shell:``, else
-  ``defaults.run.shell`` of the job, else of the workflow: ``bash``/``sh`` (and
-  no shell at all) are ``shell``, ``python`` is ``python``, anything else
-  (``pwsh``, ``cmd``, a custom command) is ``text``. Aliases and ``<<``
+  ``defaults.run.shell`` of the job, else of the workflow: ``bash``/``sh`` are
+  ``shell``, ``python`` is ``python``, ``pwsh``/``powershell`` are
+  ``powershell``, anything else (``cmd``, a custom command) is ``text``.
+  Without any shell the runner's default applies: PowerShell for a job whose
+  literal ``runs-on`` names Windows (``windows-latest``, a ``windows`` label),
+  else ``shell`` (also when ``runs-on`` is an expression). Aliases and ``<<``
   merge keys are followed, as runners expand them.
 - Dockerfile ``RUN`` commands in shell form, with line continuations
   removed as Docker removes them (escape directive honoured, blank and comment
   lines inside a continuation dropped, leading ``--flags`` skipped). They are
   ``shell`` unless a ``SHELL`` instruction chose a non-POSIX shell (``text``).
+  In exec form (a JSON string array) only a POSIX shell's ``-c`` script is
+  read (``RUN ["/bin/sh", "-c", "..."]``), mapped to the line of its string.
 - the heredoc bodies of ``RUN`` instructions. A shebang on the body's first
   line, else an interpreter as the command (``RUN python3 <<EOF``) decides
   the language; a bare ``RUN <<EOF`` is the instruction's shell; a heredoc
@@ -74,18 +79,44 @@ def _program(command: str) -> str:
     return words[0].replace("\\", "/").rsplit("/", 1)[-1].lower() if words else ""
 
 
-def _shell_language(shell: str | None) -> str:
+def _shell_language(shell: str | None, *, windows: bool = False) -> str:
     if shell is None:
-        return "shell"
+        return "powershell" if windows else "shell"
     program = _program(shell).removesuffix(".exe")
     if program in ("bash", "sh"):
         return "shell"
     if program.rstrip("0123456789.") == "python":
         return "python"
+    if program in ("pwsh", "powershell"):
+        return "powershell"
     return "text"
 
 
-def _steps(nodes: Resolver, steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> None:
+def _windows(nodes: Resolver, job: YamlMap) -> bool:
+    """Does the job's literal ``runs-on`` name a Windows runner?
+
+    GitHub-hosted ``windows-*`` labels, or a self-hosted ``windows`` label; a
+    label written as an expression decides nothing.
+    """
+    runs_on = nodes.deref(nodes.get(job, "runs-on"))
+    group = nodes.map(runs_on)
+    if group is not None:
+        runs_on = nodes.deref(nodes.get(group, "labels"))
+    items = runs_on.items if isinstance(runs_on, YamlSeq) else (runs_on,)
+    labels = [s.value.strip().lower() for s in map(nodes.scalar, items) if s is not None]
+    if not labels or any("${{" in label for label in labels):
+        return False
+    return any(label == "windows" or label.startswith("windows-") for label in labels)
+
+
+def _steps(
+    nodes: Resolver,
+    steps: YamlNode | None,
+    shell: str | None,
+    out: list[Embedded],
+    *,
+    windows: bool = False,
+) -> None:
     seq = nodes.deref(steps)
     if not isinstance(seq, YamlSeq):
         return
@@ -101,7 +132,7 @@ def _steps(nodes: Resolver, steps: YamlNode | None, shell: str | None, out: list
         line_map = run.line_map or ((0, run.start_line),)
         out.append(
             Embedded(
-                language=_shell_language(chosen),
+                language=_shell_language(chosen, windows=windows),
                 text=run.value,
                 source="workflow-run",
                 start_line=line_map[0][1],
@@ -132,7 +163,9 @@ def workflow_scripts(result: YamlResult | None) -> tuple[Embedded, ...]:
             for entry in jobs.entries:
                 job = nodes.map(entry.value)
                 if job is not None:
-                    _steps(nodes, nodes.get(job, "steps"), _default_shell(nodes, job, top), out)
+                    shell = _default_shell(nodes, job, top)
+                    steps = nodes.get(job, "steps")
+                    _steps(nodes, steps, shell, out, windows=_windows(nodes, job))
         runs = nodes.map(nodes.get(root, "runs"))
         if runs is not None:
             _steps(nodes, nodes.get(runs, "steps"), top, out)
@@ -145,6 +178,7 @@ def workflow_scripts(result: YamlResult | None) -> tuple[Embedded, ...]:
 _WORD = re.compile(r"[A-Za-z]+")
 _SHELL_ARG = re.compile(r'[ \t]*\[[ \t]*"([^"\r\n]*)"')
 _POSIX = frozenset({"sh", "bash", "ash", "dash", "zsh", "ksh", "mksh", "busybox"})
+_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 
 
 def _line_end(text: str, pos: int) -> tuple[int, int]:
@@ -234,7 +268,22 @@ def dockerfile_scripts(text: str, result: LexResult) -> tuple[Embedded, ...]:
                 posix = _program(q.group(1)).removesuffix(".exe") in _POSIX
         command = "".join(text[a:b] for a, b in command_pieces)
         owner = (keyword, command)
-        if keyword == "RUN" and command_pieces and _exec_form(command) is None:
+        exec_form = _exec_form(command) if keyword == "RUN" else None
+        script = _exec_script(exec_form, command) if exec_form is not None else None
+        if script is not None:
+            line = _piece_line(index, command_pieces, script[1])
+            out.append(
+                Embedded(
+                    language="shell",
+                    text=script[0],
+                    source="dockerfile-run",
+                    start_line=line,
+                    end_line=line,
+                    line_map=((0, line),),
+                    shell=_program(exec_form[0]) if exec_form else None,
+                )
+            )
+        elif keyword == "RUN" and command_pieces and exec_form is None:
             line_map: list[tuple[int, int]] = []
             length = 0
             for a, b in command_pieces:
@@ -269,6 +318,45 @@ def _exec_form(command: str) -> list[str] | None:
     if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
         return value
     return None
+
+
+def _exec_script(args: list[str], command: str) -> tuple[str, int] | None:
+    """The ``-c`` script of ``["/bin/sh", "-c", "..."]`` and its offset in ``command``.
+
+    Options before the script may be combined (``-ec``, ``-lc``) and ``-o``/``+o``
+    (also last in a group, ``-euo pipefail``) take a value. ``None`` when the
+    program is not a POSIX shell or there is no ``-c``.
+    """
+    if _program(args[0]).removesuffix(".exe") not in _POSIX:
+        return None
+    k = 1
+    command_flag = False
+    while k < len(args):
+        arg = args[k]
+        if arg in ("-o", "+o"):
+            k += 2
+            continue
+        if len(arg) > 1 and arg[0] in "-+" and arg != "--":
+            command_flag = command_flag or (arg[0] == "-" and "c" in arg[1:])
+            k += 2 if arg[-1] == "o" and arg[1] != "-" else 1
+            continue
+        if arg == "--":
+            k += 1
+        break
+    if not command_flag or k >= len(args):
+        return None
+    literals = list(_JSON_STRING.finditer(command))
+    return args[k], literals[k].start() if k < len(literals) else 0
+
+
+def _piece_line(index: LineIndex, pieces: list[tuple[int, int]], offset: int) -> int:
+    """File line of ``offset`` into the command text joined from ``pieces``."""
+    length = 0
+    for a, b in pieces:
+        if offset < length + (b - a):
+            return index.line_of(a + offset - length)
+        length += b - a
+    return index.line_of(pieces[-1][0]) if pieces else 1
 
 
 def _instruction(text: str, pieces: list[tuple[int, int]]) -> tuple[str, list[tuple[int, int]]]:
