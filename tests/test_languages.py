@@ -188,6 +188,11 @@ def test_shebangs(first_line: str, language: str | None) -> None:
     assert shebang_language(first_line + "\nbody\n") == language
 
 
+def test_shebang_after_a_byte_order_mark() -> None:
+    assert shebang_language("\ufeff#!/usr/bin/env python3\n") == "python"
+    assert language_of("bin/tool", text="\ufeff#!/bin/sh\necho\n") == "shell"
+
+
 def test_shebang_only_for_paths_without_a_language() -> None:
     assert language_of("bin/tool", text="#!/usr/bin/env python3\n") == "python"
     assert language_of("bin/tool.js", text="#!/usr/bin/env python3\n") == "javascript"
@@ -215,6 +220,7 @@ def test_executable_without_shebang_is_shell() -> None:
         ('<script>a</script>\n<script setup lang="ts">b</script>', "typescript"),
         ('<!-- <script lang="ts"></script> -->\n<script>a</script>', "javascript"),
         ("<template><p>x</p></template>", "javascript"),
+        ('<script type="text/x-template" lang="ts">x</script><script>a</script>', "javascript"),
         (None, "javascript"),
     ],
 )
@@ -277,7 +283,8 @@ def test_not_agent_config(path: str, cls: str) -> None:
         (".github/workflows/sub/ci.yml", "config"),
         (".github/workflows/README.md", "docs"),
         (".forgejo/workflows/ci.yml", "workflow"),
-        (".forgejo/workflows/nested/x.yaml", "workflow"),
+        (".forgejo/workflows/nested/x.yaml", "config"),
+        (".forgejo/workflows/README.md", "docs"),
         (".gitea/workflows/ci.yml", "workflow"),
         ("action.yml", "workflow"),
         ("action.yaml", "workflow"),
@@ -370,6 +377,8 @@ def test_generated_vendored_minified(path: str, cls: str) -> None:
         "__tests__/a.js",
         "src/__tests__/b.ts",
         "src/test/java/A.java",
+        "test/a.js",
+        "pkg/test/helpers.go",
         "module/src/test/kotlin/B.kt",
     ],
 )
@@ -377,7 +386,7 @@ def test_test_files(path: str) -> None:
     assert _class(path) == "test"
 
 
-@pytest.mark.parametrize("path", ["test/a.js", "testing.py", "attest.py", "src/tests.py"])
+@pytest.mark.parametrize("path", ["testing.py", "attest.py", "src/tests.py", "contest/a.js"])
 def test_not_test_files(path: str) -> None:
     assert _class(path) != "test"
 
@@ -494,6 +503,39 @@ def test_rust_cfg_test_regions() -> None:
         '/* #[cfg(test)] */ const X: &str = "#[cfg(test)]";\n'  # 12
     )
     assert find_test_regions("rust", text) == ((3, 8), (10, 11))
+
+
+def test_rust_inner_cfg_test_covers_the_whole_file() -> None:
+    text = "//! Tests.\n#![cfg(test)]\nuse super::*;\nfn t() {}\n"
+    assert find_test_regions("rust", text) == ((1, 4),)
+
+
+def test_rust_cfg_all_and_any_with_test() -> None:
+    text = (
+        "fn a() {}\n"  # 1
+        '#[cfg(all(test, feature = "x"))]\n'  # 2
+        "mod t {\n"  # 3
+        "}\n"  # 4
+        "#[cfg(not(test))]\n"  # 5
+        "fn b() {}\n"  # 6
+        "#[cfg(any(unix, test))]\n"  # 7
+        "fn c() {}\n"  # 8
+        "#[cfg(all(not(test), unix))]\n"  # 9
+        "fn d() {}\n"  # 10
+        '#[cfg(feature = "test")]\n'  # 11
+        "fn e() {}\n"  # 12
+        "#[cfg_attr(test, derive(Debug))]\n"  # 13
+        "struct S;\n"  # 14
+    )
+    assert find_test_regions("rust", text) == ((2, 4), (7, 8))
+
+
+def test_rust_cfg_scan_is_linear() -> None:
+    import time
+
+    started = time.perf_counter()
+    find_test_regions("rust", "#[cfg(" * 50_000 + "#[cfg(all(" * 20_000)
+    assert time.perf_counter() - started < 2.0
 
 
 def test_rust_unterminated_cfg_test_runs_to_the_end() -> None:

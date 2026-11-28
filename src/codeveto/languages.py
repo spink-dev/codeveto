@@ -214,6 +214,8 @@ def shebang_language(text: str | None) -> str | None:
     Handles ``/usr/bin/env`` with options, ``-S`` split strings and variable
     assignments, and versioned names such as ``python3.12``.
     """
+    if text and text.startswith("\ufeff"):
+        text = text[1:]
     if not text or not text.startswith("#!"):
         return None
     newline = text.find("\n", 0, 512)
@@ -335,8 +337,8 @@ _CLASS_TABLE: tuple[tuple[str, tuple[Glob, ...]], ...] = (
         "workflow",
         _globs(
             ".github/workflows/*.y*ml",
-            ".forgejo/workflows/",
-            ".gitea/workflows/",
+            ".forgejo/workflows/*.y*ml",
+            ".gitea/workflows/*.y*ml",
             "**/action.y*ml",
         ),
     ),
@@ -377,6 +379,7 @@ _CLASS_TABLE: tuple[tuple[str, tuple[Glob, ...]], ...] = (
             "**/*_test.py",
             "**/conftest.py",
             "**/tests/**",
+            "**/test/**",
             "**/*_test.go",
             "**/*.test.*",
             "**/*.spec.*",
@@ -416,7 +419,49 @@ def classify(path: str, *, text: str | None = None, executable: bool = False) ->
 
 # --- In-file test regions ------------------------------------------------------------
 
-_RUST_CFG_TEST = re.compile(r"#[ \t]*\[[ \t]*cfg[ \t]*\([ \t]*test[ \t]*\)[ \t]*\]")
+_RUST_CFG = re.compile(r"#(!?)[ \t]*\[[ \t]*cfg[ \t]*\(")
+_CFG_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\"[^\"\n]*\"|[(),=\]]|[ \t\r\n]+|.")
+_CFG_MAX = 1024
+
+
+def _cfg_test(masked: str, pos: int) -> tuple[bool, int] | None:
+    """Read the cfg predicate whose ``(`` ends at ``pos``.
+
+    Returns whether it implies ``test`` (``test`` itself, or inside ``all(...)``
+    or ``any(...)``, never under ``not(...)``) and the index after the
+    attribute's ``]``; ``None`` if it is malformed or longer than 1024
+    characters.
+    """
+    funcs: list[str] = []
+    implied = False
+    last_word = ""
+    depth = 1
+    for m in _CFG_TOKEN.finditer(masked, pos, min(len(masked), pos + _CFG_MAX)):
+        tok = m.group()
+        if tok[0] in " \t\r\n":
+            continue
+        if tok in ("#", "{", "}", ";", "]"):
+            return None  # not a cfg predicate: stop early, keeping this linear
+        if tok == "(":
+            funcs.append(last_word)
+            depth += 1
+            last_word = ""
+            continue
+        if last_word == "test" and tok != "=" and all(f in ("all", "any") for f in funcs):
+            implied = True
+        last_word = ""
+        if tok == ")":
+            depth -= 1
+            if depth == 0:
+                close = masked.find("]", m.end(), m.end() + 64)
+                return (implied, close + 1) if close >= 0 else None
+            if funcs:
+                funcs.pop()
+        elif tok[0].isalpha() or tok[0] == "_":
+            last_word = tok
+    return None
+
+
 _GO_TEST_FUNC = re.compile(
     r"^func[ \t]*(?:\([^)\n]*\)[ \t]*)?(?:Test|Benchmark|Fuzz|Example)(?![a-z])", re.MULTILINE
 )
@@ -457,10 +502,12 @@ def test_regions(
 ) -> tuple[tuple[int, int], ...]:
     """1-based inclusive line ranges of in-file test code.
 
-    Rust: each ``#[cfg(test)]`` attribute through the end of the item after it.
-    Go: each top-level ``func Test…``/``Benchmark…``/``Fuzz…``/``Example…``
-    (methods included) through its closing brace. Strings and comments are
-    skipped via the lexer; pass ``masked`` to reuse an existing masked text.
+    Rust: each ``#[cfg(test)]`` attribute (also ``cfg(all(test, …))`` and
+    ``cfg(any(test, …))``) through the end of the item after it; an inner
+    ``#![cfg(test)]`` makes the whole file a test region. Go: each top-level
+    ``func Test…``/``Benchmark…``/``Fuzz…``/``Example…`` (methods included)
+    through its closing brace. Strings and comments are skipped via the
+    lexer; pass ``masked`` to reuse an existing masked text.
     """
     if not text or language not in ("rust", "go"):
         return ()
@@ -468,13 +515,25 @@ def test_regions(
         masked = lexers.mask(text, lexers.lex(text, language))
     index = lexers.LineIndex(text)
     regions: list[tuple[int, int]] = []
-    pattern = _RUST_CFG_TEST if language == "rust" else _GO_TEST_FUNC
     pos = 0
     while True:
-        m = pattern.search(masked, pos)
-        if m is None:
-            break
-        end = _item_end(masked, m.end())
+        if language == "go":
+            m = _GO_TEST_FUNC.search(masked, pos)
+            if m is None:
+                break
+            item = m.end()
+        else:
+            m = _RUST_CFG.search(masked, pos)
+            if m is None:
+                break
+            found = _cfg_test(masked, m.end())
+            if found is None or not found[0]:
+                pos = m.end()
+                continue
+            if m.group(1):  # #![cfg(test)]: the whole module is test code
+                return ((1, max(index.line_count, 1)),)
+            item = found[1]
+        end = _item_end(masked, item)
         regions.append((index.line_of(m.start()), index.line_of(max(end - 1, m.start()))))
         pos = max(end, m.end())
     return tuple(regions)
