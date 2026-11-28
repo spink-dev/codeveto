@@ -1135,13 +1135,15 @@ def _signature_break(
     for arg, default in zip(o.kwonlyargs, o.kw_defaults, strict=True):
         if default is None and arg.arg not in new_kw and n.kwarg is None:
             return f"required keyword parameter '{arg.arg}' was removed"
-    if new_required > old_required:
-        arg = new_pos[old_required]
-        if old_required < len(old_pos) and old_pos[old_required].arg == arg.arg:
+    old_kw_required = {a.arg for a, d in zip(o.kwonlyargs, o.kw_defaults, strict=True) if d is None}
+    for i in range(old_required, new_required):
+        arg = new_pos[i]
+        if arg.arg in old_kw_required and i >= new_posonly:
+            continue  # every caller already passed it by keyword
+        if i < len(old_pos) and old_pos[i].arg == arg.arg:
             return f"parameter '{arg.arg}' is now required"
         return f"new required parameter '{arg.arg}'"
     old_names = {p.arg: p for p in [*old_pos, *o.kwonlyargs]}
-    old_kw_required = {a.arg for a, d in zip(o.kwonlyargs, o.kw_defaults, strict=True) if d is None}
     old_pos_required = {a.arg for a in old_pos[:old_required]}
     for arg, default in zip(n.kwonlyargs, n.kw_defaults, strict=True):
         if default is None and (
