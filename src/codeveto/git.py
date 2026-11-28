@@ -133,7 +133,9 @@ _LFS_MAX_BYTES = 1024
 
 # Extensions and names reviewed as text even when they contain NUL bytes or
 # start with a binary magic number (SPEC 5.1): this list plus every extension
-# and name the language table knows (see ``_source_like``).
+# and name the language table knows (see ``_source_like``). Server-side script
+# and template extensions are here because servers run them whatever precedes
+# the code, which is how image-magic webshells (``GIF89a<?php ...``) work.
 _SOURCE_EXTENSIONS = frozenset(
     # A word list reads better than a 120-line literal.
     """
@@ -143,6 +145,10 @@ _SOURCE_EXTENSIONS = frozenset(
     sql html htm xhtml css scss sass less vue svelte astro json jsonc json5 yaml yml
     toml ini cfg conf properties env xml xsd xsl plist md markdown rst txt adoc tex
     tf tfvars hcl nix proto graphql gql mk cmake dockerfile csv tsv svg lock
+    php3 php4 php5 php7 php8 pht phar phps inc jsp jspx jspf asp aspx ascx ashx asmx
+    asax cshtml vbhtml razor cfm cfml cfc shtml erb rhtml ejs eex heex leex haml slim
+    hbs handlebars mustache twig jinja jinja2 j2 tpl liquid njk pug jade xslt cgi fcgi
+    vbs vbe wsf wsh hta jse command csh tcsh awk sed coffee
     """.split()  # noqa: SIM905
 )
 _SOURCE_NAMES = frozenset(

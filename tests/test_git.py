@@ -1830,6 +1830,28 @@ def test_language_table_names_are_never_image_binaries(git_repo: GitRepo) -> Non
     assert "image:gif" in got["assets/spinner.gif"].flags
 
 
+def test_server_side_scripts_are_never_image_binaries(git_repo: GitRepo) -> None:
+    # Image-magic webshells: servers run the code after whatever the file starts with.
+    git_repo.commit_files({"x": "x\n"}, "base")
+    shells = {
+        "public/uploads/avatar.phar": b'GIF89a<?php system($_GET["c"]); ?>\n\x00',
+        "public/uploads/avatar.php5": b'GIF89a<?php system($_GET["c"]); ?>\n\x00',
+        "lib/config.inc": b'GIF89a<?php system($_GET["c"]); ?>\n\x00',
+        "web/x.jsp": b'GIF89a<% Runtime.getRuntime().exec(request.getParameter("c")); %>\n\x00',
+        "web/x.aspx": b'GIF89a<% System.Diagnostics.Process.Start(Request["c"]); %>\n\x00',
+        "app/views/show.html.erb": b"GIF89a<%= `#{params[:c]}` %>\n\x00",
+        "views/page.ejs": b"GIF89a<%= require('child_process').execSync(q) %>\n\x00",
+    }
+    for path, content in shells.items():
+        git_repo.write(path, content)
+    head = git_repo.commit()
+    got = files(read_commit(git_repo.path, head))
+    for path in shells:
+        assert got[path].kind is FileKind.TEXT, path
+        assert FLAG_NUL_BYTES in got[path].flags, path
+        assert got[path].added_lines == frozenset({1, 2}), path
+
+
 @posix_only
 def test_staged_symlinked_index_refused(git_repo: GitRepo, tmp_path: Path) -> None:
     head = git_repo.commit_files({"a": "1\n"}, "A")
