@@ -869,7 +869,30 @@ lodash@^4.17.21:
   integrity {integrity}
 """
 
+_DEPENDABOT = """version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+{extra}"""
+
 _EXAMPLES_HARDENING: dict[str, list[Example]] = {
+    "deps/dependabot-code-execution": [
+        bad(
+            ".github/dependabot.yml",
+            _DEPENDABOT.format(extra="    insecure-external-code-execution: allow  # expect\n"),
+        ),
+        bad(
+            ".github/dependabot.yaml",
+            _DEPENDABOT.format(extra='    insecure-external-code-execution: "allow"  # expect\n'),
+        ),
+        good(
+            ".github/dependabot.yml",
+            _DEPENDABOT.format(extra="    insecure-external-code-execution: deny\n"),
+        ),
+        good(".github/dependabot.yml", _DEPENDABOT.format(extra="")),
+    ],
     "deps/submodule-url-changed": [
         bad(
             ".gitmodules",

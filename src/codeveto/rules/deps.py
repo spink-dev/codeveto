@@ -4486,3 +4486,39 @@ def submodule_changed(ctx: FileContext) -> Iterator[Hit]:
     else:
         message = f"Submodule {ctx.path} {change.status.value}"
     yield Hit(None, message=message)
+
+
+# --- dependabot-code-execution ------------------------------------------------------------
+
+_DEPENDABOT_EXEC = re.compile(
+    r"\s{0,40}(?:-\s{1,10})?(insecure-external-code-execution)\s{0,10}:\s{0,10}"
+    r"([\"']?)allow\2\s{0,10}(?:#.{0,2000})?\Z"
+)
+
+
+@rule(
+    id="deps/dependabot-code-execution",
+    severity="warning",
+    title="Dependabot may run code from dependency manifests",
+    rationale=(
+        "insecure-external-code-execution: allow lets Dependabot execute code in manifests "
+        "(setup.py, gemspecs, mix.exs) while it updates them, with access to the registry "
+        "credentials configured for the update."
+    ),
+    hint="Remove the option (it defaults to deny) or limit the update's registries.",
+    tags={"deps", "supply-chain", "ci"},
+)
+def dependabot_code_execution(ctx: FileContext) -> Iterator[Hit]:
+    """``insecure-external-code-execution: allow`` in ``.github/dependabot.yml``."""
+    if ctx.path not in (".github/dependabot.yml", ".github/dependabot.yaml"):
+        return
+    for number, line in enumerate(ctx.lines, start=1):
+        if "insecure-external-code-execution" in line:
+            m = _DEPENDABOT_EXEC.match(line)
+            if m is not None:
+                yield Hit(
+                    number,
+                    column=m.start(1) + 1,
+                    evidence="insecure-external-code-execution: allow",
+                    message="Dependabot may execute code from manifests during updates",
+                )
