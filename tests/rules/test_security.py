@@ -13,9 +13,6 @@ from codeveto.rules import load_rules
 from codeveto.rules import security as pack
 
 REGISTRY = load_rules()
-WEAK = pytest.mark.skipif(
-    not pack._HIT_HAS_SEVERITY, reason="Hit cannot carry a lower severity yet"
-)
 
 
 def _review(*files: FileChange) -> EngineResult:
@@ -169,7 +166,6 @@ def test_sql_table_name_is_not_an_error() -> None:
     assert [s for s in _severities("db.go", text) if s[2] == "error"] == []
 
 
-@WEAK
 def test_sql_table_name_is_a_warning() -> None:
     text = 'def f(cur, table):\n    cur.execute(f"SELECT * FROM {table} WHERE id = 1")\n'
     assert _severities("app/db.py", text) == [("sql-interpolation", 2, "warning")]
@@ -262,7 +258,6 @@ def test_unpickling_through_an_import_alias() -> None:
     assert _found("app/cache.py", text) == [("unsafe-deserialization", 5)]
 
 
-@WEAK
 def test_weaker_deserializers_are_warnings() -> None:
     text = (
         "import yaml\nimport torch\n\n\ndef f(s, p):\n"
@@ -287,7 +282,6 @@ def test_go_skip_verify_with_a_custom_verifier_is_not_an_error() -> None:
     assert [s for s in _severities("m.go", text) if s[2] == "error"] == []
 
 
-@WEAK
 def test_check_hostname_alone_is_a_warning() -> None:
     text = "import ssl\n\nctx = ssl.create_default_context()\nctx.check_hostname = False\n"
     assert _severities("app/tls.py", text) == [("tls-verification-disabled", 4, "warning")]

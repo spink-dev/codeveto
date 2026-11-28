@@ -31,7 +31,7 @@ import bisect
 import itertools
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 from codeveto.lexers import StringSpan
 from codeveto.rules.base import FileContext, Hit, PartialCoverage, Severity, rule
@@ -44,9 +44,6 @@ _GO = frozenset({"go"})
 _JVM = frozenset({"java", "kotlin"})
 _CODE = _PY | _JS | _GO | _JVM
 _SHELL = frozenset({"shell"})
-
-_HIT_HAS_SEVERITY = "severity" in {f.name for f in fields(Hit)}
-"""Whether ``Hit`` can carry a severity below its rule's (SPEC 5.3)."""
 
 _S, _I, _T = "\x01", "\x02", "\x03"
 """Sentinels standing in for a literal string, an interpolated one and a tagged template."""
@@ -172,13 +169,13 @@ class _File:
         if at is None:
             return None
         col = column if at == line else None
-        if weak:
-            if not _HIT_HAS_SEVERITY:
-                return None
-            return Hit(
-                at, column=col, message=message, evidence=_norm(evidence), severity=Severity.WARNING
-            )  # type: ignore[call-arg]
-        return Hit(at, column=col, message=message, evidence=_norm(evidence))
+        return Hit(
+            at,
+            column=col,
+            message=message,
+            evidence=_norm(evidence),
+            severity=Severity.WARNING if weak else None,
+        )
 
     def stmt_hit(
         self, view: _View, rel: int, message: str, evidence: str, *, weak: bool = False

@@ -77,6 +77,14 @@ EXAMPLES = {
             'def summary(df, threshold):\n    return df.query(f"amount > {threshold}")\n',
             note="Not SQL, and pandas query() is not a SQL sink.",
         ),
+        bad(
+            "app/stats.py",
+            "def row_count(cur, table):\n"
+            '    cur.execute(f"SELECT COUNT(*) FROM {table}")  # expect\n'
+            "    return cur.fetchone()[0]\n",
+            note="Only a table name is interpolated: reported as a warning, since such names "
+            "usually come from configuration.",
+        ),
     ],
     "security/shell-injection": [
         bad(
@@ -201,6 +209,11 @@ EXAMPLES = {
             "    return pickle.loads(pickle.dumps(obj)) == obj\n",
             note="A round trip of the program's own object.",
         ),
+        bad(
+            "app/model.py",
+            "import torch\n\n\ndef restore(path):\n    return torch.load(path)  # expect\n",
+            note="torch.load unpickles unless weights_only=True: a warning.",
+        ),
         good(
             "app/config.py",
             "import yaml\n\n\ndef load(text):\n"
@@ -246,6 +259,14 @@ EXAMPLES = {
             "import asyncpg\n\n\nasync def connect(dsn):\n    return await "
             "asyncpg.connect(dsn, ssl=False)\n",
             note="Disabling TLS on a database driver is a different decision.",
+        ),
+        bad(
+            "app/tls.py",
+            "import ssl\n\n\ndef context():\n"
+            "    ctx = ssl.create_default_context()\n"
+            "    ctx.check_hostname = False  # expect\n"
+            "    return ctx\n",
+            note="Host name checks off but certificates still verified: a warning.",
         ),
     ],
     "security/jwt-verification-disabled": [
