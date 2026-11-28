@@ -68,29 +68,35 @@ function AssetsTable({ release }: { release: Release }) {
   }
   return (
     <div className="rel-table-wrap" role="region" aria-label={`Files in v${release.version}`} tabIndex={0}>
-      <table className="rel-table">
-        <thead>
-          <tr>
-            <th scope="col">File</th>
-            <th scope="col" className="rel-num">
+      <table className="rel-table" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" role="columnheader">
+              File
+            </th>
+            <th scope="col" role="columnheader" className="rel-num">
               Size
             </th>
-            <th scope="col">SHA-256</th>
-            <th scope="col">
+            <th scope="col" role="columnheader">
+              SHA-256
+            </th>
+            <th scope="col" role="columnheader">
               <span className="vh">Download</span>
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {release.assets.map((a, i) => {
             const digestId = `rel-digest-${i}`;
             return (
-              <tr key={a.name}>
-                <th scope="row">
+              <tr key={a.name} role="row">
+                <th scope="row" role="rowheader">
                   <code className="rel-file">{a.name}</code>
                 </th>
-                <td className="rel-num">{formatSize(a.size)}</td>
-                <td>
+                <td role="cell" className="rel-num">
+                  {formatSize(a.size)}
+                </td>
+                <td role="cell">
                   {a.digest ? (
                     <span className="rel-digest">
                       <code title={a.digest}>
@@ -105,7 +111,7 @@ function AssetsTable({ release }: { release: Release }) {
                     <span className="rel-muted">Not reported</span>
                   )}
                 </td>
-                <td>
+                <td role="cell" className="rel-dl">
                   <a className="rel-link" href={a.browser_download_url} aria-label={`Download ${a.name}`}>
                     Download
                   </a>

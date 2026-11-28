@@ -93,6 +93,87 @@
   color: var(--ink);
 }
 
+/* Phones: each file becomes a two-line row (name, then size, digest and download)
+   instead of a table that hides its last columns behind a sideways scroll. The
+   explicit ARIA roles in ReleasePanel.tsx keep the table semantics. */
+@media (max-width: 639px) {
+  .rel-table-wrap {
+    overflow: visible;
+  }
+
+  .rel-table,
+  .rel-table tbody {
+    display: block;
+  }
+
+  .rel-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .rel-table tbody tr {
+    display: grid;
+    grid-template-columns: 4.75rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      "file file file"
+      "size digest dl";
+    align-items: center;
+    column-gap: 12px;
+    row-gap: 2px;
+    padding: 12px 8px 8px 16px;
+    border-top: 1px solid var(--line);
+  }
+
+  .rel-table tbody tr:first-child {
+    border-top: 0;
+  }
+
+  .rel-table tbody th,
+  .rel-table tbody td {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+
+  .rel-table tbody th {
+    grid-area: file;
+    padding-right: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .rel-table tbody .rel-num {
+    grid-area: size;
+    text-align: left;
+    color: var(--ink-3);
+  }
+
+  .rel-table tbody td:nth-child(3) {
+    grid-area: digest;
+    min-width: 0;
+  }
+
+  .rel-table tbody .rel-digest {
+    display: flex;
+    min-width: 0;
+  }
+
+  .rel-table tbody .rel-digest code {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rel-table tbody .rel-dl {
+    grid-area: dl;
+    padding-right: 8px;
+  }
+}
+
 .rel-digest {
   display: inline-flex;
   align-items: center;
