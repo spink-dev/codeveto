@@ -29,14 +29,6 @@ from codeveto.yamlish import YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq
 _WORKFLOW = {"workflow"}
 _YAML = {"yaml"}
 
-_HIT_SEVERITY = "severity" in Hit.__dataclass_fields__
-
-
-def _weaker(severity: str | None) -> dict[str, str]:
-    """``severity=`` for a hit weaker than its rule (until every engine has the field)."""
-    return {"severity": severity} if severity is not None and _HIT_SEVERITY else {}
-
-
 # --- Workflow model -------------------------------------------------------------------
 
 
@@ -527,6 +519,7 @@ _HEAD_REF = re.compile(
     r")\b"
     r"|refs/pull/[^/\s]{1,80}/(?:merge|head)"
 )
+_PULL_REF = re.compile(r"refs/pull/[^/\s]{1,80}/(merge|head)\b")
 _HEAD_REPO = re.compile(
     r"(?<![A-Za-z0-9_.])github\.event\.(?:pull_request\.head\.repo\.full_name"
     r"|workflow_run\.head_repository\.full_name)\b"
@@ -570,9 +563,13 @@ def _head_checkout(step: Step) -> tuple[int, str, str] | None:
             m = pattern.search(_normalize(expr.inner))
             if m is not None:
                 return value.start_line, m.group(), path
-        m = _HEAD_REF.search(value.value) if key == "ref" else None
-        if m is not None and m.group().startswith("refs/pull/"):
-            return value.start_line, m.group(), path
+        if key == "ref":
+            plain = value.value
+            for expr in reversed(list(expressions(plain))):
+                plain = plain[: expr.start] + "N" + plain[expr.end :]
+            m = _PULL_REF.search(plain)
+            if m is not None:
+                return value.start_line, "refs/pull/*/" + m.group(1), path
     return None
 
 
@@ -656,8 +653,6 @@ def untrusted_checkout(ctx: FileContext) -> Iterator[Hit]:
                     runs = any(row.strip() for row in rest) or any(_runs_code(s, "") for s in later)
                 else:
                     continue
-                if not runs and not _HIT_SEVERITY:
-                    continue
                 if runs:
                     message = (
                         f"Pull request head ({evidence}) checked out and run with base "
@@ -673,7 +668,7 @@ def untrusted_checkout(ctx: FileContext) -> Iterator[Hit]:
                     column=_column(ctx, line, evidence),
                     evidence=f"checkout {evidence}",
                     message=message,
-                    **_weaker(None if runs else "warning"),
+                    severity=None if runs else "warning",
                 )
 
 
@@ -1092,7 +1087,7 @@ def curl_pipe_shell(ctx: FileContext) -> Iterator[Hit]:
                 script.line_of(found.offset),
                 evidence=found.evidence,
                 message=found.message,
-                **_weaker(None if found.strong else "warning"),
+                severity=None if found.strong else "warning",
             )
 
 
