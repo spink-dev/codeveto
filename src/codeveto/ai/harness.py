@@ -195,6 +195,7 @@ def check_responses(
         effort=None,
         run_id=packets.run_id,
         coverage=list(packets.coverage),
+        gaps=list(packets.gaps),
     )
     statuses: dict[str, PacketResult] = {}
     for number, entry in enumerate(entries, 1):

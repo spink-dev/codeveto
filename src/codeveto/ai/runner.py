@@ -93,6 +93,7 @@ class Pass:
     run_id: str | None
     packets: list[PacketResult] = field(default_factory=list)
     coverage: list[tuple[str, str]] = field(default_factory=list)
+    gaps: list[tuple[str, str]] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     verified: list[Verified] = field(default_factory=list)
     rejections: list[Rejection] = field(default_factory=list)
@@ -132,6 +133,7 @@ def failed_to_start(
             for p in packets.packets
         ],
         coverage=list(packets.coverage),
+        gaps=list(packets.gaps),
         problem=problem,
         started=False,
     )
@@ -180,6 +182,7 @@ def run(
         effort=provider.effort,
         run_id=packets.run_id,
         coverage=list(packets.coverage),
+        gaps=list(packets.gaps),
     )
     verifier = Verifier(secrets=packets.secrets)
     deadline = clock() + budget.deadline_s

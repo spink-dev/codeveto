@@ -327,10 +327,47 @@ def test_excluded_files_get_coverage_reasons() -> None:
         "bad\\path.py": "invalid_path",
     }
     assert [p.path for p in result.packets] == ["src/ok.py"]
-    assert result.partial  # changed text files stayed out
+    assert result.gaps == (
+        ("src/renamed.py", "sensitive_path"),  # Python source behind a sensitive old path
+        ("skipped.py", "not_read"),
+        ("bad\\path.py", "invalid_path"),
+    )
+    assert result.partial
     assert "TOKEN" not in all_text(result)
     only_binary = build(changeset(files[3], files[-1]), registry=REG)
     assert not only_binary.partial  # no model reads a binary: not a gap
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "gap"),
+    [
+        ("package-lock.json", "{}\n", False),
+        ("yarn.lock", "x@1:\n  version 1\n", False),
+        (".env", "TOKEN=abc\n", False),
+        ("deploy/production.env", "A=1\n", False),
+        ("deploy/credentials.json", "{}\n", False),
+        ("keys/server.pem", "x\n", False),
+        ("home/.ssh/id_ed25519", "x\n", False),
+        (".env.js", "module.exports = {};\n", True),
+        ("home/.ssh/deploy.py", "print(1)\n", True),
+        ("ops/.ssh/rotate.sh", "#!/bin/sh\necho hi\n", True),
+    ],
+)
+def test_which_exclusions_are_gaps(path: str, text: str, gap: bool) -> None:
+    result = build(changeset(FileChange.from_texts(path, None, text)), registry=REG)
+    assert not result.packets and len(result.coverage) == 1
+    assert result.partial is gap
+
+
+def test_coverage_gap() -> None:
+    assert not packets.coverage_gap("lockfile")
+    assert not packets.coverage_gap("binary") and not packets.coverage_gap("lfs_pointer")
+    assert not packets.coverage_gap("sensitive_path", "text")
+    assert not packets.coverage_gap("sensitive_path", "json")
+    assert not packets.coverage_gap("sensitive_path")
+    assert packets.coverage_gap("sensitive_path", "javascript")
+    assert packets.coverage_gap("generated") and packets.coverage_gap("not_read")
+    assert packets.coverage_gap("line_too_long: new 2") and packets.coverage_gap("max_packets")
 
 
 def test_builtin_generated_vendored_minified_files_are_packetized_last() -> None:

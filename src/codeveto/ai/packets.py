@@ -10,9 +10,12 @@
    it is not text (``binary``, ``symlink``, ``submodule``, ``lfs_pointer``),
    it is a lockfile (``lockfile``), or the trusted configuration classifies it
    ``generated``, ``vendored`` or ``minified``. Files the built-in path
-   patterns call generated, vendored or minified are packetized, last. Every
-   excluded text file makes the pass ``partial`` (:func:`coverage_gap`); only
-   the non-text kinds, which no model could read, do not.
+   patterns call generated, vendored or minified are packetized, last. An
+   excluded file makes the pass ``partial`` (:func:`coverage_gap`) unless it
+   holds no code for a model: non-text kinds, lockfiles, and sensitive files
+   whose language is not a code language (a plain ``.env``, credential or key
+   file is excluded by design; an ``.env.js`` or a script under ``.ssh/`` is
+   a gap). Every excluded file is listed in ``ai.coverage`` either way.
 2. **Secrets.** Before anything is encoded, every line of both sides of every
    packetized file passes the secrets detectors: each registered rule of the
    ``secrets`` pack (and any rule tagged ``secrets``) runs on the whole side,
@@ -148,9 +151,19 @@ def marker(rule_id: str) -> str:
     return f"[REDACTED:{rule_id}]"
 
 
-def coverage_gap(reason: str) -> bool:
-    """Does an ``ai.coverage`` reason make the pass ``partial``?"""
-    return reason.split(":", 1)[0] not in NON_TEXT_REASONS
+def coverage_gap(reason: str, language: str | None = None) -> bool:
+    """Does leaving a file out for ``reason`` make the pass ``partial``?
+
+    Not for non-text kinds and lockfiles (no code a model could review), nor
+    for a sensitive file unless ``language`` is a code language
+    (:data:`codeveto.languages.CODE_LANGUAGES`). Every other reason is a gap.
+    """
+    token = reason.split(":", 1)[0]
+    if token in NON_TEXT_REASONS or token == REASON_LOCKFILE:
+        return False
+    if token == REASON_SENSITIVE:
+        return language in languages.CODE_LANGUAGES
+    return True
 
 
 @cache
@@ -476,6 +489,8 @@ class PacketSet:
     coverage: tuple[tuple[str, str], ...]
     secrets: tuple[str, ...]
     redaction: bool
+    gaps: tuple[tuple[str, str], ...] = ()
+    """The ``coverage`` entries that make the pass partial (:func:`coverage_gap`)."""
 
     def get(self, packet_id: object) -> Packet | None:
         for packet in self.packets:
@@ -485,8 +500,8 @@ class PacketSet:
 
     @property
     def partial(self) -> bool:
-        """Did a changed text file stay out of the packets (:func:`coverage_gap`)?"""
-        return any(coverage_gap(reason) for _, reason in self.coverage)
+        """Did a file with code for the model stay out of the packets (:func:`coverage_gap`)?"""
+        return bool(self.gaps)
 
     def document(self) -> dict[str, object]:
         """The ``codeveto packets`` document (SPEC 9.4 harness)."""
@@ -765,6 +780,13 @@ def build(
     limit = max(1, min(int(max_packets), MAX_PACKETS_CEILING))
     detectors = _detectors(registry)
     coverage: list[tuple[str, str]] = []
+    gaps: list[tuple[str, str]] = []
+
+    def leave_out(path: str, reason: str, language: str | None = None) -> None:
+        coverage.append((path, reason))
+        if coverage_gap(reason, language):
+            gaps.append((path, reason))
+
     values: dict[str, str] = {}
     candidates: list[tuple[int, FileChange, str, str, dict[str, _Secrets]]] = []
     started = clock()
@@ -776,17 +798,17 @@ def build(
             with contextlib.suppress(_ScanError):
                 _scan_both(change, language, cls, detectors, values)
         if reason is not None:
-            coverage.append((change.path, reason))
+            leave_out(change.path, reason, language)
             continue
         if not change.hunks:
             continue  # nothing changed in the text (a pure rename or mode change)
         if clock() - started > scan_budget_s:
-            coverage.append((change.path, REASON_SCAN_FAILED))
+            leave_out(change.path, REASON_SCAN_FAILED)
             continue
         try:
             found = _scan_both(change, language, cls, detectors, values)
         except _ScanError:
-            coverage.append((change.path, REASON_SCAN_FAILED))
+            leave_out(change.path, REASON_SCAN_FAILED)
             continue
         candidates.append((index, change, language, cls, found))
     ordered_values = sorted(
@@ -799,7 +821,7 @@ def build(
         file_drafts, skipped = _split(f)
         drafts += file_drafts
         if skipped:
-            coverage.append((change.path, f"{REASON_LINE_TOO_LONG}: {_line_list(skipped)}"))
+            leave_out(change.path, f"{REASON_LINE_TOO_LONG}: {_line_list(skipped)}")
     drafts.sort(
         key=lambda d: (
             risk_tier(d.file.file_class),
@@ -810,7 +832,7 @@ def build(
     )
     kept, dropped = drafts[:limit], drafts[limit:]
     for path in dict.fromkeys(d.file.change.path for d in dropped):
-        coverage.append((path, REASON_MAX_PACKETS))
+        leave_out(path, REASON_MAX_PACKETS)
     digest = (prompt.PROTOCOL, prompt.prompt_sha256(), prompt.schema_sha256())
     packets = tuple(_packet(d, digest) for d in kept)
     head = changeset.head if changeset.head is not None else changeset.snapshot
@@ -827,6 +849,7 @@ def build(
         snapshot=changeset.snapshot,
         packets=packets,
         coverage=tuple(coverage),
+        gaps=tuple(gaps),
         secrets=tuple(v for v, _ in ordered_values),
         redaction=has_secret_detectors(registry),
     )

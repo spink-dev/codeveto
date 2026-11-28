@@ -39,7 +39,6 @@ import json
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from codeveto.ai.packets import coverage_gap
 from codeveto.ai.prompt import CATEGORIES
 from codeveto.ai.runner import Pass
 from codeveto.ai.verify import Verified
@@ -189,7 +188,7 @@ def _summary(run: Pass) -> str:
         if p.status != "verified":
             counts[p.status] = counts.get(p.status, 0) + 1
     parts = [f"{n} {status}" for status, n in sorted(counts.items())]
-    gaps = sum(1 for _, reason in run.coverage if coverage_gap(reason))
+    gaps = len({path for path, _ in run.gaps})
     if gaps:
         parts.append(f"{gaps} file(s) not fully packetized")
     verified = len(run.packets) - sum(counts.values())

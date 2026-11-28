@@ -150,6 +150,33 @@ def test_blocking_config_makes_high_findings_veto(
     assert data["findings"][0]["severity"] == "error" and data["summary"]["blocking"] == 1
 
 
+def test_a_blocking_review_with_a_lockfile_update_and_an_env_change_is_not_incomplete(
+    repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    isolated: Path,
+) -> None:
+    user_config(isolated, "[ai]\nblocking = true\nrequired = true\n")
+    repo.commit_files(
+        {
+            "package-lock.json": '{"lockfileVersion": 3}\n',
+            ".env": "MODE=dev\n",
+            "src/a.py": "a = 1\n",
+        },
+        "deps and env",
+    )
+    factory = install(monkeypatch, echo_empty())
+    code, data = review(capsys, repo, "--ai", "claude")
+    assert {c["path"]: c["reason"] for c in data["ai"]["coverage"]} == {
+        "package-lock.json": "lockfile",
+        ".env": "sensitive_path",
+    }
+    assert data["ai"]["status"] == "complete" and data["issues"] == []
+    assert (code, data["verdict"]) == (0, "clear")
+    sent = "\n".join(r.message for r in factory.provider.requests)
+    assert "lockfileVersion" not in sent and "MODE=dev" not in sent
+
+
 def test_ai_findings_merge_into_rule_findings_of_the_same_category(
     make_git_repo: Callable[..., GitRepo],
     capsys: pytest.CaptureFixture[str],

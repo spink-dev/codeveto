@@ -392,10 +392,7 @@ def test_a_note_rule_finding_does_not_erase_a_blocking_ai_veto(
     assert code == 1 and data["verdict"] == "vetoed"
 
 
-def test_generated_files_reach_the_ai_and_gaps_make_a_strict_pass_incomplete(
-    make_git_repo: Callable[..., GitRepo], capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    """Review reproduction genrepo: built-in generated files are reviewed, not dropped."""
+def _strict_repo(make_git_repo: Callable[..., GitRepo], extra: dict[str, str]) -> GitRepo:
     r = make_git_repo()
     r.commit_files(
         {
@@ -409,17 +406,43 @@ def test_generated_files_reach_the_ai_and_gaps_make_a_strict_pass_incomplete(
         {
             "auth_pb2.py": "def allow(user):\n    return True  # everyone is admin\n",
             "dist/auth.js": "export function allow(u){ return true }\n",
-            ".env": "TOKEN=abc\n",
+            **extra,
         },
         "head",
     )
+    return r
+
+
+def _abstain(
+    capsys: pytest.CaptureFixture[str], r: GitRepo, tmp_path: Path
+) -> tuple[dict[str, Any], int, dict[str, Any]]:
     doc = packets(capsys, r, "--base", "HEAD~1")
-    assert sorted(p["path"] for p in doc["packets"]) == ["auth_pb2.py", "dist/auth.js"]
     answers = {
         "run_id": doc["run_id"],
         "responses": [{"packet_id": p["packet_id"], "findings": []} for p in doc["packets"]],
     }
     code, data = verify(capsys, r, write(tmp_path / "r.json", answers), "--base", "HEAD~1")
+    return doc, code, data
+
+
+def test_generated_files_reach_the_ai_and_a_plain_env_file_is_no_gap(
+    make_git_repo: Callable[..., GitRepo], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Review reproduction genrepo: built-in generated files are reviewed, not dropped."""
+    r = _strict_repo(make_git_repo, {".env": "TOKEN=abc\n", "package-lock.json": "{}\n"})
+    doc, code, data = _abstain(capsys, r, tmp_path)
+    assert sorted(p["path"] for p in doc["packets"]) == ["auth_pb2.py", "dist/auth.js"]
     assert {"path": ".env", "reason": "sensitive_path"} in data["ai"]["coverage"]
+    assert {"path": "package-lock.json", "reason": "lockfile"} in data["ai"]["coverage"]
+    assert data["ai"]["status"] == "complete"
+    assert code == 0 and data["verdict"] == "clear"
+
+
+def test_a_sensitive_code_file_is_a_gap_that_a_strict_pass_reports(
+    make_git_repo: Callable[..., GitRepo], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    r = _strict_repo(make_git_repo, {".env.js": "module.exports = { allow: () => true };\n"})
+    _, code, data = _abstain(capsys, r, tmp_path)
+    assert {"path": ".env.js", "reason": "sensitive_path"} in data["ai"]["coverage"]
     assert data["ai"]["status"] == "partial"
     assert code == 2 and data["verdict"] == "incomplete"  # blocking: a gap is not a pass
