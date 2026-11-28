@@ -2,7 +2,8 @@
 
 ``force-try`` reads ``masked_code``, where string, raw-string and comment
 interiors are blanked while ``\\(...)`` interpolations stay code.
-``ats-disabled`` reads XML property lists named ``Info.plist`` (language
+``ats-disabled`` reads XML property lists whose name ends in ``Info.plist``
+(``Info.plist``, ``<Target>-Info.plist``; language
 ``text``) with a small bounded scanner: it pairs each ``<key>`` with the
 next value element and skips XML comments. Binary property lists are not
 text and never reach it. Swift TLS trust-all delegates live in the
@@ -149,7 +150,7 @@ def _value_after(lines: list[str], number: int, column: int) -> tuple[int, str] 
         "so traffic can be read and altered on the network. App Store review asks for a "
         "justification. Scope exceptions to the hosts that need them with "
         "NSExceptionDomains, or NSAllowsLocalNetworking for local development servers. "
-        "Only files named Info.plist outside test targets are read."
+        "Only files named Info.plist or <Target>-Info.plist outside test targets are read."
     ),
     hint=(
         "Remove NSAllowsArbitraryLoads and add NSExceptionDomains entries "
@@ -159,7 +160,7 @@ def _value_after(lines: list[str], number: int, column: int) -> tuple[int, str] 
 )
 def ats_disabled(ctx: FileContext) -> Iterator[Hit]:
     """``<key>NSAllowsArbitraryLoads</key><true/>`` in an XML ``Info.plist``."""
-    if ctx.path.rsplit("/", 1)[-1] != "Info.plist" or not ctx.added_lines:
+    if not ctx.path.rsplit("/", 1)[-1].endswith("Info.plist") or not ctx.added_lines:
         return
     if ctx.file_class == "test" or _is_test_support(ctx.path):
         return
