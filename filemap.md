@@ -48,11 +48,13 @@
 - `src/codeveto/render/` — renderer registry (`__init__.py`), `safe.py` untrusted-text sanitizer (SPEC 8.1), `text.py`, `json.py`, `agent.py`, `sarif.py` (SARIF 2.1.0), `markdown.py` (PR summary), `github.py` (annotations)
 - `src/codeveto/py.typed` — PEP 561 typed marker
 - `src/codeveto/globs.py` — Git path globs (SPEC 5.4): compile_glob, Glob.match, match_any, GlobError; linear-time matching
+- `src/codeveto/_globoverlap.py` — private: exact intersection of two path globs (with a fresh-wildcard mode) for the SPEC 6.3 protected-path check in `config.py`
 - `src/codeveto/languages.py` — frozen language and file-class table: classify, language_of, shebang_language, test_regions
 - `src/codeveto/lexers.py` — span lexers per language family: lex, StringSpan/CommentSpan/Interp/LexResult, LineIndex, mask
 - `src/codeveto/statements.py` — logical statements: Statement, split (Python AST, bracket and continuation joining, truncation)
 - `src/codeveto/yamlish.py` — bounded YAML-subset reader with line map: parse, errors, duplicates, unsupported, to_python
 - `src/codeveto/jsonsafe.py` — `json.loads` with a 512-level nesting limit (linear pre-scan) for every untrusted JSON parse
+- `src/codeveto/images.py` — image file extensions shared by engine coverage (benign image binaries) and `hygiene/binary-file`
 - `src/codeveto/config.py` — trusted config layers, strict schema, repository-layer restrictions (catch-all and protected-path checks), merge, Policy implementation, `weakened()` (SPEC 7, 6.3)
 - `src/codeveto/engine.py` — rule engine (SPEC 5.6): Policy/DefaultPolicy, selection, anchoring, introduced-only, long-line windows, budgets with interruption, ignores, redaction, fingerprints, cap, verdict
 - `src/codeveto/redact.py` — secret redaction of snippets, messages, evidence and engine-emitted text
@@ -65,16 +67,21 @@
 - `src/codeveto/rules/<pack>.py` — rule packs, one file per pack (all 14: agent, ci, config, deps, docker, go, hygiene, js, python, rust, secrets, security, shell, sql, tests); `rules/config.py` is the config-file pack, unrelated to `codeveto/config.py`
 - `src/codeveto/rules/examples/` — rule examples as data, `EXAMPLES` dict per pack keyed by rule ID; `load_examples`, `example_changeset`
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
+- `src/codeveto/rules/_placeholders.py` — rule-free placeholder and randomness checks shared by the secrets and ci packs (a private module, not a pack)
 - `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`, `ai-wire.schema.json`, `prompts/system.md`, `templates/`
 - `tests/test_cli_smoke.py` — CLI smoke tests
 - `tests/test_release_notes.py` — release notes script tests
 - `tests/test_globs.py`, `tests/test_languages.py`, `tests/test_lexers.py`, `tests/test_statements.py`, `tests/test_yamlish.py`, `tests/test_embedded.py`, `tests/test_jsonsafe.py`, `tests/test_lexers_cfamily.py` (+ golden `tests/data/lexers-cfamily/*.json`), `tests/test_lexers_script.py` (+ golden `tests/data/lexers_script/*.json`) — text layer tests (random, adversarial and timing cases)
+- `tests/test_lexers_hardening.py`, `tests/test_yaml_coverage.py`, `tests/test_globoverlap.py` — lexer desyncs found by differential fuzzing; dropped YAML documents make workflow and config files partial (templated config exempt); glob intersection checked against `Glob.match`
 - `tests/data/lexers/*.json` — golden lexer outputs, compared exactly on 3.11 and 3.14
 - `tests/rules/test_file_context_text.py` — FileContext text helper tests
 - `tests/test_anchor.py`, `tests/test_worktree.py` — anchor sources and notes; worktree change kinds, ignore matrix vs Git, special files, races, hostile config, limits, untouched index
 - `tests/test_config.py` — config precedence, schema errors, every SPEC 7.2/6.3 may/may-not, anchor-only reading, in-repo user config refusal, `weakened()` table
 - `tests/test_engine.py`, `tests/test_engine_review.py`, `tests/test_hit_severity.py`, `tests/test_redact.py`, `tests/test_image_flags.py` — engine behaviour, adversarial reproductions, per-hit severity, redaction, image magic flags
+- `tests/test_engine_hardening.py` — engine hardening regressions: long-line window edges, moved-block pairing, unread code in binaries, image names, renames into another language or class, inline-ignore widening and anchor hits, redaction
+- `tests/test_<module>_gaps.py` — coverage-gap tests for the core modules (git, worktree, anchor, config, globoverlap, engine, schema, cli_review, render, render_markdown, publish_action, publish_event, publish_forge, mcp, hooks, prepush, ai_packets): fail-closed paths no other test reached
 - `tests/rules/test_<pack>.py` — per-pack edge-case tests (python, tests, …)
+- `tests/rules/test_<pack>_hardening.py`, `tests/rules/test_security_inject.py`, `tests/rules/test_security_config.py`, `tests/rules/test_sql_access.py` — phase G recall, false-positive and new-rule tests per pack, driven by the bypass probe
 - `tests/rules/test_examples.py`, `tests/rules/test_corpus.py`, `tests/rules/test_reference_rules.py`, `tests/rules/test_regex_bounds.py` — example harness, corpus runner, reference rule edge cases, nested-quantifier check
 - `tests/corpus/` — clean seed sets per language and defect cases per pack; manifest format in `tests/corpus/README.md` (excluded from pytest collection)
 - `tests/reportdata.py` — fake registry, synthetic changeset and the SPEC example report for report and renderer tests
@@ -94,6 +101,7 @@
 ## Scripts
 - `scripts/precision.py` — precision measurement over real code (`added` trees or commit `history`), JSON/Markdown reports, `summary`
 - `scripts/bench.py` — rule timing per rule and pack, slowest calls, memory, budget events, synthetic worst cases
+- `scripts/fuzz_text.py` — local differential fuzzer: lexers against real tokenizers and interpreters, yamlish against a real YAML parser; oracles optional, never run in CI
 - `scripts/site_data.py` — generates `site/src/data/demo.json` and `rules.json` from the real CLI over `examples/demo/` (`--check` in CI)
 - `scripts/release_notes.py` — validates a release tag against `__version__` and extracts its CHANGELOG section
 
@@ -123,9 +131,11 @@
 - `site/src/lib/releases.ts` — build-time GitHub Releases fetch, tag-to-commit resolution, strict or fixture fallback (env vars in `site/README.md`)
 - `site/src/lib/releases-core.mjs` (+ `.d.mts`) — pure release normalisation, GitHub-latest assembly, refresh decision, size/date formatting; shared by build and browser
 - `site/src/lib/markdown.ts` — markdown-it renderer for release notes (no raw HTML, rel on external links, heading shift)
+- `site/src/lib/markdown-core.mjs` (+ `.d.mts`) — shared markdown-it setup for release notes and docs: raw HTML off, link targets limited to http(s), mailto and relative URLs
 - `site/src/data/releases.fixture.json` — fake v0.0.0 release in GitHub API shape for CI and offline builds
 - `site/src/components/releases/` — download page ReleasePanel island (client:idle refresh), CopyDigest, release-panel.css
 - `site/tests/releases-core.test.mjs` — `npm run test:releases` (node --test) for releases-core
+- `site/tests/markdown-core.test.mjs` — link-target tests for markdown-core (part of `npm run test:releases`)
 - `site/src/scripts/tabs.ts` — accessible ARIA tabs with roving focus and optional localStorage memory
 - `site/src/pages/` — routes: index, 404, docs/, rules/, download/, changelog/ (download and changelog read GitHub Releases; rules from generated data; docs from the content collection)
 - `site/src/content/docs/*.md` — documentation pages (the source of `/docs/`; collection schema in `site/src/content.config.ts`)
