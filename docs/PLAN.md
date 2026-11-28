@@ -24,7 +24,7 @@ Merge gate: after each B merge the orchestrator runs the full examples and corpu
 | A2a | Model and frozen rule types | Careful | A1 | done |
 | A2b | Git intake: range, commit, staged + fixture builder | Careful | A2a | done |
 | A2c | Worktree mode and trust anchor | Heavy | A2b | todo |
-| A3a | Languages, globs, lexers, yamlish, FileContext text helpers | Heavy | A2a | todo |
+| A3a | Languages, globs, lexers, yamlish, FileContext text helpers | Heavy | A2a | done |
 | A3b | Engine, discovery, redaction, example and corpus harness, reference rules | Heavy | A3a | todo |
 | A4a | Config and trust model | Heavy | A2b, A3a | todo |
 | A4b | Report, schema validator, sanitizer, renderers, CLI surface | Careful | A3b, A4a | todo |
