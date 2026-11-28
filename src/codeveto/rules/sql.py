@@ -23,7 +23,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from codeveto import lexers
-from codeveto.rules.base import FileContext, Hit, PartialCoverage, rule
+from codeveto.rules.base import FileContext, Hit, rule
 
 _CODE_LANGUAGES = frozenset({"python", "javascript", "typescript", "go", "rust", "java", "kotlin"})
 _LANGUAGES = _CODE_LANGUAGES | {"sql"}
@@ -129,17 +129,25 @@ def _tokens(masked: str, base: int) -> list[_Tok]:
     ]
 
 
-def _split(tokens: list[_Tok]) -> Iterator[list[_Tok]]:
+class _Stmt(list[_Tok]):
+    """A statement's tokens; ``stop`` is where it ends (after its ``;``, if any)."""
+
+    stop: int = 0
+
+
+def _split(tokens: list[_Tok]) -> Iterator[_Stmt]:
     """Statements of a token list, split at ``;``."""
-    current: list[_Tok] = []
+    current = _Stmt()
     for tok in tokens:
         if tok.up == ";":
             if current:
+                current.stop = tok.end
                 yield current
-            current = []
+            current = _Stmt()
         else:
             current.append(tok)
     if current:
+        current.stop = current[-1].end
         yield current
 
 
@@ -311,7 +319,7 @@ def _analyse(
     st: list[_Tok], *, code: bool, down: bool, created: frozenset[str]
 ) -> Iterator[_Finding]:
     head = st[0].up
-    whole = (st[0].start, st[-1].end)
+    whole = (st[0].start, st.stop if isinstance(st, _Stmt) else st[-1].end)
     if head == "DELETE" and _delete_all(st):
         yield _Finding("delete", *whole, _evidence(st[:_EVIDENCE_TOKENS]), "DELETE without WHERE")
     elif head == "UPDATE" and _update_all(st, code):
@@ -378,12 +386,25 @@ def _down_lines(ctx: FileContext) -> tuple[bool, list[tuple[int, int]]]:
     return False, ranges
 
 
-def _sql_file_statements(ctx: FileContext) -> Iterator[tuple[list[_Tok], bool]]:
-    """``(tokens, truncated)`` of each statement of a ``.sql`` file."""
+def _sql_file_statements(ctx: FileContext) -> Iterator[_Stmt]:
+    """Each statement of a ``.sql`` file.
+
+    ``statements()`` splits a long statement into chunks marked ``truncated``;
+    their tokens are joined again before splitting at ``;``, so a WHERE in a
+    later chunk still belongs to its DELETE.
+    """
+    pending: list[_Tok] = []
     for statement in ctx.statements():
         tokens = _tokens(statement.masked, statement.start)
-        for part in _split(tokens):
-            yield part, statement.truncated
+        if statement.truncated:
+            pending.extend(tokens)
+            continue
+        if pending:
+            yield from _split(pending)
+            pending = []
+        yield from _split(tokens)
+    if pending:
+        yield from _split(pending)
 
 
 def _call_argument(masked: str, start: int, end: int) -> bool:
@@ -424,24 +445,17 @@ def _findings(ctx: FileContext, kinds: frozenset[str]) -> Iterator[_Finding]:
         whole_down, sections = _down_lines(ctx)
         index = ctx.line_index
         items = []
-        for st, truncated in _sql_file_statements(ctx):
+        for st in _sql_file_statements(ctx):
             line = index.line_of(st[0].start)
-            items.append((st, truncated, whole_down or any(a <= line <= b for a, b in sections)))
+            items.append((st, whole_down or any(a <= line <= b for a, b in sections)))
         # Tables the up direction creates; a down section's CREATE restores, not rebuilds.
         created = frozenset(
-            n for st, _, down in items if not down and (n := _created_table(st)) is not None
+            n for st, down in items if not down and (n := _created_table(st)) is not None
         )
-        for st, truncated, down in items:
+        for st, down in items:
             for finding in _analyse(st, code=False, down=down, created=created):
                 if finding.kind in kinds:
                     yield finding
-            if (
-                truncated
-                and st[0].up in ("DELETE", "UPDATE")
-                and kinds & {"delete", "update"}
-                and not any(t.up in ("WHERE", "LIMIT") for t in st)
-            ):
-                raise PartialCoverage("a long DELETE or UPDATE statement was split")
         return
     statements = list(_code_statements(ctx))
     created = frozenset(n for st in statements if (n := _created_table(st)) is not None)

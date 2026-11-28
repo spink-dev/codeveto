@@ -909,6 +909,9 @@ _CODE_COMMENT_LANGUAGES = frozenset(
 )
 _C_HARD_END = (";", "{", "}")
 _C_SOFT_END = (")", ",", "(", "[", "]", "=>", "&&", "||")
+_C_KEYWORD = re.compile(
+    r"(?:return|if|for|while|else|var|let|const|val|func|fn|defer|break|continue|throw)\b"
+)
 _PROSE = re.compile(r"[A-Za-z]{2,40}(?: [A-Za-z]{2,40}){4}")
 _RUN_LIMIT = 64
 
@@ -961,7 +964,9 @@ def _c_code(lines: list[str]) -> bool:
             return False
         if line.endswith(_C_HARD_END) or line.startswith("}"):
             hard = True
-        elif not ((line.endswith(_C_SOFT_END) and "(" in line) or " = " in line):
+        elif not (
+            (line.endswith(_C_SOFT_END) and "(" in line) or " = " in line or _C_KEYWORD.match(line)
+        ):
             return False
     return hard
 
@@ -984,7 +989,8 @@ def commented_out_code(ctx: FileContext) -> Iterator[Hit]:
 
     Python: the uncommented lines parse as statements (not bare names,
     constants or ``Name: text`` annotations, which prose produces). C family:
-    every line ends like a statement or holds an assignment, at least one
+    every line ends like a statement, holds an assignment or starts with a
+    keyword such as ``return``, at least one
     ends with ``;``, ``{`` or ``}``, and none reads as a sentence. Doc
     comments (``///``, ``/** */``), doctests and fenced examples never count.
     """
