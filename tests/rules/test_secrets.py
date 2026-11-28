@@ -147,7 +147,7 @@ def test_generic_assignment_ignores_references_hashes_and_non_secret_names(line:
     assert _rules(_added("src/app/settings.py", line + "\n")) == []
 
 
-def test_generic_assignment_skips_rust_test_regions() -> None:
+def test_generic_assignment_is_a_note_in_rust_test_regions() -> None:
     text = (
         "pub fn check() {}\n\n"
         "#[cfg(test)]\n"
@@ -156,7 +156,19 @@ def test_generic_assignment_skips_rust_test_regions() -> None:
         "}\n"
         f'const API_TOKEN: &str = "{ex.API_KEY}";\n'
     )
-    assert _rules(_added("src/lib.rs", text)) == [("secrets/generic-assignment", 7)]
+    result = _added("src/lib.rs", text)
+    assert sorted((f.line, f.severity) for f in _secret_findings(result)) == [
+        (5, Severity.NOTE),
+        (7, Severity.WARNING),
+    ]
+
+
+@pytest.mark.parametrize("path", ["tests/test_api.py", "docs/setup.md"])
+def test_generic_assignment_is_a_note_in_tests_and_docs(path: str) -> None:
+    result = _added(path, f'api_key = "{ex.API_KEY}"\n')
+    assert [(f.rule, f.severity) for f in _secret_findings(result)] == [
+        ("secrets/generic-assignment", Severity.NOTE)
+    ]
 
 
 def test_generic_assignment_bare_value_only_outside_code() -> None:
@@ -310,10 +322,23 @@ def test_canaries_are_notes_only() -> None:
         f"SAMPLE_JWT={ex.JWT_CANARY}\n"
     )
     result = _added("docs/setup.sh", text)
-    assert {(f.rule, f.severity) for f in _secret_findings(result)} == {
-        ("secrets/canary", Severity.NOTE)
-    }
-    assert len(_secret_findings(result)) == 5
+    assert sorted((f.rule, f.line, f.severity) for f in _secret_findings(result)) == [
+        ("secrets/aws-access-key", 1, Severity.NOTE),
+        ("secrets/aws-secret-key", 2, Severity.NOTE),
+        ("secrets/github-token", 3, Severity.NOTE),
+        ("secrets/jwt", 5, Severity.NOTE),
+        ("secrets/stripe-live-key", 4, Severity.NOTE),
+    ]
+    assert all(f.message.startswith("Documentation dummy") for f in _secret_findings(result))
+
+
+def test_a_real_token_next_to_a_canary_is_still_an_error() -> None:
+    text = f"AWS_ACCESS_KEY_ID={ex.AWS_ID_CANARY}\nAWS_ACCESS_KEY_ID={ex.AWS_ID}\n"
+    result = _added("scripts/env.sh", text)
+    assert sorted((f.line, f.severity) for f in _secret_findings(result)) == [
+        (1, Severity.NOTE),
+        (2, Severity.ERROR),
+    ]
 
 
 # --- URL credentials ------------------------------------------------------------------
@@ -334,11 +359,23 @@ def test_canaries_are_notes_only() -> None:
         ("https://user:$TOKEN@git.acme.io/x.git", False),
         ("https://user:%s@git.acme.io/x.git", False),
         ("http://example.org:8080@evil.io/", False),
+        (f"ftp://anonymous:{ex.PASSWORD}@ftp.acme.io/pub", False),
     ],
 )
 def test_url_credentials(url: str, reported: bool) -> None:
     found = _rules(_added("conf/app.txt", f"url = {url}\n"))
     assert (("secrets/url-credentials", 1) in found) is reported
+
+
+def test_url_credentials_in_tests_and_docs_are_warnings() -> None:
+    url = f"https://deploy:{ex.PASSWORD_2}@git.acme.io/x.git"
+    for path, severity in (
+        ("tests/test_git.py", Severity.WARNING),
+        ("docs/git.md", Severity.WARNING),
+        ("src/git.py", Severity.ERROR),
+    ):
+        result = _added(path, f'URL = "{url}"\n')
+        assert [f.severity for f in _secret_findings(result)] == [severity], path
 
 
 # --- .env and credential files --------------------------------------------------------
