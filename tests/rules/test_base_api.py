@@ -684,18 +684,6 @@ def test_file_context_parse_is_lazy() -> None:
     assert "_python_ast" in vars(ctx)
 
 
-@pytest.mark.parametrize("name", ["spans", "masked_code", "yaml"])
-def test_file_context_lexer_properties_not_implemented(name: str) -> None:
-    with pytest.raises(NotImplementedError, match="A3"):
-        getattr(_ctx(None, "x\n"), name)
-
-
-@pytest.mark.parametrize("name", ["comments", "strings", "statements"])
-def test_file_context_lexer_methods_not_implemented(name: str) -> None:
-    with pytest.raises(NotImplementedError, match="A3"):
-        getattr(_ctx(None, "x\n"), name)()
-
-
 # --- ChangeContext ---------------------------------------------------------------------
 
 

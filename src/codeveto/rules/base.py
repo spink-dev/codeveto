@@ -26,6 +26,11 @@ from functools import cached_property
 from types import MappingProxyType
 from typing import Literal, TypeVar
 
+from codeveto import languages as _languages
+from codeveto import lexers as _lexers
+from codeveto import statements as _statements
+from codeveto import yamlish as _yamlish
+from codeveto.lexers import CommentSpan, LexResult, LineIndex, StringSpan
 from codeveto.model import (
     Changeset,
     FileChange,
@@ -34,6 +39,8 @@ from codeveto.model import (
     deletion_points,
     git_lines,
 )
+from codeveto.statements import Statement
+from codeveto.yamlish import YamlError, YamlResult
 
 __all__ = [
     "REGISTRY",
@@ -396,28 +403,118 @@ class FileContext:
     def old_python_ast_error(self) -> ParseError | None:
         return self._old_python_ast[1]
 
-    # Lexer-backed helpers (SPEC 5.5), implemented in A3.
+    # Lexer-backed helpers (SPEC 5.5). All are new-side and cached.
 
-    @property
-    def spans(self) -> tuple[object, ...]:
-        raise NotImplementedError("lexers arrive in A3")
+    @cached_property
+    def spans(self) -> LexResult:
+        """Lexer output for ``new_text`` (empty for a deletion)."""
+        text = self._change.new_text
+        if text is None:
+            return LexResult()
+        return _lexers.lex(text, self._language, path=self.path)
 
-    @property
+    @cached_property
     def masked_code(self) -> str:
-        raise NotImplementedError("lexers arrive in A3")
+        """``new_text`` with string and comment interiors blanked.
 
-    def comments(self) -> tuple[object, ...]:
-        raise NotImplementedError("lexers arrive in A3")
+        Delimiters and line breaks stay, interpolation code stays visible, and
+        for Vue/Svelte everything outside ``<script>`` blocks is blanked. Same
+        length as ``new_text``, so offsets and line numbers carry over.
+        """
+        text = self._change.new_text
+        return "" if not text else _lexers.mask(text, self.spans)
 
-    def strings(self) -> tuple[object, ...]:
-        raise NotImplementedError("lexers arrive in A3")
+    @cached_property
+    def _flat_spans(self) -> tuple[tuple[StringSpan, ...], tuple[CommentSpan, ...]]:
+        return _lexers.flatten(self.spans)
 
-    def statements(self) -> tuple[object, ...]:
-        raise NotImplementedError("lexers arrive in A3")
+    def comments(self) -> tuple[CommentSpan, ...]:
+        """Every comment span, nested ones (inside interpolations) included, by offset."""
+        return self._flat_spans[1]
+
+    def strings(self) -> tuple[StringSpan, ...]:
+        """Every string span, nested ones included, by offset."""
+        return self._flat_spans[0]
+
+    @cached_property
+    def _statements(self) -> tuple[Statement, ...]:
+        python_ast = self.python_ast if self._language == "python" else None
+        return _statements.split(
+            self._change.new_text,
+            self._language,
+            self.spans,
+            self.masked_code,
+            python_ast=python_ast,
+            path=self.path,
+        )
+
+    def statements(self) -> tuple[Statement, ...]:
+        """Logical statements of the new side (see :mod:`codeveto.statements`)."""
+        return self._statements
+
+    @cached_property
+    def line_index(self) -> LineIndex:
+        """Offset to ``(line, column)`` map for ``new_text`` and span offsets."""
+        return LineIndex(self._change.new_text or "")
+
+    @cached_property
+    def _yaml(self) -> YamlResult | None:
+        text = self._change.new_text
+        return None if text is None else _yamlish.parse(text)
+
+    @cached_property
+    def _old_yaml(self) -> YamlResult | None:
+        text = self._change.old_text
+        return None if text is None else _yamlish.parse(text)
 
     @property
-    def yaml(self) -> object:
-        raise NotImplementedError("lexers arrive in A3")
+    def yaml(self) -> YamlResult | None:
+        """``yamlish`` reading of the new side (``None`` for a deletion).
+
+        Documents with a hard error or an unsupported construct are left out;
+        see ``yaml_error`` and ``YamlResult.unsupported``.
+        """
+        return self._yaml
+
+    @property
+    def yaml_error(self) -> YamlError | None:
+        """The first hard YAML syntax error of the new side, if any."""
+        result = self._yaml
+        return result.errors[0] if result is not None and result.errors else None
+
+    @property
+    def old_yaml(self) -> YamlResult | None:
+        return self._old_yaml
+
+    @property
+    def old_yaml_error(self) -> YamlError | None:
+        result = self._old_yaml
+        return result.errors[0] if result is not None and result.errors else None
+
+    @cached_property
+    def test_regions(self) -> tuple[tuple[int, int], ...]:
+        """1-based inclusive new-side line ranges of in-file test code (Rust, Go)."""
+        if self._language not in ("rust", "go"):
+            return ()
+        return _languages.test_regions(
+            self._language, self._change.new_text, masked=self.masked_code
+        )
+
+    def in_test_region(self, line: int) -> bool:
+        """Is new-side ``line`` inside an in-file test region?"""
+        return any(start <= line <= end for start, end in self.test_regions)
+
+    @cached_property
+    def text_issues(self) -> tuple[str, ...]:
+        """Why the text layer covered this file only partly (lexer, YAML reader).
+
+        Empty when coverage is complete; the engine turns a non-empty value
+        into ``partial`` coverage.
+        """
+        issues = [f"lexer: {issue}" for issue in self.spans.issues] if self.spans.partial else []
+        if self._language == "yaml" and self._yaml is not None:
+            issues.extend(f"yaml: {note}" for note in self._yaml.unsupported)
+        return tuple(issues)
 
 
 class ChangeContext:
