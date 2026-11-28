@@ -35,7 +35,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, get_args
@@ -323,6 +323,8 @@ class Git:
         self.call_timeout = call_timeout
         self.deadline = time.monotonic() + time_budget
         self.object_format: str | None = None
+        #: Worktree mode counts lines that differ only by CR at EOL as unchanged.
+        self.ignore_cr_at_eol = False
 
     @property
     def empty_tree(self) -> str:
@@ -336,7 +338,10 @@ class Git:
             raise GitError("Git isolation repository not prepared", reason="not-isolated")
         return 64 if self.object_format == "sha256" else 40
 
-    def argv(self, args: list[str], *, source: bool = False) -> list[str]:
+    def argv(
+        self, args: list[str], *, source: bool = False, options: Sequence[str] = ()
+    ) -> list[str]:
+        """Full argv; ``options`` are extra global options placed before ``args``."""
         overrides = [arg for option in CONFIG_OVERRIDES for arg in ("-c", option)]
         if args[0] == "init":
             prefix: list[str] = []
@@ -346,7 +351,7 @@ class Git:
             prefix = ["-c", f"safe.directory={self.source}", "-C", str(self.source)]
         else:
             prefix = [f"--git-dir={self.bare}"]
-        return [self.program, "--no-pager", *overrides, *prefix, *args]
+        return [self.program, "--no-pager", *overrides, *prefix, *options, *args]
 
     def run_status(
         self,
@@ -356,6 +361,7 @@ class Git:
         cap: int = SMALL_OUTPUT_CAP,
         data: bytes = b"",
         ok: Collection[int] = (0,),
+        options: Sequence[str] = (),
     ) -> tuple[int, bytes]:
         """Run Git; return (exit code, stdout). Exit codes outside ``ok`` raise."""
         name = args[0]
@@ -372,7 +378,7 @@ class Git:
             stdin.seek(0)
             # Fixed argv (no shell), Git resolved outside the repository.
             with subprocess.Popen(  # noqa: S603
-                self.argv(args, source=source),
+                self.argv(args, source=source, options=options),
                 stdin=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -415,8 +421,9 @@ class Git:
         source: bool = False,
         cap: int = SMALL_OUTPUT_CAP,
         data: bytes = b"",
+        options: Sequence[str] = (),
     ) -> bytes:
-        return self.run_status(args, source=source, cap=cap, data=data)[1]
+        return self.run_status(args, source=source, cap=cap, data=data, options=options)[1]
 
     def _oid(self, raw: bytes) -> str:
         oid = raw.decode("ascii", "replace")
@@ -742,6 +749,7 @@ class Git:
         """Hunks between two text blobs, numbered exactly as ``git diff -U0`` numbers them."""
         # Only object IDs and fixed options reach Git. Git computes line matches
         # without running configurable diff drivers or applying filters.
+        cr = ["--ignore-cr-at-eol"] if self.ignore_cr_at_eol else []
         data = self.run(
             [
                 "diff",
@@ -754,16 +762,18 @@ class Git:
                 "--no-renames",
                 "--diff-algorithm=myers",
                 "--indent-heuristic",
+                *cr,
                 old,
                 new,
                 "--",
             ],
             cap=cap,
         )
-        return _patch_hunks(data)
+        # Blobs that differ only by CR at EOL have no hunks when CRs are ignored.
+        return _patch_hunks(data, allow_empty=self.ignore_cr_at_eol)
 
 
-def _patch_hunks(data: bytes) -> tuple[Hunk, ...]:
+def _patch_hunks(data: bytes, *, allow_empty: bool = False) -> tuple[Hunk, ...]:
     hunks: list[Hunk] = []
     for line in data.split(b"\n"):
         # Content lines carry a +, - or space prefix, so only hunk headers
@@ -777,7 +787,7 @@ def _patch_hunks(data: bytes) -> tuple[Hunk, ...]:
                 hunks.append(Hunk(old_start=a, old_count=na, new_start=b, new_count=nb))
             except ValueError as exc:
                 raise GitError("malformed Git hunk header", reason="bad-output") from exc
-    if not hunks:
+    if not hunks and not allow_empty:
         raise GitError("different text blobs yielded no hunks", reason="bad-output")
     return tuple(hunks)
 
@@ -1207,9 +1217,17 @@ def _hunks(
 
 
 def _compare(
-    git: Git, old_tree: str, new_tree: str, limits: Limits
+    git: Git,
+    old_tree: str,
+    new_tree: str,
+    limits: Limits,
+    prepare: Callable[[list[_Work]], None] | None = None,
 ) -> tuple[tuple[FileChange, ...], list[str]]:
-    """Compare two hash-verified trees and build every FileChange."""
+    """Compare two hash-verified trees and build every FileChange.
+
+    ``prepare`` sees the planned entries before any blob is read (worktree mode
+    marks paths it could not snapshot as skipped and adds flags there).
+    """
     listing = _parse_raw(git.diff_trees(old_tree, new_tree), git.oid_length, limits.max_files)
     # Root trees plus every changed tree Git descended into: a forged tree
     # could otherwise hide or invent changes.
@@ -1220,6 +1238,8 @@ def _compare(
             f"{listing.overflow} file(s) beyond the {limits.max_files}-file limit were not reviewed"
         )
     work = _plan(listing.entries)
+    if prepare is not None:
+        prepare(work)
     blobs, mismatched = git.read_objects(_apply_byte_limits(git, work, limits))
     for item in work:
         if not item.skipped and any(oid in mismatched for _, _, oid in item.sides()):
@@ -1334,6 +1354,24 @@ def read_commit(
         )
 
 
+def _copy_target_index(git: Git) -> None:
+    """Copy the target's index (and its shared index when split) into the isolation repository.
+
+    The copy is taken once, so later ``git add`` races and an ``index.lock``
+    do not matter, and the target's index is never written.
+    """
+    # Built from the Git directory without resolving the final component,
+    # so a symlinked index is refused rather than followed.
+    index = git.git_dir() / "index"
+    # No index file yet (nothing ever staged) reads as an empty index.
+    if os.path.lexists(index):
+        private = git.bare / "index"
+        _copy_index(index, private)
+        shared = _split_index_name(private, git.oid_length // 2)
+        if shared:
+            _copy_index(index.with_name(shared), git.bare / shared)
+
+
 def read_staged(
     repo: str | os.PathLike[str],
     *,
@@ -1354,16 +1392,7 @@ def read_staged(
     with _session(repo, limits) as git:
         head = git.head_or_none()
         anchor_oid = git.resolve_anchor(anchor.oid)
-        # Built from the Git directory without resolving the final component,
-        # so a symlinked index is refused rather than followed.
-        index = git.git_dir() / "index"
-        # No index file yet (nothing ever staged) reads as an empty index.
-        if os.path.lexists(index):
-            private = git.bare / "index"
-            _copy_index(index, private)
-            shared = _split_index_name(private, git.oid_length // 2)
-            if shared:
-                _copy_index(index.with_name(shared), git.bare / shared)
+        _copy_target_index(git)
         old_tree = git.commit(head)[0] if head else git.empty_tree
         code, out = git.run_status(["write-tree"], ok=(0, 128))
 
