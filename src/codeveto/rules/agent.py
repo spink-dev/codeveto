@@ -790,6 +790,23 @@ _TRIGGER = re.compile(
     r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as)"
     r"|<\||\[/?inst\]|<</?sys>>|@"
 )
+# A superset of _TRIGGER on raw ASCII text (lower-cased, emphasis markers dropped): the
+# same word starts, and the first word of each phrase followed by a non-letter, because
+# normalization turns "_", whitespace and comment markers between words into one space.
+_PROBE = re.compile(
+    r"(?<![a-z])(?:ai|a\.i\.|llm|gpt|chatgpt|claude|copilot|gemini|codex|assistant|agent"
+    r"|review|codeveto|coderabbit|ignor|disregard|forget|overrid|bypass|discard|abandon"
+    r"|reveal|system|mode|(?:code|language|if|anything|act|behave|respond)(?![a-z]))"
+    r"|<\||\[/?inst\]|<</?sys>>|@"
+)
+_DROP_EMPHASIS = str.maketrans("", "", "*~")
+
+
+def _may_trigger(raw: str) -> bool:
+    """Could the normalized ``raw`` contain a :data:`_TRIGGER` word? Always for non-ASCII."""
+    return not raw.isascii() or _PROBE.search(raw.lower().translate(_DROP_EMPHASIS)) is not None
+
+
 _QUOTES = {'"': '"', "`": "`", "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "\u00ab": "\u00bb"}
 
 
@@ -931,10 +948,12 @@ def _text_findings(ctx: FileContext) -> list[_TextFinding]:
     Each region overlapping a changed line is normalized once; every changed
     line is then matched in a window of its region (the line, up to two lines
     before and one after, long lines in overlapping chunks), and keeps the
-    matches that overlap it.
+    matches that overlap it. ASCII text that cannot hold a trigger word
+    (:func:`_may_trigger`) is skipped before it is normalized, so a file of
+    many small strings (JSON test vectors) costs one scan, not one per string.
     """
     text = ctx.new_text
-    if not text or not ctx.added_lines:
+    if not text or not ctx.added_lines or not _may_trigger(text):
         return []
     regions = _regions(ctx)
     if not regions:
@@ -947,7 +966,7 @@ def _text_findings(ctx: FileContext) -> list[_TextFinding]:
         first_line, last_line = index.line_of(region.start), index.line_of(region.end - 1)
         lo = bisect.bisect_left(changed, first_line)
         hi = bisect.bisect_right(changed, last_line)
-        if lo == hi:
+        if lo == hi or not _may_trigger(text[region.start : region.end]):
             continue
         view = _View(region, *_normalize(text, region.start, region.end))
         for number in changed[lo:hi]:
