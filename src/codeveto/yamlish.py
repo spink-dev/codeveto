@@ -503,12 +503,21 @@ class _Parser:
         (after ``key: ``) or ``doc`` (after ``--- ``).
         """
         row = self.lines[li]
+        if self.alias_has_colon(row, col):
+            raise self.unsupported_at(li, "alias name containing ':'")
         if self.key_line(row, col):
             if ctx in ("value", "doc"):
                 raise self.error_at(li, "key-in-value", "mapping key where a value is required")
             # Properties on the first key's line belong to that key.
             return self.block_map(li, col, props)
-        props, col = self.properties(row, col, li, props, " \t")
+        try:
+            props, col = self.properties(row, col, li, props, " \t")
+        except _Stop:
+            # "&map" alone on a line, then "&key [a, b]: v": the first anchor
+            # belongs to a mapping whose key is a flow collection.
+            if props != (None, None):
+                self.flow_key_ahead(li, col)
+            raise
         tag, anchor = props
         if self.rest_empty(row, col):
             self.i = li + 1
@@ -560,6 +569,35 @@ class _Parser:
             self.i = end_li + 1
             return scalar
         return self.plain(li, col, parent, props)
+
+    def flow_key_ahead(self, li: int, col: int) -> None:
+        """Report a flow collection used as a mapping key after the properties at ``col``."""
+        _, col = self.properties(self.lines[li], col, li, (None, None), " \t")
+        if not self.lines[li].startswith(("[", "{"), col):
+            return
+        _, end_li, end_col = self.flow(li, col, (None, None))
+        tail = self.lines[end_li]
+        rest = self.skip_space(tail, end_col)
+        if rest < len(tail) and tail[rest] == ":":
+            raise self.unsupported_at(end_li, "flow collection used as a mapping key")
+
+    @classmethod
+    def alias_has_colon(cls, row: str, col: int) -> bool:
+        """Is the node at ``col`` an alias whose name holds ``:`` (``*a:``)?
+
+        YAML reads the ``:`` as part of the name; libyaml-based parsers read
+        it as a key indicator, so the reader cannot tell what the line means.
+        """
+        while col < len(row) and row[col] in "&!":
+            while col < len(row) and row[col] not in " \t":
+                col += 1
+            col = cls.skip_space(row, col)
+        if not row.startswith("*", col):
+            return False
+        stop = col + 1
+        while stop < len(row) and row[stop] not in " \t,[]{}":
+            stop += 1
+        return ":" in row[col + 1 : stop]
 
     def key_line(self, row: str, col: int) -> bool:
         """Does ``row`` hold an implicit mapping key starting at ``col``?"""
@@ -626,6 +664,8 @@ class _Parser:
                 raise self.unsupported_at(li, "multi-line implicit key")
             colon = self.skip_space(row, end_col)
         elif c == "*":
+            if self.alias_has_colon(row, col):
+                raise self.unsupported_at(li, "alias name containing ':'")
             stop = col + 1
             while stop < len(row) and row[stop] not in " \t:":
                 stop += 1

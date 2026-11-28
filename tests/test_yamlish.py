@@ -477,6 +477,55 @@ def test_unsupported_constructs_are_notes_not_errors(text: str, what: str | None
     assert what in unsupported(text)
 
 
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        # YAML test suite 2SXE: the alias is named "a:".
+        ("&a: key: &a value\nfoo:\n  *a:\n", 3),
+        ("&a: key: &a value\nfoo: *a:\n", 2),
+        ("- &a: x\n- *a:\n", 2),
+        ("x: 1\n*a: 2\n", 2),
+        ("*a:b: v\n", 1),
+    ],
+)
+def test_alias_name_with_a_colon_is_unsupported_not_an_error(text: str, line: int) -> None:
+    assert unsupported(text) == f"line {line}: alias name containing ':'"
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        # YAML test suite: "&mapping" belongs to the mapping, "&key" to its flow key.
+        ("---\n&mapping\n&key [ &item a, b, c ]: value\n", 3),
+        ("&m\n&k {a: 1}: v\n", 2),
+        ("!!map\n!k [a]: v\n", 2),
+        ("x: &m\n  &k [a,\n    b]: v\n", 3),
+    ],
+)
+def test_flow_key_after_properties_on_their_own_line_is_unsupported(text: str, line: int) -> None:
+    assert unsupported(text) == f"line {line}: flow collection used as a mapping key"
+
+
+@pytest.mark.parametrize(
+    ("text", "line", "code"),
+    [
+        ("foo: *a : x\n", 1, "key-in-value"),
+        ("&m\n&k [a, b]\n", 2, "properties"),
+        ("&a &b [a]: v\n", 1, "properties"),
+        ("top: &n\n  &v val\n", 2, "properties"),
+        ("&m\n&k [a, b\n", 2, "unterminated-flow"),
+    ],
+)
+def test_neighbours_of_the_unsupported_constructs_stay_errors(
+    text: str, line: int, code: str
+) -> None:
+    assert error(text) == (line, code)
+
+
+def test_aliases_without_a_colon_still_parse() -> None:
+    assert value("a: &x 1\nb: *x\n*x : 2\n") == {"a": "1", "b": "*x", "*x": "2"}
+
+
 def test_unsupported_note_names_the_line() -> None:
     assert unsupported("a: 1\nb: 2\n? c\n").startswith("line 3:")
 

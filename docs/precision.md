@@ -614,11 +614,11 @@ event or rule failure occurs (the slowest case today:
   the rule is for.
 - **sql**: the rules read SQL in other languages' strings; a deliberate
   whole-table `DELETE` or `UPDATE` there is an error.
-- **config**: `yamlish` rejects two valid but rare YAML constructs (an alias
-  name containing `:` and a flow sequence used as an implicit key), so
-  `config/invalid-yaml` reports them outside fixtures (seen only in the YAML
-  test suite); a fix belongs in `yamlish.py`. A JSON stream in a manifest is
-  still an error.
+- **config**: `yamlish` does not read two valid but rare YAML constructs (an
+  alias name containing `:` and a flow collection used as an implicit key
+  after properties on their own line; seen only in the YAML test suite), so
+  such a file is `partial`, not a `config/invalid-yaml` error. A JSON stream
+  in a manifest is still an error.
 - **hygiene**: native binaries are errors wherever they are (one per file:
   7,988 in the module cache). `hygiene/todo-added` gives 1.4 notes per 1,000
   lines in the Cargo registry.
