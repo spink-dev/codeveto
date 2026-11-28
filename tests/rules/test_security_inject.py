@@ -693,6 +693,14 @@ def test_a_sink_call_that_cannot_be_read_makes_the_file_partial() -> None:
     assert _partial(result)
 
 
+def test_promise_all_is_no_sql_sink_even_when_it_cannot_be_read() -> None:
+    # The empty arrow body ends the statement inside the call (astro-island.js).
+    body = "([load(), x ? load(x) : Promise.resolve({ default: () => () => {} })]);\n}\n"
+    text = "async function f(db, x) {\n  const [a, b] = await Promise.all" + body
+    assert not _partial(_review("src/island.js", text))
+    assert _partial(_review("src/island.js", text.replace("Promise.all", "db.all")))
+
+
 def test_a_callback_inside_the_last_argument_is_read_up_to_the_callback() -> None:
     text = CP + "function f(name) {\n  cp.exec(build(name, () => {\n    done();\n  }));\n}\n"
     result = _review("src/x.js", text)

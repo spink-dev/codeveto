@@ -1582,6 +1582,10 @@ def _binding_text(f: _File, pieces: list[_Piece]) -> str:
     return f.view(p.stmt).text[p.start : p.end]
 
 
+_PROMISE_RECEIVER = re.compile(r"(?<![\w$.])Promise\s{0,4}\Z")
+"""``Promise.all(...)`` takes promises, not SQL (sqlite's ``db.all(sql)`` does)."""
+
+
 def _sql_text(f: _File) -> Iterator[Hit]:
     sink = _SQL_SINKS[f.lang]
     fragment = _SQL_FRAGMENT_SINKS.get(f.lang)
@@ -1599,6 +1603,10 @@ def _sql_text(f: _File) -> Iterator[Hit]:
         for m, is_fragment in matches:
             group = 1 if m.group(1) else 2
             name = m.group(group)
+            if name == "all" and _PROMISE_RECEIVER.search(
+                stmt.masked, max(0, m.start() - 40), m.start()
+            ):
+                continue
             parsed = _call_args(f, view, m.end() - 1, strict=touched)
             if parsed is None:
                 continue
