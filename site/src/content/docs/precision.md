@@ -32,6 +32,34 @@ On Apple silicon with Python 3.14, CodeVeto reviewed between about 8,000 and 39,
 
 The audit also reviewed the worst input the intake limits allow, about 30 MiB of string-dense JSON. Two agent rules ran out of time on it, so the rules gained a cheap prefilter. The same review now finishes in 22 seconds with no budget event, and an 8 MiB version of it is part of the benchmark suite.
 
+## 0.2.0 languages
+
+The languages added in 0.2.0 were audited the same way, on shallow clones of 50 well-known open-source projects (among them Guava, okhttp, curl, Redis, Swift NIO, WordPress, Rails, Elixir and dbatools) and local trees such as the macOS SDK headers and the system Perl: 9.5 million changed lines in the new languages. Every error was triaged by hand, and a lexer may leave at most 0.5% of a language's files `partial`. The write-up in [`docs/precision.md`](https://github.com/spink-dev/codeveto/blob/main/docs/precision.md#020-languages) lists every corpus with its commit and every triaged error.
+
+| Language | Changed lines | Errors after triage | Partial rate |
+| --- | ---: | ---: | ---: |
+| C | 1.47 M | 10 | 0.00% |
+| C++ | 0.32 M | 0 | 0.00% |
+| Objective-C | 0.04 M | 0 | 0.00% |
+| Java | 1.40 M | 7 | 0.03% |
+| Kotlin | 0.31 M | 8 | 0.04% |
+| C# | 0.41 M | 0 | 0.00% |
+| Scala | 0.23 M | 3 | 0.11% |
+| Groovy | 0.07 M | 0 | 0.00% |
+| Swift | 0.30 M | 0 | 0.00% |
+| Dart | 0.10 M | 2 | 0.00% |
+| PHP | 1.44 M | 16 | 0.00% |
+| Ruby | 1.06 M | 69 | 0.02% |
+| Perl | 0.76 M | 58 | 0.11% |
+| Lua | 0.61 M | 55 | 0.00% |
+| R | 0.13 M | 1 | 0.00% |
+| Elixir | 0.35 M | 24 | 0.00% |
+| PowerShell | 0.43 M | 97 | 0.00% |
+| HCL | 0.04 M | 1 | 0.00% |
+| Kubernetes YAML | 0.02 M | 19 | 5.42% |
+
+Every remaining error in these languages is a true positive or the pattern a rule exists for, such as shell commands built from variables, interpolated SQL, `eval` and committed test keys. The Kubernetes rate is above the bar only because of Go templates: 18 of its 23 partial files are Helm chart templates, which are not YAML and are reported `partial` on purpose. The trees reviewed at 22,800 to 36,900 changed lines per second per process with no budget event, and the slowest rule in any one review took 3.8 seconds against its 10-second budget.
+
 ## Guarantees that the tests enforce
 
 - **Error rules stay quiet on clean code.** Every rule runs over CodeVeto's corpus of realistic clean code in every supported language, and no finding may have error severity.
