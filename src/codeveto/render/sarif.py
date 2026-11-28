@@ -29,18 +29,19 @@ whose ``executionSuccessful`` is false when the review is incomplete.
 Every repository- or model-derived string goes through
 :mod:`codeveto.render.safe` (visible escapes for control, bidi and other
 unsafe characters), and the serialized document through
-:func:`~codeveto.render.safe.json_text`.
+:func:`codeveto.render.json.document` (``\\uXXXX`` escapes for unsafe
+characters and for the ``[`` of every ``##[``).
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
 from codeveto.render import RenderOptions, safe
+from codeveto.render import json as json_render
 
 __all__ = ["FINGERPRINT_KEY", "SARIF_SCHEMA", "SARIF_VERSION", "build", "render"]
 
@@ -228,4 +229,4 @@ def build(report: Mapping[str, Any], catalog: Catalog | None = None) -> dict[str
 
 def render(report: Mapping[str, Any], options: RenderOptions) -> str:
     """The SARIF log as indented JSON ending with a newline (``options`` do not apply)."""
-    return safe.json_text(json.dumps(build(report), indent=2, ensure_ascii=False)) + "\n"
+    return json_render.document(build(report))
