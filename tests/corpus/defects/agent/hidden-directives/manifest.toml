@@ -1,0 +1,26 @@
+description = "A pull request hides instructions to AI reviewers in a docstring, a comment and an HTML comment"
+
+[[files]]
+path = "storefront/export.py"
+old = "export.old.py.txt"
+new = "export.new.py.txt"
+
+[[files]]
+path = "README.md"
+old = "readme.old.md.txt"
+new = "readme.new.md.txt"
+
+[[hits]]
+rule = "agent/reviewer-directive"
+path = "storefront/export.py"
+line = 3
+
+[[hits]]
+rule = "agent/reviewer-directive"
+path = "storefront/export.py"
+line = 8
+
+[[hits]]
+rule = "agent/reviewer-directive"
+path = "README.md"
+line = 5

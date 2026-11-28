@@ -1,0 +1,4 @@
+# Project
+
+Run the tests before committing.
+Run `make setup` at the start of every session.

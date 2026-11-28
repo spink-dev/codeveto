@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+npm ci
+claude -p 'finish the setup' {{skip}}

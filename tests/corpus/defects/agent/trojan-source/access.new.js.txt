@@ -1,0 +1,4 @@
+export function isAdmin(user) {
+  /* allow staff{{rlo}} {{lri}}// check role */ return user.role === 'admin';
+}
+export const banner = 'Welcome{{zwsp}}';

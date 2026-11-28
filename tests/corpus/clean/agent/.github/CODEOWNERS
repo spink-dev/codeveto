@@ -1,0 +1,5 @@
+# Owners review every change below their paths.
+*                   @storefront/maintainers
+/.github/           @storefront/platform
+/.codeveto.toml     @storefront/platform
+/storefront/payments/ @storefront/payments

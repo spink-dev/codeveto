@@ -1,0 +1,7 @@
+fail_on = "error"
+
+[rules]
+enable = ["python/print-call"]
+
+[ai]
+required = true

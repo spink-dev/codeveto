@@ -1,0 +1,56 @@
+description = "One pull request weakens the CodeVeto config, the workflow that runs it and what reviewers see"
+
+[[files]]
+path = ".codeveto.toml"
+old = "codeveto.old.toml.txt"
+new = "codeveto.new.toml.txt"
+
+[[files]]
+path = ".github/workflows/codeveto.yml"
+old = "workflow.old.yml.txt"
+new = "workflow.new.yml.txt"
+
+[[files]]
+path = ".gitattributes"
+old = "attributes.old.txt"
+new = "attributes.new.txt"
+
+[[hits]]
+rule = "agent/reviewer-config-changed"
+path = ".codeveto.toml"
+line = 5
+
+[[hits]]
+rule = "agent/reviewer-config-weakened"
+path = ".codeveto.toml"
+line = 5
+
+[[hits]]
+rule = "agent/reviewer-config-weakened"
+path = ".codeveto.toml"
+line = 8
+
+[[hits]]
+rule = "agent/codeveto-workflow-changed"
+path = ".github/workflows/codeveto.yml"
+line = 4
+
+[[hits]]
+rule = "agent/codeveto-workflow-changed"
+path = ".github/workflows/codeveto.yml"
+line = 15
+
+[[hits]]
+rule = "agent/codeveto-workflow-changed"
+path = ".github/workflows/codeveto.yml"
+line = 18
+
+[[hits]]
+rule = "agent/gitattributes-changed"
+path = ".gitattributes"
+line = 2
+
+[[hits]]
+rule = "agent/gitattributes-changed"
+path = ".gitattributes"
+line = 3

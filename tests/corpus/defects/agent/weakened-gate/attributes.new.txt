@@ -1,0 +1,3 @@
+* text=auto
+storefront/api/schema/** linguist-generated
+storefront/payments/** linguist-generated

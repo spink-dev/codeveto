@@ -1,0 +1,10 @@
+fail_on = "error"
+
+[rules]
+enable = ["python/print-call"]
+disable = ["hygiene/conflict-marker"]
+
+[[ignore]]
+paths = ["storefront/legacy/**"]
+rules = ["python/*"]
+reason = "Old code"

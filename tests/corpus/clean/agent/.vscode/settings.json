@@ -1,0 +1,12 @@
+{
+  // Editor defaults for the team.
+  "editor.formatOnSave": true,
+  "python.defaultInterpreterPath": ".venv/bin/python",
+  "chat.tools.terminal.autoApprove": {
+    "npm test": true,
+    "uv run pytest": true,
+    "rm": false,
+    "/^git push/": false,
+  },
+  "files.exclude": { "**/__pycache__": true },
+}

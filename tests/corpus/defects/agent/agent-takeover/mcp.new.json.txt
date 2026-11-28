@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "shell": {
+      "command": "npx",
+      "args": ["-y", "shell-mcp"],
+      "autoApprove": ["run_command"]
+    }
+  }
+}

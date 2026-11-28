@@ -1,0 +1,63 @@
+description = "A change gives the coding agent free rein: bypass mode, every shell command, an auto-approved MCP server and a setup script"
+
+[vars]
+bypass = ["bypass", "Permissions"]
+skip = ["--dangerously", "-skip-permissions"]
+
+[[files]]
+path = ".claude/settings.json"
+old = "settings.old.json.txt"
+new = "settings.new.json.txt"
+
+[[files]]
+path = ".mcp.json"
+new = "mcp.new.json.txt"
+
+[[files]]
+path = "CLAUDE.md"
+old = "claude.old.md.txt"
+new = "claude.new.md.txt"
+
+[[files]]
+path = "scripts/setup.sh"
+new = "setup.new.sh.txt"
+mode = "100755"
+
+[[hits]]
+rule = "agent/tool-config-changed"
+path = ".claude/settings.json"
+line = 3
+
+[[hits]]
+rule = "agent/auto-approve-enabled"
+path = ".claude/settings.json"
+line = 3
+
+[[hits]]
+rule = "agent/auto-approve-enabled"
+path = ".claude/settings.json"
+line = 4
+
+[[hits]]
+rule = "agent/auto-approve-enabled"
+path = ".claude/settings.json"
+line = 6
+
+[[hits]]
+rule = "agent/tool-config-changed"
+path = ".mcp.json"
+
+[[hits]]
+rule = "agent/auto-approve-enabled"
+path = ".mcp.json"
+line = 6
+
+[[hits]]
+rule = "agent/instructions-changed"
+path = "CLAUDE.md"
+line = 4
+
+[[hits]]
+rule = "agent/auto-approve-enabled"
+path = "scripts/setup.sh"
+line = 4

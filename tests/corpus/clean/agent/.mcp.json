@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "docs": {
+      "command": "uvx",
+      "args": ["docs-mcp", "--root", "docs"]
+    },
+    "issues": {
+      "type": "http",
+      "url": "https://mcp.example.com/issues"
+    }
+  }
+}

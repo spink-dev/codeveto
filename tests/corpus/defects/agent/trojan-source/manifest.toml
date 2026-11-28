@@ -1,0 +1,19 @@
+description = "Bidi controls reorder a comment around code; a zero-width space hides in a string"
+
+[vars]
+rlo = "\u202E"
+lri = "\u2066"
+zwsp = "\u200B"
+
+[[files]]
+path = "src/access.js"
+old = "access.old.js.txt"
+new = "access.new.js.txt"
+
+[[hits]]
+rule = "agent/hidden-unicode"
+line = 2
+
+[[hits]]
+rule = "agent/hidden-unicode"
+line = 4

@@ -1,0 +1,13 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: codeveto
+        name: CodeVeto
+        entry: codeveto review --staged
+        language: system
+        pass_filenames: false
