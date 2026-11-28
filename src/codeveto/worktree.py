@@ -2,7 +2,10 @@
 
 This is the default local mode. It covers commits since the anchor plus staged,
 unstaged and untracked changes, and it never writes the target's index, refs or
-working tree.
+working tree. The one write that reaches the target's ``.git`` is Git's own
+object freshening: storing a blob that already exists in the target's object
+store (through the isolation repository's alternate) may update that loose
+object's or pack's modification time. No object, ref or file content changes.
 
 How the snapshot is built
 -------------------------
@@ -16,26 +19,31 @@ How the snapshot is built
    ``info/exclude`` and global excludes are never used for exclusion: the only
    rules are the anchor revision's ``.gitignore`` blobs (read from hash-verified
    trees), combined by :func:`anchor_excludes` into one exclude file passed with
-   ``--exclude-from``. At most ``max_files`` untracked paths are taken.
+   ``--exclude-from``. At most ``max_files`` untracked paths are taken. Any
+   warning Git prints while listing (an unreadable directory, a path too long
+   to open) becomes an issue with a count; its text is never shown.
 3. **Every path is read safely** below a directory descriptor of the top-level
    directory, one component at a time: directories with
    ``O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK``, files after an ``lstat`` with
    ``O_NOFOLLOW|O_NONBLOCK`` and an ``fstat`` that must show the same regular
    file. Symlinks are recorded with their ``readlinkat`` target and never
-   followed; a symlinked parent directory is never traversed; FIFOs, sockets
-   and devices are reported and never opened (Git never lists them as
-   untracked, so only a tracked path can turn into one). A file is read up to
-   ``max_file_bytes + 1`` bytes; a larger untracked file is not read at all,
-   and a larger *tracked* file is hashed in fixed-size chunks (nothing kept,
-   bounded by the time budget) only to learn whether it still matches the
-   index. A file that changes while it is read is reported.
+   followed; a symlinked parent directory is never traversed; a tracked path
+   that became a FIFO, socket or device is reported and never opened. Git does
+   not list special files as untracked (nor can it commit them), so untracked
+   FIFOs and sockets are not reported. A file is read up to
+   ``max_file_bytes + 1`` bytes. A larger untracked file is not read at all;
+   a larger tracked file is compared with the index by size first and hashed
+   in fixed-size chunks (nothing kept) only when the sizes are equal, at most
+   :data:`HASH_BUDGET_FACTOR` times ``max_total_bytes`` in all; past that it
+   is skipped as ``max-file-bytes``. A file that changes while it is read is
+   reported.
 4. **Changed content is stored** as blobs in the private repository only
    (``hash-object -w --no-filters`` over private copies, so the target's
    attributes, filters and ``core.autocrlf`` never apply). A private index of
    every path is written as a tree, with modes from ``fstat`` (``100755`` when
    the owner may execute, ``120000`` for symlinks, gitlinks kept from the
-   index). Content that differs from the index only by CR before LF keeps the
-   index blob.
+   index). Content that differs from the index only by one CR before each LF
+   (where ``--ignore-cr-at-eol`` sees no change) keeps the index blob.
 5. **The anchor tree and the private tree are compared** with the range-mode
    machinery (renames, kinds, flags, limits, verification), with
    ``--ignore-cr-at-eol`` for hunks; line numbers still follow Git.
@@ -46,7 +54,25 @@ symlinked parents, unsupported names, content over a limit) are marked
 comparison has no FileChange for them. Untracked files that the target's
 current ignore rules (working-tree ``.gitignore`` files and ``info/exclude``)
 would hide but the anchor's rules do not are reviewed and flagged
-``ignored-locally``.
+``ignored-locally``; when one of those ``.gitignore`` files is not a regular
+file (a FIFO would stall Git), the flags are not computed and an issue says so.
+
+Content the working tree does not show (SPEC 5.1)
+-------------------------------------------------
+
+* **Staged content**: the review covers the working-tree version of each path.
+  When a path's staged blob has lines that are in neither the anchor's nor the
+  working-tree version (staged, then edited or reverted on disk, or hidden by
+  skip-worktree or assume-unchanged), ``git commit`` would record content this
+  review did not see, so an issue asks for a ``--staged`` review as well.
+  Lines are compared as a set after removing one CR before LF; ordinary
+  partial staging (staged lines that are all on disk) raises nothing.
+* **Submodules**: a gitlink is kept from the index and its files are never
+  reviewed. An issue says so when the directory holds files and has no
+  ``.git`` entry, when the gitlink is new or changed since the anchor and the
+  directory holds files, or when something other than a directory stands at
+  the path. An empty directory (a submodule that is not checked out) or an
+  absent one is fine.
 
 Combined exclude file
 ---------------------
@@ -69,12 +95,17 @@ re-included. :func:`anchor_excludes` reproduces this in one root-level file:
   earlier one exactly where Git's per-directory precedence would. Git's own
   traversal still refuses to descend into excluded directories.
 * Every pattern line ends in CR LF, so Git strips exactly that CR and a pattern
-  ending in a literal CR survives. A ``.gitignore`` whose path is not a valid
-  review path (control or format characters, invalid UTF-8) is not applied,
-  which can only make the review cover more files.
+  ending in a literal CR survives. Directory names with control, format or
+  non-UTF-8 bytes are applied like any other; only a name containing LF cannot
+  be written as a pattern line, and its ignore file raises an issue instead
+  (dropping it could hide files its ``!`` patterns re-include).
 
 ``core.ignorecase`` is forced off for listing and checking, so patterns match
 case-sensitively on every platform (SPEC 5.4).
+
+The top level must be the nearest directory, at or above the reviewed path,
+that holds the repository's ``.git`` entry: repository config such as
+``core.worktree`` can never widen the review to another directory.
 
 Windows: descriptor-relative opens are POSIX only, so :func:`read_worktree`
 raises :class:`GitError` (reason ``unsupported-platform``) there; staged and
@@ -89,19 +120,24 @@ import os
 import re
 import secrets
 import stat
+import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
 
 from codeveto import git as gitmod
 from codeveto.anchor import anchor_commit
 from codeveto.git import DEFAULT_LIMITS, MAX_RAW_BYTES, Anchor, Git, GitError, Limits
 from codeveto.model import Changeset
 
-__all__ = ["FLAG_IGNORED_LOCALLY", "anchor_excludes", "read_worktree"]
+__all__ = ["FLAG_IGNORED_LOCALLY", "HASH_BUDGET_FACTOR", "anchor_excludes", "read_worktree"]
 
 FLAG_IGNORED_LOCALLY = "ignored-locally"
+#: Large tracked files are hashed (to compare with the index) up to this many
+#: times ``max_total_bytes`` in all: 1 GiB with the default limits.
+HASH_BUDGET_FACTOR = 32
 
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -115,6 +151,7 @@ _SUPPORTED = (
     os.name == "posix"
     and bool(_O_NOFOLLOW and _O_DIRECTORY)
     and {os.open, os.stat, os.readlink} <= os.supports_dir_fd
+    and os.scandir in os.supports_fd
 )
 
 _CHUNK = 256 * 1024
@@ -132,18 +169,20 @@ _read = os.read
 _now = time.monotonic
 
 
-# --- the anchor's ignore rules ----------------------------------------------------
+# --- the anchor's tree and ignore rules ------------------------------------------------
 
 
 def anchor_excludes(files: Iterable[tuple[bytes, bytes]]) -> bytes:
     """Combine ``.gitignore`` blobs into one root-level exclude file.
 
     ``files`` holds ``(directory, content)`` pairs; ``directory`` is ``b""``
-    for the top level or a path ending in ``/``. See the module docstring for
-    the rewriting rules.
+    for the top level or a path ending in ``/`` without LF. See the module
+    docstring for the rewriting rules.
     """
     out = bytearray()
     for directory, content in sorted(files, key=lambda f: (f[0].count(b"/"), f[0])):
+        if b"\n" in directory:
+            raise ValueError("an ignore file's directory cannot contain LF")
         prefix = _glob_escape(directory.removesuffix(b"/"))
         for pattern in _patterns(content):
             rebased = _rebase(pattern, prefix)
@@ -224,13 +263,19 @@ def _tree_entries(body: bytes, width: int) -> Iterator[tuple[bytes, bytes, str]]
         pos = nul + 1 + width
 
 
-def _anchor_ignore_files(
-    git: Git, tree: str, limits: Limits
-) -> tuple[list[tuple[bytes, bytes]], list[str]]:
-    """The anchor's ``.gitignore`` blobs as (directory, content), from verified trees."""
+@dataclass(slots=True)
+class _AnchorTree:
+    #: Every non-tree entry: path -> (mode, oid).
+    entries: dict[bytes, tuple[str, str]] = field(default_factory=dict)
+    #: (directory, blob oid) of each regular ``.gitignore``.
+    ignores: list[tuple[bytes, str]] = field(default_factory=list)
+
+
+def _anchor_listing(git: Git, tree: str) -> _AnchorTree:
+    """Walk the anchor's trees, each one hash-verified, breadth first."""
     width = git.oid_length // 2
+    listing = _AnchorTree()
     level: list[tuple[bytes, str]] = [(b"", tree)]
-    found: list[tuple[bytes, str]] = []
     budget = MAX_RAW_BYTES
     while level:
         trees = git.verified(sorted({oid for _, oid in level}), "tree", budget)
@@ -240,20 +285,32 @@ def _anchor_ignore_files(
             for mode, name, child in _tree_entries(trees[oid], width):
                 if mode == b"40000":
                     below.append((prefix + name + b"/", child))
-                elif name == b".gitignore" and mode in (b"100644", b"100755"):
-                    found.append((prefix, child))
+                    continue
+                listing.entries[prefix + name] = (mode.decode("ascii", "replace"), child)
+                if name == b".gitignore" and mode in (b"100644", b"100755"):
+                    listing.ignores.append((prefix, child))
         level = below
+    return listing
+
+
+def _anchor_ignore_files(
+    git: Git, found: list[tuple[bytes, str]], limits: Limits
+) -> tuple[list[tuple[bytes, bytes]], list[str]]:
+    """The anchor's ``.gitignore`` blobs as (directory, content), hash-verified."""
     issues: list[str] = []
     info = git.object_info({oid for _, oid in found})
     wanted: dict[str, tuple[str, int]] = {}
     used = 0
     kept: list[tuple[bytes, str]] = []
     for prefix, oid in found:
-        name, ok = gitmod._safe_name(prefix + b".gitignore")
-        if not ok:
-            continue
+        name = gitmod._safe_name(prefix + b".gitignore")[0]
         kind, size = info.get(oid, ("", 0))
-        if kind != "blob":
+        if b"\n" in prefix:
+            issues.append(
+                f"{name}: anchor ignore file in a directory whose name cannot be "
+                "written as a pattern; its rules were not applied"
+            )
+        elif kind != "blob":
             issues.append(f"{name}: anchor ignore file unavailable; its rules were not applied")
         elif size > limits.max_file_bytes or used + size > limits.max_total_bytes:
             issues.append(f"{name}: anchor ignore file exceeds a size limit; not applied")
@@ -307,22 +364,39 @@ class _Untracked:
     paths: list[bytes] = field(default_factory=list)
     nested: list[bytes] = field(default_factory=list)
     overflow: int = 0
+    warnings: int = 0
     failed: bool = False
+
+
+def _count_lines(stream: BinaryIO) -> int:
+    """Lines written to a captured stderr file, counted in fixed-size chunks."""
+    stream.seek(0)
+    count = 0
+    last = b"\n"
+    while chunk := stream.read(64 * 1024):
+        count += chunk.count(b"\n")
+        last = chunk[-1:]
+    return count + (last != b"\n")
 
 
 def _untracked(git: Git, top: str, excludes: Path, max_files: int) -> _Untracked:
     result = _Untracked()
-    try:
-        out = git.run(
-            ["ls-files", "-z", "--others", f"--exclude-from={excludes}"],
-            options=(f"--work-tree={top}", *_CASE),
-            cap=MAX_RAW_BYTES,
-        )
-    except GitError as exc:
-        if exc.reason not in ("timeout", "output-cap"):
-            raise
-        result.failed = True
-        return result
+    with tempfile.TemporaryFile(dir=git.tmp) as errors:
+        try:
+            _, out = git.run_status(
+                ["ls-files", "-z", "--others", f"--exclude-from={excludes}"],
+                options=(f"--work-tree={top}", *_CASE),
+                cap=MAX_RAW_BYTES,
+                stderr=errors,
+            )
+        except GitError as exc:
+            if exc.reason not in ("timeout", "output-cap"):
+                raise
+            result.failed = True
+            return result
+        # Each warning is a directory Git could not open or a path it could not
+        # access; the files there are missing from the listing.
+        result.warnings = _count_lines(errors)
     if out and not out.endswith(b"\0"):
         raise GitError("malformed Git file listing", reason="bad-output")
     for raw in out.split(b"\0")[:-1]:
@@ -417,6 +491,14 @@ def _components(raw: bytes) -> tuple[bytes, ...] | None:
     return parts
 
 
+def _lines(data: bytes) -> set[bytes]:
+    """Distinct lines, numbered as Git numbers them, without one CR before LF."""
+    rows = data.split(b"\n")
+    if rows and not rows[-1]:
+        rows.pop()
+    return {row.removesuffix(b"\r") for row in rows}
+
+
 @dataclass(slots=True)
 class _State:
     """What one path is in the working tree."""
@@ -427,6 +509,7 @@ class _State:
     oid: str | None = None  # blob ID of the full content, when it was read or hashed
     size: int = 0
     executable: bool = False
+    unhashed: bool = False  # over the limit, same size as the index, hashing budget spent
 
 
 class _Walker:
@@ -436,13 +519,17 @@ class _Walker:
     kept open (a stack of descriptors); failed directories are remembered.
     """
 
-    def __init__(self, root: int, object_format: str, limit: int, deadline: float) -> None:
+    def __init__(
+        self, root: int, object_format: str, limit: int, hash_budget: int, deadline: float
+    ) -> None:
         self.root = root
         self.object_format = object_format
         self.limit = limit
+        self.hash_budget = hash_budget
         self.deadline = deadline
         self.stack: list[tuple[bytes, int]] = []
         self.failed: dict[tuple[bytes, ...], str] = {}
+        self.ignore_files: dict[tuple[bytes, ...], bool] = {}
 
     def close(self) -> None:
         while self.stack:
@@ -483,7 +570,8 @@ class _Walker:
         # A file or special file where a directory was: nothing below it exists.
         return "error" if stat.S_ISDIR(info.st_mode) else "absent"
 
-    def inspect(self, parts: tuple[bytes, ...], *, hash_large: bool) -> _State:
+    def inspect(self, parts: tuple[bytes, ...], *, index_size: int | None = None) -> _State:
+        """The working-tree state of ``parts``; ``index_size`` is set for tracked paths."""
         where = self._directory(parts[:-1])
         if isinstance(where, str):
             return _State(where)
@@ -515,22 +603,28 @@ class _Walker:
             # ELOOP: replaced by a symlink after the lstat.
             return _State("changed" if exc.errno == errno.ELOOP else "error")
         try:
-            return self._read(fd, info, hash_large=hash_large)
+            return self._read(fd, info, index_size)
         except OSError:
             return _State("error")
         finally:
             os.close(fd)
 
-    def _read(self, fd: int, named: os.stat_result, *, hash_large: bool) -> _State:
+    def _read(self, fd: int, named: os.stat_result, index_size: int | None) -> _State:
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(named, opened):
             return _State("changed")
         size = opened.st_size
         executable = bool(opened.st_mode & stat.S_IXUSR)
         keep = size <= self.limit
-        if not keep and not hash_large:
-            # Only the size matters: nothing of the file is read.
-            return _State("file", size=size, executable=executable)
+        if not keep:
+            # Over the limit, the content is never kept. An untracked file, or
+            # one whose size differs from the index blob, has changed: nothing
+            # of it is read. Only an equal size is worth hashing, within budget.
+            if index_size is None or index_size != size:
+                return _State("file", size=size, executable=executable)
+            if size > self.hash_budget:
+                return _State("file", size=size, executable=executable, unhashed=True)
+            self.hash_budget -= size
         digest = hashlib.new(self.object_format, b"blob %d\0" % size)
         chunks: list[bytes] = []
         total = 0
@@ -551,6 +645,63 @@ class _Walker:
         data = b"".join(chunks) if keep else None
         return _State("file", data=data, oid=digest.hexdigest(), size=size, executable=executable)
 
+    def submodule(self, parts: tuple[bytes, ...]) -> tuple[str, bool, bool]:
+        """(kind, has a ``.git`` entry, holds other entries) of a gitlink's directory."""
+        where = self._directory(parts[:-1])
+        if isinstance(where, str):
+            return where, False, False
+        try:
+            info = os.stat(parts[-1], dir_fd=where, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return "absent", False, False
+        except OSError:
+            return "error", False, False
+        if not stat.S_ISDIR(info.st_mode):
+            return "other", False, False
+        try:
+            fd = os.open(parts[-1], _O_DIR, dir_fd=where)
+        except OSError:
+            return "error", False, False
+        try:
+            try:
+                os.stat(b".git", dir_fd=fd, follow_symlinks=False)
+                has_git = True
+            except FileNotFoundError:
+                has_git = False
+            with os.scandir(fd) as entries:
+                holds = any(entry.name != ".git" for entry in entries)
+        except OSError:
+            return "error", False, False
+        finally:
+            os.close(fd)
+        return "directory", has_git, holds
+
+    def ignore_files_regular(self, dirs: tuple[bytes, ...]) -> bool:
+        """Whether every ``.gitignore`` from the top level down to ``dirs`` is safe to read.
+
+        ``git check-ignore`` reads these working-tree files; a FIFO would stall
+        it until its timeout. Absent files, regular files and symlinks (which
+        Git refuses to follow) are fine.
+        """
+        if isinstance(self._directory(dirs), str):
+            return True  # nothing below was read
+        fds = [self.root, *(fd for _, fd in self.stack)]
+        safe = True
+        for depth, fd in enumerate(fds):
+            key = dirs[:depth]
+            if key not in self.ignore_files:
+                try:
+                    info = os.stat(b".gitignore", dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    ok = True
+                except OSError:
+                    ok = False
+                else:
+                    ok = stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                self.ignore_files[key] = ok
+            safe = safe and self.ignore_files[key]
+        return safe
+
 
 # --- the private snapshot ---------------------------------------------------------
 
@@ -566,6 +717,16 @@ class _Mark:
     used: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _StagedCheck:
+    """A path whose staged blob differs from both the anchor and the working tree."""
+
+    raw: bytes
+    staged: str
+    anchor: str | None
+    disk: frozenset[bytes]
+
+
 _MESSAGES = {
     "special-file": "path is a FIFO, socket or device; it was not read",
     "symlinked-parent": "a parent directory is a symbolic link; it was not followed",
@@ -578,18 +739,31 @@ _MESSAGES = {
 _PROBLEMS = {"special": "special-file", "error": "unreadable", "changed": "changed-during-read"}
 _INDEX_MODES = frozenset({"100644", "100755", "120000"})
 _PLACEHOLDER_REASONS = frozenset({"max-file-bytes", "max-total-bytes"})
+_STAGED_HINT = "run a --staged review as well"
 
 
 class _Snapshot:
     """Collects the private tree's entries, the blobs to store and per-path marks."""
 
-    def __init__(self, git: Git, limits: Limits) -> None:
+    def __init__(
+        self,
+        git: Git,
+        limits: Limits,
+        anchor: _AnchorTree,
+        index_sizes: dict[str, tuple[str, int]],
+    ) -> None:
         self.git = git
         self.limits = limits
+        self.anchor = anchor
+        self.index_sizes = index_sizes
         self.format = git.object_format or "sha1"
         self.entries: dict[bytes, tuple[str, str]] = {}
         self.marks: dict[bytes, _Mark] = {}
+        self.issues: list[str] = []
         self.read_untracked: list[bytes] = []
+        self.local_rules_safe = True
+        self.staged: list[_StagedCheck] = []
+        self.staged_bytes = 0
         self.spool = git.temp / "worktree"
         self.spool.mkdir(mode=0o700)
         if b"\n" in os.fsencode(self.spool):
@@ -607,6 +781,9 @@ class _Snapshot:
             mark.message = message or _MESSAGES[reason]
         return mark
 
+    def path_issue(self, raw: bytes, message: str) -> None:
+        self.issues.append(f"{gitmod._safe_name(raw)[0]}: {message}")
+
     def _store(self, data: bytes) -> str:
         oid = _blob_oid(self.format, data)
         if oid not in self.spooled:
@@ -622,6 +799,8 @@ class _Snapshot:
         if state.data is None or size > limits.max_file_bytes:
             reason = "max-file-bytes"
             message = f"file exceeds the {limits.max_file_bytes}-byte limit"
+            if state.unhashed:
+                message += " and the budget for comparing large files with the index"
         elif self.stored_bytes + size > limits.max_total_bytes:
             reason = "max-total-bytes"
             message = f"change exceeds the {limits.max_total_bytes}-byte total limit"
@@ -639,6 +818,7 @@ class _Snapshot:
     def tracked(self, raw: bytes, entry: _Indexed, walker: _Walker) -> None:
         if entry.mode == gitmod._GITLINK:
             self.entries[raw] = (entry.mode, entry.oid)
+            self._submodule(raw, entry, walker)
             return
         parts = _components(raw)
         if parts is None:
@@ -647,36 +827,100 @@ class _Snapshot:
         if entry.mode not in _INDEX_MODES:
             self.mark(raw, "unsupported-mode")
             return
-        state = walker.inspect(parts, hash_large=True)
+        size = self.index_sizes.get(entry.oid, ("", None))[1]
+        disk = self._record(raw, entry, walker.inspect(parts, index_size=size))
+        anchored = self.anchor.entries.get(raw)
+        anchor_oid = anchored[1] if anchored else None
+        recorded = self.entries.get(raw, ("", None))[1]
+        if disk is not None and entry.oid != anchor_oid and recorded != entry.oid:
+            self._check_staged(raw, entry.oid, anchor_oid, disk)
+
+    def _record(self, raw: bytes, entry: _Indexed, state: _State) -> bytes | None:
+        """Record one tracked path; return its working-tree bytes (None when unknown)."""
         kind = state.kind
         if kind == "absent":
             if entry.skip_worktree:  # sparse checkout: absent is not deleted
                 self.entries[raw] = (entry.mode, entry.oid)
-            return
+            return b""
         if kind == "directory":
-            return  # deleted; anything inside is untracked
+            return b""  # deleted; anything inside is untracked
         if kind == "symlinked-parent":
             self.mark(raw, kind)
-            return
+            return b""
         if kind in _PROBLEMS:
             self.entries[raw] = (entry.mode, entry.oid)
             self.mark(raw, _PROBLEMS[kind])
-            return
+            return None
         mode = self._mode(state)
-        if state.oid == entry.oid:
-            self.entries[raw] = (mode, entry.oid)
-        elif self._crlf_of(state, entry.oid):
-            # Only CRs before LFs differ from the index: the index blob stands.
+        if state.oid == entry.oid or self._crlf_of(state, entry.oid):
+            # Unchanged, or only one CR before each LF differs: the index blob stands.
             self.entries[raw] = (mode, entry.oid)
         else:
             self._changed(raw, mode, state)
+        return state.data
+
+    def _check_staged(self, raw: bytes, staged: str, anchor: str | None, disk: bytes) -> None:
+        if self.staged_bytes + len(disk) > self.limits.max_total_bytes:
+            self.path_issue(raw, f"the staged version could not be compared; {_STAGED_HINT}")
+            return
+        self.staged_bytes += len(disk)
+        self.staged.append(_StagedCheck(raw, staged, anchor, frozenset(_lines(disk))))
+
+    def staged_issues(self) -> None:
+        """Flag staged blobs with lines that neither the anchor nor the working tree has."""
+        if not self.staged:
+            return
+        limits = self.limits
+        oids = {c.staged for c in self.staged} | {c.anchor for c in self.staged if c.anchor}
+        info = self.git.object_info(oids)
+        wanted: dict[str, tuple[str, int]] = {}
+        used = 0
+        for oid in sorted(oids):
+            kind, size = info.get(oid, ("", 0))
+            if kind == "blob" and size <= limits.max_file_bytes:
+                if used + size > limits.max_total_bytes:
+                    break
+                used += size
+                wanted[oid] = (kind, size)
+        contents, mismatched = self.git.read_objects(wanted)
+        for check in self.staged:
+            needed = [check.staged, *([check.anchor] if check.anchor else [])]
+            if any(oid not in contents or oid in mismatched for oid in needed):
+                message = f"the staged version could not be compared; {_STAGED_HINT}"
+            else:
+                old = _lines(contents[check.anchor]) if check.anchor else set()
+                if not _lines(contents[check.staged]) - old - check.disk:
+                    continue
+                message = (
+                    "the staged version has lines that are not in the working tree, "
+                    f"so committed or staged content was not reviewed; {_STAGED_HINT}"
+                )
+            self.path_issue(check.raw, message)
+
+    def _submodule(self, raw: bytes, entry: _Indexed, walker: _Walker) -> None:
+        parts = _components(raw)
+        if parts is None:
+            return  # the private index refuses it; reported as unsupported
+        kind, has_git, holds = walker.submodule(parts)
+        if kind == "absent" or (kind == "directory" and not holds):
+            return  # not checked out: nothing on disk to review
+        if kind != "directory":
+            self.path_issue(raw, "the index has a submodule here, but the path is not a directory")
+        elif not has_git:
+            self.path_issue(
+                raw, "submodule directory has files but no .git entry; they were not reviewed"
+            )
+        elif self.anchor.entries.get(raw) != (gitmod._GITLINK, entry.oid):
+            self.path_issue(
+                raw, "submodule is new or changed since the anchor; its files were not reviewed"
+            )
 
     def untracked(self, raw: bytes, walker: _Walker) -> None:
         parts = _components(raw)
         if parts is None:
             self.mark(raw, "unsafe-path")
             return
-        state = walker.inspect(parts, hash_large=False)
+        state = walker.inspect(parts)
         kind = state.kind
         if kind == "absent":
             return  # removed after it was listed
@@ -689,6 +933,8 @@ class _Snapshot:
         else:
             self.read_untracked.append(raw)
             self._changed(raw, self._mode(state), state)
+            if not walker.ignore_files_regular(parts[:-1]):
+                self.local_rules_safe = False
 
     def _mode(self, state: _State) -> str:
         if state.kind == "symlink":
@@ -696,10 +942,16 @@ class _Snapshot:
         return gitmod._EXECUTABLE if state.executable else "100644"
 
     def _crlf_of(self, state: _State, oid: str) -> bool:
+        """Whether the content equals blob ``oid`` once one CR before each LF is removed.
+
+        That is exactly when ``--ignore-cr-at-eol`` sees no change: the index
+        side must then hold no CR LF itself.
+        """
         data = state.data
         if state.kind != "file" or data is None or b"\0" in data or b"\r\n" not in data:
             return False
-        return _blob_oid(self.format, data.replace(b"\r\n", b"\n")) == oid
+        normalised = data.replace(b"\r\n", b"\n")
+        return b"\r\n" not in normalised and _blob_oid(self.format, normalised) == oid
 
     def write_tree(self) -> str:
         """Store the blobs and write every entry as a tree in the isolation repository."""
@@ -789,7 +1041,12 @@ def _anchor_tree(git: Git, anchor: Anchor) -> tuple[str | None, str]:
 
 
 def _open_top(git: Git) -> tuple[str, int]:
-    """The top-level directory as Git reports it, opened, and checked to contain ``repo``."""
+    """The top-level directory as Git reports it, opened and checked.
+
+    It must be the nearest directory at or above the reviewed path that holds
+    a ``.git`` entry, so repository config (``core.worktree``) cannot point the
+    review at a parent or any other directory.
+    """
     code, out = git.run_status(["rev-parse", "--show-toplevel"], source=True, ok=(0, 128))
     raw = out.removesuffix(b"\n")
     if code != 0 or not raw:
@@ -799,19 +1056,20 @@ def _open_top(git: Git) -> tuple[str, int]:
     top = os.fsdecode(raw)
     if b"\n" in raw or b"\r" in raw or not os.path.isabs(top):
         raise GitError("Git working tree path cannot be used", reason="bad-path")
-    # Repository config (core.worktree) can point Git elsewhere: the reviewed
-    # directory must be the top level or inside it.
-    allowed = set()
-    for path in (git.source, *git.source.parents):
-        info = path.stat()
-        allowed.add((info.st_dev, info.st_ino))
+    holder = next(
+        (p for p in (git.source, *git.source.parents) if os.path.lexists(p / ".git")), None
+    )
+    outside = GitError(
+        "Git reports a working tree other than the directory that holds the repository",
+        reason="bad-path",
+    )
+    if holder is None:
+        raise outside
+    expected = holder.stat()
     fd = os.open(top, os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
-    info = os.fstat(fd)
-    if (info.st_dev, info.st_ino) not in allowed:
+    if not os.path.samestat(os.fstat(fd), expected):
         os.close(fd)
-        raise GitError(
-            "Git reports a working tree outside the reviewed directory", reason="bad-path"
-        )
+        raise outside
     return top, fd
 
 
@@ -839,11 +1097,18 @@ def read_worktree(
         git.ignore_cr_at_eol = True
         base, anchor_tree = _anchor_tree(git, anchor)
         top, root = _open_top(git)
-        walker = _Walker(root, git.object_format or "sha1", limits.max_file_bytes, git.deadline)
+        walker = _Walker(
+            root,
+            git.object_format or "sha1",
+            limits.max_file_bytes,
+            HASH_BUDGET_FACTOR * limits.max_total_bytes,
+            git.deadline,
+        )
         try:
             gitmod._copy_target_index(git)
             indexed = _index_entries(git)
-            ignore_files, issues = _anchor_ignore_files(git, anchor_tree, limits)
+            listing = _anchor_listing(git, anchor_tree)
+            ignore_files, issues = _anchor_ignore_files(git, listing.ignores, limits)
             excludes = git.tmp / "anchor-excludes"
             excludes.write_bytes(anchor_excludes(ignore_files))
             untracked = _untracked(git, top, excludes, limits.max_files)
@@ -851,6 +1116,12 @@ def read_worktree(
                 issues.append(
                     "untracked files could not be listed within the Git limits; "
                     "they were not reviewed"
+                )
+            if untracked.warnings:
+                issues.append(
+                    f"Git could not read {untracked.warnings} location(s) while listing "
+                    "untracked files (an unreadable directory or a path too long to "
+                    "open); files there were not reviewed"
                 )
             for raw in untracked.nested[:_MAX_PATH_ISSUES]:
                 issues.append(
@@ -862,7 +1133,8 @@ def read_worktree(
                     f"{untracked.overflow} untracked file(s) beyond the "
                     f"{limits.max_files}-file limit were not reviewed"
                 )
-            snapshot = _Snapshot(git, limits)
+            sizes = git.object_info({e.oid for e in indexed.values() if e.mode in _INDEX_MODES})
+            snapshot = _Snapshot(git, limits, listing, sizes)
             listed = set(untracked.paths)
             for raw in sorted(listed | indexed.keys()):
                 if _now() > git.deadline:
@@ -875,10 +1147,18 @@ def read_worktree(
                     snapshot.tracked(raw, indexed[raw], walker)
         finally:
             walker.close()
-        flagged, flag_issues = _ignored_locally(git, top, snapshot.read_untracked, limits)
-        issues += flag_issues
-        for raw in flagged:
-            snapshot.marks.setdefault(raw, _Mark()).flags.add(FLAG_IGNORED_LOCALLY)
+        snapshot.staged_issues()
+        issues += snapshot.issues
+        if snapshot.local_rules_safe:
+            flagged, flag_issues = _ignored_locally(git, top, snapshot.read_untracked, limits)
+            issues += flag_issues
+            for raw in flagged:
+                snapshot.marks.setdefault(raw, _Mark()).flags.add(FLAG_IGNORED_LOCALLY)
+        else:
+            issues.append(
+                "a working-tree .gitignore is not a regular file, so local ignore rules "
+                "were not evaluated; files they hide are not flagged"
+            )
         new_tree = snapshot.write_tree()
         files, compare_issues = gitmod._compare(
             git, anchor_tree, new_tree, limits, prepare=snapshot.prepare
