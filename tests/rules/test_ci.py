@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from codeveto.embedded import Embedded
@@ -163,6 +165,53 @@ def test_secret_echo_through_encoders_counts_only_when_the_last_one_prints() -> 
         'echo "$T" | tee t.txt | sha256sum\n'  # 15: consumed
     )
     assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [11, 12]
+
+
+def test_secret_echo_follows_groups_and_substitutions() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    run = (
+        '( ( echo "$T" ) | base64 ) > t.txt\n'  # 11: nested, the outer group goes to a file
+        '( { echo "$T"; } | base64 )\n'  # 12: printed
+        '{ (echo "$T" > t.txt); echo; } | base64\n'  # 13: the inner redirect counts first
+        'X=$(echo "$T" | base64)\n'  # 14: captured
+        'Y=`echo "$T"`\n'  # 15: captured
+        'curl -H $(echo "$T") https://example.com\n'  # 16: an argument, not printed
+        'echo $(echo "$T")\n'  # 17: printed by the outer echo
+        'echo "$(printf %s "$T" | base64)"\n'  # 18: printed by the outer echo
+        'echo $(echo "$T") > t.txt\n'  # 19: the outer echo goes to a file
+        'eval $(echo "$T")\n'  # 20: unclear, reported
+        'diff <(echo "$T") t.txt\n'  # 21: unclear, reported
+    )
+    assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [12, 17, 18, 20, 21]
+
+
+def test_secret_echo_after_a_substitution_belongs_to_the_outer_command() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    run = (
+        'echo $(date) "$T"\n'  # 11: printed by echo
+        'echo $((1+2)) "$T"\n'  # 12: printed by echo
+        "printf '%s\\n' `date` \"$T\"\n"  # 13: printed by printf
+        'echo $(a) $(b $(c)) "$T"\n'  # 14: chained and nested, printed by echo
+        'echo $(date) "$T" > out.txt\n'  # 15: written to a file
+        'echo > out.txt $(date) "$T"\n'  # 16: redirected before the substitution
+        'curl $(date) "$T"\n'  # 17: not a print
+        'X=$(date) echo "$T"\n'  # 18: printed by echo
+    )
+    assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [11, 12, 13, 14, 18]
+
+
+def test_secret_echo_after_many_substitutions_stays_linear() -> None:
+    script = _script("echo " + "$(x) " * 10_000 + '"$T"\n')
+    started = time.perf_counter()
+    hits = list(ci._secret_echoes(script, {"T": "secrets.T"}))
+    assert time.perf_counter() - started < 2.0  # about 0.03 s; walking back each time took ~30 s
+    assert [h.evidence for h in hits] == ["echo secrets.T"]
+
+
+def test_secret_echo_in_unbalanced_groups_is_reported() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    run = 'case "$1" in\n  a) ;;\nesac\n(echo "$T") > t.txt\n'
+    assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [14]
 
 
 def test_unpinned_action_without_ref_and_with_sha256_object_id() -> None:

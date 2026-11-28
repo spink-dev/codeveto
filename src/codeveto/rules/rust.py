@@ -21,7 +21,7 @@ _UNSAFE = re.compile(r"(?<![\w$])unsafe[ \t]*\{")
 _UNWRAP = re.compile(r"\.[ \t]*unwrap[ \t]*\([ \t]*\)")
 _PANIC = re.compile(r"(?<![\w$])panic[ \t]*![ \t]*[(\[{]")
 _TRANSMUTE = re.compile(r"(?<![\w$])transmute(?:_copy)?[ \t]*(?:::[ \t]*<|\()")
-_ALLOW = re.compile(r"#[ \t]*!?[ \t]*\[[ \t]*allow[ \t]*\(")
+_ALLOW = re.compile(r"#[ \t]*(?:![ \t]*)?\[[ \t]*allow[ \t]*\(")
 _NAMING_LINTS = frozenset({"non_snake_case", "non_camel_case_types", "non_upper_case_globals"})
 
 _SCRIPT_DIRS = ("examples/", "benches/")

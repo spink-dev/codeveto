@@ -65,6 +65,39 @@ EXAMPLES = {
                 "parameters, build numbers and echo are not command text."
             ),
         ),
+        bad(
+            "Jenkinsfile",
+            "node {\n"
+            "    def target = params.TARGET\n"
+            "    stage('Deploy') {\n"
+            '        sh "./deploy.sh ${target}"  // expect\n'
+            "    }\n"
+            "}\n",
+            note="A local copy of a parameter is the same text: the alias does not clean it.",
+        ),
+        bad(
+            "vars/release.groovy",
+            "def call() {\n"
+            "    String version = params.VERSION\n"
+            '    def cmd = "git tag v${version}"\n'
+            "    sh(cmd)  // expect\n"
+            "}\n",
+            note="The parameter reaches the step through two locals and a command built as a GString.",
+        ),
+        good(
+            "Jenkinsfile",
+            "node {\n"
+            '    withEnv(["TARGET=${params.TARGET}"]) {\n'
+            "        sh './deploy.sh \"$TARGET\"'\n"
+            "    }\n"
+            "}\n",
+            note="withEnv hands the value to the shell as an environment variable it expands as data.",
+        ),
+        good(
+            "Jenkinsfile",
+            "node {\n    def target = 'staging'\n    sh \"./deploy.sh ${target}\"\n}\n",
+            note="A local assigned a literal holds text the pipeline author wrote.",
+        ),
         good(
             "src/test/resources/pipelines/Jenkinsfile",
             'node {\n    sh "make deploy TAG=${params.TAG}"\n}\n',
