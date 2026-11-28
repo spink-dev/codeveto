@@ -8301,6 +8301,15 @@ _MA_BODY = {
 }
 _MA_BODY["typescript"] = _MA_BODY["javascript"]
 """The parsed request body itself (not one of its fields)."""
+_MA_FILE_BODY = {
+    "python": re.compile(r"\brequest\s*\.\s*(?:json|get_json|form|data|POST|values|body)\b"),
+    "javascript": re.compile(
+        r"(?<![\w$])(?:req|request)\s*\.\s*(?:body|json|parseBody|formData)(?![\w$])"
+    ),
+}
+_MA_FILE_BODY["typescript"] = _MA_FILE_BODY["javascript"]
+"""Raw-text prefilter, a superset of ``_MA_BODY``: a file without it writes no request body,
+so a call there it cannot read does not make it partial (bundles are full of such calls)."""
 _MA_SAFE = re.compile(
     r"\b(?:parse|safeParse|parseAsync|safeParseAsync|validate\w{0,20}|pick|omit|matchedData|"
     r"plainToInstance|plainToClass|model_validate|parse_obj|load|is_valid|sanitize\w{0,20}|"
@@ -8575,16 +8584,12 @@ def mass_assignment(ctx: FileContext) -> Iterator[Hit]:
     constructors (``new URLSearchParams(body)``).
     """
     f = _File(ctx)
-    if f.lang not in _MA_BODY:
+    if f.lang not in _MA_BODY or _MA_FILE_BODY[f.lang].search(f.source) is None:
         return
     if f.lang == "python":
-        if "request" not in f.source:
-            return
         tree = _py_tree(f)
         if tree is not None and "setattr" in f.source:
             yield from _ma_setattr_loops(f, tree)
-    elif not any(s in f.source for s in ("body", ".json(", "parseBody", "formData")):
-        return
     finder = _ma_python if f.lang == "python" else _ma_js
     for stmt, env in _walk(f):
         if not re.search(r"\(", stmt.masked):
