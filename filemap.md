@@ -45,7 +45,7 @@
 - `src/codeveto/model.py` — frozen change model: Side, FileStatus, FileKind, Hunk, FileChange (+ `from_texts` difflib builder), Changeset; `git_lines`, `deletion_points`
 - `src/codeveto/worktree.py` — worktree mode: private index copy, anchor-only ignore rules, descriptor-relative O_NOFOLLOW reads, private blobs and tree, staged-only content check, `ignored-locally` flag
 - `src/codeveto/rules/__init__.py` — pack auto-discovery with rollback: `load_rules`, `pack_names`, `PackError`
-- `src/codeveto/rules/<pack>.py` — rule packs (now: hygiene, python, tests reference rules); one file per pack
+- `src/codeveto/rules/<pack>.py` — rule packs, one file per pack (merged: hygiene, python, tests)
 - `src/codeveto/rules/examples/` — rule examples as data, `EXAMPLES` dict per pack keyed by rule ID; `load_examples`, `example_changeset`
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
 - `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`
@@ -57,6 +57,7 @@
 - `tests/test_anchor.py`, `tests/test_worktree.py` — anchor sources and notes; worktree change kinds, ignore matrix vs Git, special files, races, hostile config, limits, untouched index
 - `tests/test_config.py` — config precedence, schema errors, every SPEC 7.2/6.3 may/may-not, anchor-only reading, in-repo user config refusal, `weakened()` table
 - `tests/test_engine.py`, `tests/test_engine_review.py`, `tests/test_hit_severity.py`, `tests/test_redact.py`, `tests/test_image_flags.py` — engine behaviour, adversarial reproductions, per-hit severity, redaction, image magic flags
+- `tests/rules/test_<pack>.py` — per-pack edge-case tests (python, tests, …)
 - `tests/rules/test_examples.py`, `tests/rules/test_corpus.py`, `tests/rules/test_reference_rules.py`, `tests/rules/test_regex_bounds.py` — example harness, corpus runner, reference rule edge cases, nested-quantifier check
 - `tests/corpus/` — clean seed sets per language and defect cases per pack; manifest format in `tests/corpus/README.md` (excluded from pytest collection)
 - `tests/reportdata.py` — fake registry, synthetic changeset and the SPEC example report for report and renderer tests
