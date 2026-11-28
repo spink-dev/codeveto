@@ -29,6 +29,7 @@
 ## Python package
 - `action.yml` — composite GitHub Action: runs CodeVeto from its own pinned source, hashed AI SDK venv only when `ai` is set, review → publish → result
 - `requirements-ai.txt` — hash-pinned AI SDKs for the action (kept in sync with the `ai` extra by a test)
+- `build-constraints.txt` — hash-pinned build backend (hatchling and its dependencies) for `uv build` in the release and CI (checked against `build-system.requires` by a test)
 - `pyproject.toml` — package metadata, hatchling build, extras, dev group, ruff and pytest config
 - `uv.lock` — locked dependency resolution for uv
 - `src/codeveto/__init__.py` — package docstring and `__version__`

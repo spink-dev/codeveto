@@ -103,7 +103,8 @@ jobs:
           rm -f "$file.orig"
           grep -qxF "ACTION_SHA: str | None = \"$COMMIT\"" "$file"
       - name: Build sdist and wheel
-        run: uv build
+        # The build backend comes from hashed pins, not an unpinned resolve.
+        run: uv build --build-constraints build-constraints.txt --require-hashes
       - name: Check distributions
         env:
           EVENT_NAME: ${{ github.event_name }}
