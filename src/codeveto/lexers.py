@@ -1561,8 +1561,9 @@ class _CxLexer(_CLexer):
 
     Known limitation (Swift): a bare ``/.../`` regex literal is operator calls
     in Swift 5 mode without bare-slash regex when a custom operator holding
-    ``/`` is declared. A declaration in the file makes the result partial; one
-    in another file of the module is not seen, and the regex reading stands.
+    ``/`` is declared. A declaration in a file with a bare regex literal makes
+    the result partial; one in another file of the module is not seen, and
+    the regex reading stands.
     """
 
     def __init__(
@@ -1581,6 +1582,7 @@ class _CxLexer(_CLexer):
         # C++ (and Objective-C++) has them.
         self.plain_c = self.cpp and not (lang == "cpp" or cxx)
         self.separator_seen = False
+        self.bare_regex = -1  # Swift: the first bare /.../ regex literal
         self.nested = lang in ("swift", "dart", "scala")
         self.slashy = lang in ("swift", "groovy")
         code = _CX_CODE_CHARS[lang]
@@ -1623,10 +1625,13 @@ class _CxLexer(_CLexer):
             self._unicode_escapes()
         elif self.lang == "groovy":
             self._unicode_escapes(groovy=True)
-        elif self.lang == "swift":
-            m = _SWIFT_SLASH_OPERATOR.search(self.text, self.start, self.end)
-            if m is not None:
-                self.issue(m.start(), "custom operator with '/': '/.../' may be operator calls")
+        elif (
+            self.lang == "swift"
+            and self.bare_regex >= 0
+            and _SWIFT_SLASH_OPERATOR.search(self.text, self.start, self.end) is not None
+        ):
+            msg = "'/.../' with a custom '/' operator: may be operator calls"
+            self.issue(self.bare_regex, msg)
         return self.result()
 
     # --- Code -------------------------------------------------------------------------
@@ -2262,6 +2267,8 @@ class _CxLexer(_CLexer):
         if self._xprev(fr, pos) == "value":
             self.issue(pos, "'/' after a value: regex literal or operator")
             return pos + 1
+        if self.bare_regex < 0:
+            self.bare_regex = pos
         return self._emit(fr, StringSpan("regex", pos, close + 1, pos + 1, close))
 
     def _swift_regex_end(self, pos: int) -> int | None:

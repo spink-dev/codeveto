@@ -301,7 +301,9 @@ def test_swift_custom_slash_operator_is_partial(decl: str) -> None:
     visible("swift", text, "canary(3)")
     result = lex(text, "swift")
     assert result.partial
-    assert result.issues == ("line 1: custom operator with '/': '/.../' may be operator calls",)
+    line = text.count("\n", 0, text.index("/canary")) + 1
+    msg = f"line {line}: '/.../' with a custom '/' operator: may be operator calls"
+    assert result.issues == (msg,)
 
 
 @pytest.mark.parametrize(
@@ -311,12 +313,26 @@ def test_swift_custom_slash_operator_is_partial(decl: str) -> None:
         "prefix operator +++\nlet r = /canary(3)/\n",
         "// prefix operator\nlet r = /canary(3)/\n",
         "let unprefix operator = 1\nlet r = /canary(3)/\n",
+        "prefix operator /\nlet r = #/canary(3)/#\n",
     ],
 )
 def test_swift_regex_without_a_custom_slash_operator_stays_exact(text: str) -> None:
     result = lex(text, "swift")
     assert not result.partial, result.issues
     assert "canary" not in mask(text, result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "infix operator </>\nlet r = a </> b\n",
+        "infix operator </> : AdditionPrecedence\nlet r = x / y / canary(3)\n",
+        "prefix operator /\nlet r = x / canary(3)\n",
+    ],
+)
+def test_swift_slash_operator_without_a_bare_regex_stays_exact(text: str) -> None:
+    # No bare regex literal in the file: no reading of a "/" depends on the mode.
+    exact("swift", text, text.split("= ", 1)[1])
 
 
 # --- Groovy ------------------------------------------------------------------------------
