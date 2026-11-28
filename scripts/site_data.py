@@ -538,6 +538,11 @@ def check(outputs: Mapping[str, str], target: Path) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # The diff summary holds the demo's symbols (·, ✕); write UTF-8 even where
+    # the locale is not (Windows pipes use the ANSI code page).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument(
         "--check", action="store_true", help="fail when the committed files are stale"
