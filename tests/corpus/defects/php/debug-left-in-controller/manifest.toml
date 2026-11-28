@@ -1,0 +1,18 @@
+description = "Debugging calls and a silenced file read are left in a Laravel controller"
+
+[[files]]
+path = "app/Http/Controllers/InvoiceController.php"
+old = "InvoiceController.old.php.txt"
+new = "InvoiceController.new.php.txt"
+
+[[hits]]
+rule = "php/debug-output"
+line = 22
+
+[[hits]]
+rule = "php/error-suppression"
+line = 34
+
+[[hits]]
+rule = "php/debug-output"
+line = 35

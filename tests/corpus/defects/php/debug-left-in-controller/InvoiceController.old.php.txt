@@ -1,0 +1,29 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Invoice;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class InvoiceController extends Controller
+{
+    public function show(Invoice $invoice)
+    {
+        $this->authorize('view', $invoice);
+
+        return view('invoices.show', ['invoice' => $invoice]);
+    }
+
+    public function download(Invoice $invoice)
+    {
+        $this->authorize('view', $invoice);
+        $path = "invoices/{$invoice->number}.pdf";
+
+        if (! Storage::exists($path)) {
+            abort(404);
+        }
+
+        return Storage::download($path);
+    }
+}

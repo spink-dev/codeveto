@@ -1,0 +1,33 @@
+description = "A legacy page handler is restored with extract(), the mysql_* API, a /e pattern and an include picked by the request"
+
+[[files]]
+path = "public/page.php"
+new = "page.new.php.txt"
+
+[[hits]]
+rule = "php/extract-superglobal"
+line = 5
+
+[[hits]]
+rule = "php/removed-mysql-api"
+line = 7
+
+[[hits]]
+rule = "php/removed-mysql-api"
+line = 8
+
+[[hits]]
+rule = "php/removed-mysql-api"
+line = 10
+
+[[hits]]
+rule = "php/removed-mysql-api"
+line = 11
+
+[[hits]]
+rule = "php/preg-replace-eval"
+line = 14
+
+[[hits]]
+rule = "php/include-from-input"
+line = 19
