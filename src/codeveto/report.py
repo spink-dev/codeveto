@@ -13,9 +13,11 @@ text, agent and JSON outputs always agree.
   started``); :func:`deterministic` (``CODEVETO_DETERMINISTIC=1`` or
   ``SOURCE_DATE_EPOCH`` set) zeroes it so reproducible runs are
   byte-identical.
-- The verdict is the engine's, made ``incomplete`` (when nothing blocks) by
-  any extra issue the caller adds with ``incomplete=True``; ``exit_code``
-  follows it (0 clear, 1 vetoed, 2 incomplete).
+- The verdict is the engine's, made ``vetoed`` by a blocking AI finding the
+  caller adds (``ai_findings``, already in report form, see
+  :mod:`codeveto.ai.policy`) and ``incomplete`` (when nothing blocks) by any
+  extra issue the caller adds with ``incomplete=True``; ``exit_code`` follows
+  it (0 clear, 1 vetoed, 2 incomplete).
 - Text here is not sanitized: the report holds the data as it is, and each
   renderer escapes it for its medium (``render/safe.py``).
 """
@@ -193,6 +195,7 @@ def build_report(
     config_notes: Sequence[str] = (),
     extra_issues: Iterable[Issue] = (),
     ai: Mapping[str, Any] | None = None,
+    ai_findings: Iterable[Mapping[str, Any]] = (),
     environ: Mapping[str, str] | None = None,
 ) -> Report:
     """The JSON report v1 of one review (see the module docstring).
@@ -201,17 +204,19 @@ def build_report(
     intake); ``config_notes`` are the :class:`~codeveto.config.Config` notes,
     followed in the report by one note per non-waivable finding the config
     ignored. ``extra_issues`` are issues the caller found outside the engine
-    (an AI layer that is not available, for example).
+    (an AI layer that is not available, for example); ``ai_findings`` are
+    verified AI findings in report form (``source: "ai"``).
     """
     extras = tuple(extra_issues)
     issues = [_issue(i) for i in (*result.issues, *extras)]
-    if result.verdict is Verdict.VETOED:
+    from_ai = [dict(f) for f in ai_findings]
+    if result.verdict is Verdict.VETOED or any(f["blocking"] for f in from_ai):
         verdict = "vetoed"
     elif result.verdict is Verdict.INCOMPLETE or any(i.incomplete for i in extras):
         verdict = "incomplete"
     else:
         verdict = "clear"
-    findings = sorted((_finding(f) for f in result.findings), key=_finding_key)
+    findings = sorted([*(_finding(f) for f in result.findings), *from_ai], key=_finding_key)
     elapsed = 0 if deterministic(environ) else max(0, round((clock() - started) * 1000))
     severities = [f["severity"] for f in findings]
     return {
