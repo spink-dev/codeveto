@@ -1233,7 +1233,7 @@ def test_skip_worktree_file_committed_after_the_anchor_is_reviewed(git_repo: Git
 
 @posix_only
 def test_ignore_file_in_an_unsafe_directory_still_applies(git_repo: GitRepo) -> None:
-    hidden = "gen​"  # a zero-width space: a placeholder path, but a real directory
+    hidden = "gen\u200b"  # a zero-width space: a placeholder path, but a real directory
     anchor = git_repo.commit_files(
         {".gitignore": "*.py\n", f"{hidden}/.gitignore": "!*.py\n", "keep.txt": "k\n"}
     )

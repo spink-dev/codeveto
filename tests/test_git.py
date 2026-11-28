@@ -1734,7 +1734,7 @@ def test_files_beyond_the_limit_are_only_counted(git_repo: GitRepo) -> None:
 
 def test_placeholder_never_collides_with_a_real_path(git_repo: GitRepo) -> None:
     git_repo.commit_files({"ok.py": "x\n"}, "base")
-    hostile = "evil‮.py".encode()
+    hostile = "evil\u202e.py".encode()
     placeholder, _ = gitmod._safe_name(hostile)
     git_repo.stage_raw(hostile, b"import os; os.system('rm -rf ~')\n")
     lookalike = placeholder.lstrip("/")  # a real file named like the placeholder
