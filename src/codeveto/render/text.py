@@ -161,15 +161,18 @@ def _file_block(path: str, findings: Sequence[Mapping[str, Any]], out: _Out) -> 
 def _problems(report: Mapping[str, Any], out: _Out) -> None:
     note = _SYMBOLS["note"][0 if out.options.unicode else 1]
     lines: list[tuple[Segment, ...]] = []
+    explained: set[str] = set()  # paths whose incomplete issue already says why
     for issue in report.get("issues", ()):
         where = f"{safe.text(issue['path'])}: " if issue.get("path") else ""
         if issue.get("incomplete", True):
             mark: Segment = (_ISSUE, _SEVERITY_STYLE["warning"])
+            if issue.get("path"):
+                explained.add(issue["path"])
         else:
             mark = (note, _SEVERITY_STYLE["note"])
         lines.append((mark, (" ", None), (where + safe.text(issue["message"]), None)))
     for entry in report.get("coverage", ()):
-        if coverage_incomplete(entry):
+        if coverage_incomplete(entry) and entry["path"] not in explained:
             reason = safe.text(entry.get("reason") or "no reason given")
             text = f"{safe.text(entry['path'])}: {entry['status']} ({reason})"
             lines.append(((_ISSUE, _SEVERITY_STYLE["warning"]), (" ", None), (text, None)))

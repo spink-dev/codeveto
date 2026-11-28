@@ -245,3 +245,21 @@ def test_renderers_do_not_mutate_the_report() -> None:
     for name in ("text", "json", "agent"):
         render(name, data, RenderOptions(color=True, width=30))
     assert data == before
+
+
+def test_text_explains_an_incomplete_file_once() -> None:
+    data = copy.deepcopy(spec_example_report())
+    data["issues"] = [
+        {
+            "kind": "intake",
+            "message": "path is not valid UTF-8; not reviewed",
+            "path": "src/a.ts",
+            "rule": None,
+            "incomplete": True,
+        }
+    ]
+    for entry in data["coverage"]:
+        if entry["path"] == "src/a.ts":
+            entry.update(status="skipped", reason="invalid path")
+    lines = [ln for ln in render("text", data).splitlines() if ln.startswith("?")]
+    assert lines == ["? src/a.ts: path is not valid UTF-8; not reviewed"]
