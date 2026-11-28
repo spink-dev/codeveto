@@ -623,6 +623,376 @@ event or rule failure occurs (the slowest case today:
   7,988 in the module cache). `hygiene/todo-added` gives 1.4 notes per 1,000
   lines in the Cargo registry.
 
+## Phase G (hardening)
+
+The same audit for the hardening phase (PLAN G12): the rules phase G added
+or changed, measured on the same kinds of corpora against the rule set before
+it, every new error finding triaged, the false positives fixed in the rules,
+and the cost in time. Measured on 2026-11-28 with Python 3.14.7 (and 3.15.2
+for the standard library), macOS on Apple silicon.
+
+### Method
+
+Phase G added 28 rules (191 in all, none removed), changed the code of every
+pack except `go`, `rust` and `tests`, and changed the engine and text layer
+under all of them: long-line windows overlap by 2,000 characters instead of
+256, a moved block is paired with an old hit only when it holds the same
+code, a binary named as code is `partial`, a rename into another language or
+file class is reviewed as a full rewrite, a lone CR and U+2028/U+2029 end a
+line in code and YAML, HTML `<script>` blocks and Astro frontmatter are lexed
+as code, and a workflow or config file whose YAML document is dropped is
+`partial`.
+
+Three rule sets reviewed the same corpora with `scripts/precision.py` (not
+changed in phase G), the built-in default policy and no config:
+
+- **before**: `e7d67e9`, the `lang` tip phase G was cut from, run from a
+  detached worktree with `uv run --project <worktree>`;
+- **phase G**: `9c1358d`, the `hardening` tip this audit started from;
+- **after**: phase G plus the rule fixes below (`hard-precision`).
+
+A short script diffed the reports per rule and severity and the coverage
+reasons. For error findings the reports list every finding; for warnings and
+partial files the same corpus reader dumped every finding and coverage
+reason of the changed rules on both sides. Every error finding new against
+the baseline was read, and so was every warning rule above 1 finding per
+1,000 changed lines on any corpus and every new reason a file became
+`partial`. The tables compare before and after; phase G alone is quoted where
+it differs from after.
+
+### Corpora
+
+The corpora of the 0.1.0 audit, read again from the same places: the
+standard library is now Homebrew's CPython 3.15.2 (2,645 files),
+`site/node_modules` the main checkout's install of today's lockfile (14,448
+files), `venv-site-packages` this worktree's environment, and the history
+the 150 first-parent commits ending at `e7d67e9`, with the same fixture
+excludes. The Go module cache was read whole with `--go-latest` (no sampling
+was needed). 21.2 million changed lines in 95,480 files; the Python 3.15 run
+of the standard library is left out of the tables, as before.
+
+| Corpus | Mode | Files | Changed lines | Partial | Skipped | Findings | Errors | Per 1k lines |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| python-stdlib | added | 2,645 | 1,198,848 | 74 → 73 | 4 | 3,715 → 3,780 | 143 → 144 | 3.099 → 3.153 |
+| venv-site-packages | added | 674 | 231,718 | 2 → 0 | 0 | 545 → 546 | 11 | 2.352 → 2.356 |
+| site-node-modules | added | 14,448 | 2,468,868 | 2 → 9 | 25 | 14,618 → 14,652 | 61 → 65 | 5.921 → 5.935 |
+| go-stdlib | added | 12,018 | 3,153,474 | 1 → 3 | 8 | 11,533 → 11,614 | 23 | 3.657 → 3.683 |
+| go-modcache | added | 64,092 | 13,724,327 | 162 → 207 | 109 | 57,366 → 57,930 | 8,266 → 8,409 | 4.180 → 4.221 |
+| cargo-registry | added | 1,116 | 369,378 | 0 | 0 | 2,150 | 9 | 5.821 |
+| legacy | added | 113 | 18,681 | 0 | 0 | 31 → 32 | 0 | 1.659 → 1.713 |
+| repo-history | history | 374 | 40,962 | 0 → 1 | 0 | 160 → 168 | 1 → 3 | 3.906 → 4.101 |
+
+No rule failed and no time budget was spent on any corpus, before or after.
+In the Python 3.15 run of the standard library the changes are the same as
+on 3.14: 159 → 160 errors (the d3 `new Function` below), 12 → 11 partial
+files.
+
+Before the fixes below, phase G had made 65 files partial in node_modules,
+217 in the module cache and 74 in the standard library. Of the new partial
+files after them:
+
+- 36 in the module cache are broken YAML test inputs whose document the
+  reader drops, or where YAML readers disagree (a tab before content, a lone
+  CR): go-yaml's `testdata/` (34, mostly the YAML test suite) and two of
+  actionlint's. In this repository's history the `init github` template,
+  whose `@@CHECKOUT@@` placeholders are not YAML, is one;
+- 18 come from the security rules' fail-closed call reader (a sink call that
+  does not close inside its statement): 11 in the module cache, 5 in
+  node_modules, 2 in the Go standard library. Most are statements over the
+  64-line limit (a raw-string template or usage text: `cmd/trace`,
+  protobuf's `generate-types`, gopls); the rest are calls a callback splits
+  in files that read request data (h3, crossws) or a Go function literal
+  inside a call's arguments (age's terminal helper);
+- 2 in node_modules are a JavaScript `/` after `}` that may start a regex
+  (tailwind's `lib.js`), new in the lexer.
+
+The partial files phase G removed are lexer cases it fixed (f-string
+replacement fields and strings in `venv-site-packages`, `test_fstring.py`).
+
+### Rules, before and after
+
+Every new rule, and every changed rule whose count changed on a corpus.
+Cells are findings per corpus, before → after (one number when unchanged; a
+new rule shows its count after); "E/W/N after" splits all of them by the
+severity each finding had; the last column is findings per 1,000 changed
+lines over all eight corpora.
+
+| Rule | Max | stdlib | venv | node | Go std | Go mod | Cargo | legacy | history | E/W/N after | Per 1k lines |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `agent/codeveto-workflow-changed` | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 → 2 | 2/0/0 | 0.000 |
+| `agent/encoded-payload` | N | 0 | 0 | 16 → 17 | 3 | 83 | 0 | 0 | 0 | 0/0/103 | 0.005 |
+| `agent/hidden-unicode` | E | 1 → 2 | 7 | 27 | 3 → 4 | 203 → 241 | 0 | 0 | 4 | 93/192/0 | 0.012 → 0.013 |
+| `agent/instructions-changed` | W | 0 | 0 | 0 → 1 | 0 | 16 | 0 | 0 | 0 → 2 | 0/19/0 | 0.001 |
+| `agent/suppression-added` | E | 213 | 312 | 4171 → 4186 | 1 | 888 → 896 | 367 | 5 | 77 | 0/2497/3560 | 0.285 → 0.286 |
+| `agent/tool-config-changed` | W | 0 | 0 | 0 | 0 | 7 → 9 | 0 | 0 | 0 | 0/9/0 | 0.000 |
+| `ci/cache-poisoning` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `ci/hardcoded-credentials` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `ci/insecure-commands` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `ci/overprovisioned-secrets` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `ci/script-injection` | E | 0 | 0 | 0 | 0 | 0 → 3 | 0 | 0 | 0 | 0/3/0 | 0.000 |
+| `ci/spoofable-bot-check` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `ci/unsound-condition` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `deps/dependabot-code-execution` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `deps/insecure-registry` | W | 0 | 0 | 0 → 2 | 0 | 0 | 0 | 0 | 0 | 0/2/0 | 0.000 |
+| `deps/install-script-added` | W | 0 → 3 | 0 → 1 | 39 | 0 | 3 → 4 | 17 | 1 → 2 | 0 | 0/66/0 | 0.003 |
+| `docker/copy-secret-file` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `docker/latest-tag` | W | 0 | 0 | 0 → 1 | 0 | 8 → 10 | 0 | 0 | 0 | 0/11/0 | 0.000 → 0.001 |
+| `go/ignored-error` | N | 0 | 0 | 0 | 1859 | 5608 → 5610 | 0 | 0 | 0 | 0/0/7469 | 0.352 |
+| `go/panic` | W | 0 | 0 | 0 | 3003 → 3011 | 12603 → 12649 | 0 | 0 | 0 | 0/15660/0 | 0.736 → 0.738 |
+| `go/print-debug` | N | 0 | 0 | 0 | 1993 | 4020 → 4079 | 0 | 0 | 0 | 0/0/6072 | 0.284 → 0.286 |
+| `hygiene/commented-out-code` | N | 77 | 10 | 245 → 247 | 131 | 1151 | 26 | 0 | 0 | 0/0/1642 | 0.077 |
+| `hygiene/minified-file` | W | 3 | 0 | 462 | 1 | 66 → 69 | 0 | 0 | 0 | 0/535/0 | 0.025 |
+| `js/console-log` | W | 0 | 0 | 77 → 80 | 0 | 45 → 46 | 0 | 0 | 0 | 0/126/0 | 0.006 |
+| `js/empty-catch` | W | 0 | 0 | 213 | 0 | 90 → 99 | 0 | 0 | 0 | 0/312/0 | 0.014 → 0.015 |
+| `js/explicit-any` | N | 0 | 0 | 1354 → 1361 | 0 | 179 | 0 | 0 | 0 | 0/0/1540 | 0.072 → 0.073 |
+| `js/loose-equality` | W | 1 | 0 | 736 → 729 | 0 | 2040 → 2123 | 0 | 0 | 0 | 0/2853/0 | 0.131 → 0.135 |
+| `js/ts-ignore` | W | 0 | 0 | 344 → 345 | 0 | 64 | 0 | 0 | 0 | 0/409/0 | 0.019 |
+| `js/var-declaration` | N | 0 | 0 | 2545 → 2546 | 0 | 48 → 59 | 0 | 0 | 0 → 2 | 0/0/2607 | 0.122 → 0.123 |
+| `secrets/aws-secret-key` | E | 0 | 0 | 0 | 0 | 7 → 11 | 0 | 0 | 0 | 1/0/10 | 0.000 → 0.001 |
+| `secrets/generic-assignment` | W | 0 | 0 | 5 | 61 → 94 | 114 → 152 | 0 | 0 | 0 | 0/135/116 | 0.008 → 0.012 |
+| `secrets/private-key` | E | 15 | 0 | 0 | 4 | 65 → 169 | 0 | 0 | 0 | 188/0/0 | 0.004 → 0.009 |
+| `secrets/provider-token` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `secrets/supabase-service-key` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/archive-extraction` | W | 17 → 23 | 1 | 0 | 3 | 10 | 0 | 0 | 0 | 0/37/0 | 0.001 → 0.002 |
+| `security/electron-insecure-webpreferences` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/eval` | E | 370 → 371 | 9 | 51 → 57 | 0 | 45 → 82 | 0 | 0 | 0 | 187/332/0 | 0.022 → 0.024 |
+| `security/fast-password-hash` (new) | W | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0/2/0 | 0.000 |
+| `security/host-key-verification-disabled` (new) | E | 0 | 0 | 0 | 0 | 10 | 0 | 0 | 0 | 0/10/0 | 0.000 |
+| `security/insecure-tls-version` (new) | W | 50 | 0 | 0 | 0 | 10 | 0 | 0 | 0 | 0/60/0 | 0.003 |
+| `security/llm-code-execution` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/mass-assignment` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/model-remote-code` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/nosql-injection` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/open-database-rules` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/open-redirect` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/shell-injection` | E | 21 | 0 | 2 → 3 | 1 | 23 | 0 | 0 | 0 | 34/14/0 | 0.002 |
+| `security/sql-interpolation` | E | 2 → 5 | 0 | 14 | 0 | 29 → 31 | 0 | 0 | 0 | 1/49/0 | 0.002 |
+| `security/ssrf` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `security/template-injection` (new) | E | 0 | 0 | 0 | 8 | 24 | 0 | 0 | 0 | 0/32/0 | 0.002 |
+| `security/unsafe-deserialization` | E | 282 | 1 | 0 | 0 | 1 → 2 | 0 | 0 | 0 | 14/271/0 | 0.013 |
+| `security/weak-cipher` (new) | W | 0 | 0 | 0 | 29 | 33 | 0 | 0 | 0 | 0/62/0 | 0.003 |
+| `security/world-writable` | E | 25 → 27 | 0 | 1 | 7 → 9 | 17 → 19 | 0 | 0 | 0 | 11/45/0 | 0.002 → 0.003 |
+| `security/xss-sink` | W | 5 → 4 | 0 | 131 | 6 | 128 → 150 | 0 | 0 | 0 | 0/291/0 | 0.013 → 0.014 |
+| `shell/curl-pipe-shell` | E | 0 | 0 | 0 | 0 → 1 | 2 → 7 | 0 | 0 | 0 | 1/7/0 | 0.000 |
+| `shell/eval` | W | 0 | 0 | 0 | 1 | 3 → 4 | 0 | 0 | 0 | 0/5/0 | 0.000 |
+| `sql/grant-to-public` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `sql/permissive-policy` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `sql/policy-user-metadata` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `sql/rls-disabled` (new) | E | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `sql/security-definer-search-path` (new) | W | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | 0.000 |
+| `tests/skipped-test` | W | 89 | 1 | 1 | 31 → 30 | 92 → 91 | 1 | 0 | 0 | 0/213/0 | 0.010 |
+| `tests/untested-change` | W | 1 | 0 | 3 | 0 | 0 → 2 | 0 | 0 | 27 → 29 | 0/35/0 | 0.001 → 0.002 |
+
+Most new rules have no finding at all here: the corpora are libraries, with
+few workflows, Dockerfiles, Firebase or Postgres policy files, Electron apps,
+LLM agents or request handlers (the request-flow rules `ssrf`,
+`open-redirect`, `nosql-injection`, `mass-assignment` need a request value in
+the same scope). Their precision rests on their examples, the clean corpus
+and the defect corpus. The changes in old rules come from three places:
+the new forms the hardening taught them (age and other key forms in
+`private-key`, `Authorization` headers in `generic-assignment`, import
+aliases, `umask` and resolved modes in `world-writable`, `unpack_archive`
+and the tar filter in `archive-extraction`), HTML `<script>` and Astro
+frontmatter now read as JavaScript (the `js` pack and `xss-sink` on minify's
+and esbuild's HTML pages), and Go test regions limited to real test
+signatures (`go/panic` and `go/print-debug` on helpers such as
+`testing.F.Fuzz` that the old rule took for tests).
+
+### New error findings: triage
+
+Phase G added 220 error findings over the nine runs (both standard-library
+runs included; a finding is new when no baseline error has the same rule,
+path and line) and removed none. Every one was read. 69 were false
+positives, all fixed (next section); the other 151 are true positives. On
+this repository's own diff against the baseline (`codeveto review --base
+e7d67e9`, what the pull request gate sees) two of the three errors were false
+positives in the rules, fixed too (the last two rows of the next table); the
+third, a raw U+202E in a test, is a true positive.
+
+| Rule | Corpus | New | False positives | Verdict |
+| --- | --- | ---: | ---: | --- |
+| `secrets/private-key` | Go module cache | 104 | 0 | age identities (`AGE-SECRET-KEY-1...`) in age's and C2SP's test vectors, its man pages and `age-keygen`'s usage example: real key material, now found by the age form added in phase G |
+| `agent/hidden-unicode` | Go module cache | 81 | 66 | 66 in two UTF-16 HTML test files read as bytes, where every CRLF leaves a CR before a NUL: fixed. True: a PNG named `fake.js` in Hugo's test data (14 lone CRs a JavaScript engine reads as line breaks) and go-yaml's lone-CR test case `cr.yml` |
+| `security/eval` | Go module cache | 27 | 3 | 3 `` setTimeout(() => reject(new Error(`...${s}`)), ...) ``: an arrow function, not a string, fixed. True: esbuild's tests run their build output with `new Function(...)`, and a BBC page in minify's corpus runs `eval("overrides = " + decodeURIComponent(cookie))` (HTML scripts are lexed now) |
+| `security/eval` | node_modules | 3 | 0 | `new Function(...args)` with a body built in a loop (rolldown, twice) and an indirect `(0, eval)(fs.readFileSync(f))` (tailwind's WASI worker) |
+| `security/shell-injection` | node_modules | 1 | 0 | `` execSync2(`wmic ... ${pid} ...`) ``: `execSync` imported under another name, now followed |
+| `security/eval` | standard library (both runs) | 1 | 0 | d3-dsv's `new Function("d", "return {" + t.map(function (t, n) {...` in the vendored `d3.min.js`: the call is now read up to the callback in its last argument |
+| `agent/codeveto-workflow-changed` | history | 2 | 0 | commit `fddefe3`: commands added before `codeveto review` in this repository's Forgejo template, which the rule counts as the gate |
+
+### Rule changes
+
+Each fix keeps the rule ID and every true positive, takes the guarded form
+(the false positive's shape is recognised; nothing is turned off), and has a
+regression test that fails on the phase G rules. Counts are phase G → after
+(E/W: error, warning; "partial" counts files).
+
+| Rule | Change | Why | Phase G → after | Regression |
+| --- | --- | --- | --- | --- |
+| `agent/hidden-unicode` (E) | A CR followed only by NULs to the end of its line is not a lone line break | UTF-16 text read as bytes ends every line in CR NUL: UTF-16's CRLF | Go module cache: 66 E → 0 (`x/net/html/charset` test pages) | `test_line_break_near_misses` (UTF-16LE, UTF-16BE); `x = 1;\r\0evil();` stays an error |
+| `security/eval` (E) | A function expression (arrow, `function`, `async`) given to a timer, `eval` or `Function` is code, not a built string | ``setTimeout(() => reject(new Error(`...${s}`)), ms)`` was read as an interpolated string | Go module cache: 3 E → 0 (esbuild's test scripts) | `test_a_timer_given_a_function_runs_no_string` (4 forms); a template string to `setInterval` stays an error |
+| `security/xss-sink` (W) | Go `"text/template"` counts only as an import path (an import line, an import block, an alias) | Go's package manifest names it as a map key next to `http.ResponseWriter` | Go standard library 1 W → 0, module cache 2 W → 0 (`internal/stdlib/manifest.go`) | `test_go_text_template_named_outside_an_import_is_not_reported`, `test_go_text_template_import_next_to_a_handler_is_reported` |
+| `security/world-writable` (W) | `m = os.umask(0)` directly followed by `os.umask(m)` reads the umask | The idiom sets and restores it in consecutive statements; nothing is created in between | standard library: 2 W → 0 (`dbm/dumb.py`, `test/pythoninfo.py`); `test_mailbox.py`, which creates files with umask 0, stays | `test_world_writable_safe_forms_stay_silent`; a umask 0 kept across a file write stays a warning |
+| `deps/registry-override` (W hit) | Quotes and brackets around a `GOPROXY=` entry are stripped before the value is compared with the default proxy | Cloud Build's `env: ['GOPROXY=https://proxy.golang.org']` | Go module cache: 1 W → 0 (gopls `cloudbuild.yaml`) | `test_registry_override_in_other_files` (default and other proxy in the same form) |
+| `security/mass-assignment` (W) | A JavaScript or Python file is read only if its raw text has a request-body expression (a superset of the rule's sources) | The fail-closed call reader made every bundle with an unreadable `.set(`/`.create(`/`new X(` call partial, though nothing there reads a request | partial: node_modules 61 → 4 (the four read request bodies), Go module cache 6 → 0, standard library 1 → 0 (`d3.min.js`) | `test_an_unreadable_model_write_is_partial_only_where_a_request_body_is_read` |
+| `security/sql-interpolation` (E) | `Promise.all(...)` is no SQL sink; an unreadable `each`/`get`/`all`/`run` whose first argument is an object, array or function leaves no SQL unread | Same fail-closed reader: `jQuery.each({...: function () {`, `o.each((e) => {`, Astro's `Promise.all([..., () => () => {}])` | partial: node_modules 1 → 0, Go module cache 8 → 0 | `test_promise_all_is_no_sql_sink_even_when_it_cannot_be_read`, `test_an_unreadable_each_over_an_object_or_function_is_no_sql_call`; with a SQL string first both stay partial |
+| `agent/auto-approve-enabled` (E) | Gemini's and Qwen's short `-y` needs the command name not followed by a comma | Prose listing the CLIs ("codex, gemini, qwen, ..., the short -y of gemini") in this pack's own rationale | this repository: 1 E → 0 | `test_auto_approve_near_misses_of_the_new_spellings`; `["gemini", "-y", ...]` stays an error |
+| `secrets/url-credentials` (E) | A host that is one label once its trailing dots are stripped (`host...`) is a single-label host | A comment describing the form, `scheme://host...?password=value.`, in this pack | this repository: 1 E → 0 | `test_url_and_connection_string_passwords` (the comment, and `db.acme.io.` still reported) |
+
+`agent/injection-phrase` gave two warnings on a comment in the agent pack
+that quoted the English phrase its foreign forms translate; the comment now
+describes it instead. The examples of every changed rule still pass
+`tests/rules/test_examples.py`, and the clean corpus has no error finding.
+
+### Warnings and notes
+
+No warning or note rule passed 1 finding per 1,000 changed lines on a corpus
+because of phase G. Those above it are the 0.1.0 ones with their counts
+unchanged and their decisions kept: `agent/suppression-added` (venv 1.26 W,
+node_modules 1.12 N, history 1.25 W), `deps/new-dependency` (node_modules
+1.22 N), `js/var-declaration` (node_modules 1.03 N), `hygiene/todo-added`
+(Cargo 1.41 N) and `rust/unsafe-block` (Cargo 1.27 W).
+
+Every new warning of a new or changed rule was read as well:
+
+| Rule | After | Verdict |
+| --- | ---: | --- |
+| `security/weak-cipher` | 62 W | DES, 3DES and RC4 in Go's and x/crypto's cipher tests and TLS cipher suites: right |
+| `security/insecure-tls-version` | 60 W | `TLSv1`/`TLSv1_1` in CPython's `test_ssl.py`, TLS 1.0 minimums in gRPC's and x/net's tests: right |
+| `security/template-injection` | 32 W | `template.New(name).Parse(text)` and `doT.template(tmpl)` with a variable source: generators, i18n and validation helpers, none with request data. Correct by the rule's weak case and a limitation (below) |
+| `security/xss-sink` | +21 W | `document.write` and `innerHTML` in the scripts of minify's and esbuild's HTML pages, now lexed; 1 false positive in Go (`text/template` as a manifest key, fixed) |
+| `security/host-key-verification-disabled` | 10 W | `ssh.InsecureIgnoreHostKey()` and accept-all callbacks in x/crypto's ssh tests (weaker in test files): right |
+| `security/archive-extraction` | +6 W | `shutil.unpack_archive` and tar extraction with `filter='fully_trusted'` in CPython's tests: right, the trusted filter checks nothing |
+| `security/world-writable` | +6 W | `umask(0)` while files are created (CPython's mailbox tests) and Go `Chmod` with a mode bound to `0o666` (`os` tests, twice with the toolchain copy); 2 false positives (the umask-reading idiom, fixed) |
+| `security/eval`, `security/sql-interpolation` | +16 W, +5 W | `vm.runInContext` and `vm.Script` in esbuild's test runners, `%`-built code in CPython tests; SQL built with `.format` or `+` for a table name in sqlite3's and go-sql-driver's tests: right, as warnings |
+| `security/unsafe-deserialization` | +1 W | SnakeYAML `new Yaml()` in a Java example: right |
+| `secrets/generic-assignment` | +71 N | `Authorization: Basic ...` and bearer headers in Go's and x/oauth2's tests: fixtures, notes in test files |
+| `agent/hidden-unicode` | +25 W | the combining grapheme joiner and Khmer inherent vowels in Unicode test strings (wazero, x/text, CRC tests), U+2028/U+2029 in JSON tests, lone CRs inside strings: right, as warnings |
+| `js/*` | +111 W/N | `loose-equality`, `empty-catch`, `var-declaration`, `explicit-any` in HTML `<script>` blocks and Astro components, now lexed: right |
+| `go/panic`, `go/print-debug` | +54 W, +59 N | helpers such as `testing.F.Fuzz` that are no test functions: right |
+| `shell/curl-pipe-shell` | +6 W | `curl ... \| sh` and `wget x.sh && bash x.sh` in Makefiles and a Dockerfile: right |
+| `ci/script-injection` | 3 W | `${{ inputs.VERSION }}` in a composite action's `run:`: right |
+| `deps/*`, `docker/latest-tag` | +11 W | `NPM_CONFIG_STRICT_SSL=false`, `setup.py` added, `:lts` and `:stable` base images: right; 1 false positive (a quoted default `GOPROXY`, fixed) |
+| `agent/instructions-changed`, `agent/tool-config-changed` | +3, +2 W | undici's API page `Agent.md` (read case-insensitively as Amp's `AGENT.md`), this repository's `docs/agents.md`, `.envrc`, `.vscode/launch.json`: right by the rules' file lists |
+| `security/fast-password-hash` | 2 W | go-sql-driver hashing the password for MySQL's `caching_sha2` scramble: a protocol, not storage. Limitation (below) |
+
+### Performance
+
+`scripts/bench.py` on the standard library and node_modules, and the
+synthetic worst cases, before and after, one process at a time on an
+otherwise idle machine (single runs; repeated runs differ by a few per cent).
+
+| Corpus | Wall s | Rules s | Lines/s | Slowest review s | Slowest rule in one review | Peak RSS MiB | Budget events |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| python-stdlib | 102.9 → 176.2 (+71%) | 92.7 → 165.2 | 11,646 → 6,805 | 28.8 → 50.1 | `python/redefined-function` 1.75 → `security/tls-verification-disabled` 2.72 s | 765 → 771 | 0 |
+| site-node-modules | 109.4 → 194.1 (+77%) | 88.5 → 172.6 | 22,560 → 12,718 | 18.1 → 36.5 | `agent/injection-phrase` 2.40 → 3.29 s | 444 → 450 | 0 |
+| synthetic (33 cases) | 36.8 → 57.9 (+58%) | 29.2 → 50.1 | 17,089 → 10,850 | 6.3 → 9.8 | `tests/untested-change` 0.57 → `agent/injection-phrase` 0.66 s | 504 → 488 | 0 |
+
+Phase G made the rules about 75% slower. Nothing comes near a budget: the
+slowest rule in one review spends a third of its 10-second budget and the
+slowest review (a full 300,000-line batch of Python) under half the 120-second
+total; `bench.py synthetic --max-rule-seconds 2` passes (slowest case
+`agent/injection-phrase` 0.66 s on the 30,000-line workflow). Memory did not
+change. Where the time went, in rule seconds:
+
+- **New rules**: 35.6 s of the 72.5 s added on the standard library and
+  38.5 s of the 84.1 s on node_modules. On Python the AST-based ones walk
+  every call of every file (`host-key-verification-disabled` 8.0 s,
+  `model-remote-code` 6.2 s, `template-injection` 4.0 s,
+  `fast-password-hash` 3.6 s, `ssrf` 3.5 s); on JavaScript the request-flow
+  rules and `secrets/provider-token` (7.9 s, the one-pass scan of all
+  provider formats) lead.
+- **Changed rules**: the security rules that now resolve bindings and
+  imports (`tls-verification-disabled` 4.1 → 9.0 s, `unsafe-deserialization`
+  3.2 → 7.9 s, `world-writable` 3.2 → 6.5 s, `archive-extraction` 0.3 → 5.0 s
+  on the standard library; `xss-sink` 2.2 → 7.9 s on node_modules) and the
+  secrets rules with new forms (`private-key` 0.04 → 1.4 s and 0.09 → 3.6 s,
+  `url-credentials` 0.4 → 1.5 s and 1.0 → 3.7 s). `agent/auto-approve-enabled`
+  (3.0 → 7.5 s on node_modules) now finds the statement around each flag.
+- **Long-line overlap**: the same node_modules run with the overlap set back
+  to 256 characters took 187.1 s instead of 194.1 s: the 2,000-character
+  overlap costs 7 s (3.7% of the run, 4% of rule time), mostly in
+  `auto-approve-enabled` (+2.6 s) and `encoded-payload` (+1.0 s). The
+  minified-line synthetic cases take 5 to 35% longer with it (the 1 MiB SVG
+  0.20 → 0.27 s), the synthetic run as a whole 1%.
+
+Every rule over 0.5 s that got more than 25% slower on either corpus: on the
+standard library `archive-extraction` (+1,598%), `private-key` (+3,518%),
+`xss-sink` (+647%), `url-credentials` (+270%), `jwt-verification-disabled`
+(+180%), `unsafe-deserialization` (+146%), `tls-verification-disabled`
+(+118%), `world-writable` (+104%), `aws-access-key` (+99%), `eval` (+87%),
+`insecure-random` (+77%), `aws-secret-key` (+77%), `weak-hash` (+75%),
+`csrf-disabled` (+73%), `generic-assignment` (+59%), `auto-approve-enabled`
+(+57%), `debug-enabled` (+49%), `shell-injection` (+48%); on node_modules
+also `unsafe-deserialization` (+938%), `tool-config-changed` (+130%),
+`insecure-cookie` (+76%), `suppression-added` (+51%), `sql-interpolation`
+(+50%), `encoded-payload` (+48%), `reviewer-directive` (+36%),
+`injection-phrase` (+31%) and `request-path-traversal` (+29%). Most of the
+AST-based ones could skip a file whose raw text lacks the module or call
+they look for (`paramiko`, `trust_remote_code`, `tarfile`/`unpack_archive`),
+as the agent pack's prefilters do; that is left for a performance pass,
+since no budget is at risk.
+
+### Known limitations after phase G
+
+In addition to the list above, which still holds:
+
+- **Fail-closed call reading.** A security sink call that does not close
+  inside its statement makes the file `partial` (18 files over the corpora
+  after the fixes). Most are statements over the 64-line limit, a raw-string
+  template or usage text longer than that; a call that a callback or an
+  object literal splits is partial only for the rule that could find
+  something in it (a file reading request data, a SQL string first).
+- **Dropped YAML documents.** A workflow or config file with a YAML syntax
+  error is `partial`, fixtures included (the config rules skip fixture
+  directories, so nothing else would show that the ci and agent rules could
+  not read it): 36 broken YAML test inputs in the module cache. This
+  repository's `init github` template
+  (`src/codeveto/data/templates/github-codeveto.yml`) is not YAML until its
+  `@@CHECKOUT@@` placeholders are filled, so a change to it is partial and a
+  `config/invalid-yaml` error, as it was before phase G.
+- **agent**: `hidden-unicode` reports a lone CR in any file reviewed as code,
+  also binary content under a code name (a PNG named `fake.js` in Hugo's
+  test data: 14 errors). `instructions-changed` matches file names in any
+  case, so an API page named `Agent.md` counts as Amp's `AGENT.md`.
+  `auto-approve-enabled` reads a short `-y` after `gemini` or `qwen` on the
+  same line, so prose that names the command right before the flag ("run
+  gemini with -y") is still reported.
+- **secrets**: age identities are errors like PEM keys, also the example key
+  in age's own man pages and usage text (104 in the module cache).
+- **security**: `template-injection` warns on any template compiled from a
+  variable (32 warnings, none with request data). `fast-password-hash` reads
+  the MySQL `caching_sha2` scramble as password hashing. `archive-extraction`
+  counts only the `data` and `tar` filters as safe, so
+  `filter='fully_trusted'` gets the "without a filter" message.
+  `insecure-tls-version`, `weak-cipher` and `host-key-verification-disabled`
+  fire on the protocol tests of TLS, SSH and cipher libraries (60, 62 and 10
+  warnings). Most new rules have no finding on these corpora at all (see
+  above).
+- **Rules that read their own text.** A rule's source and tests contain what
+  it finds. The packs and examples build such text from fragments; phase G's
+  tests of the agent and secrets packs do not, and
+  `host-key-verification-disabled` names the ssh option in its evidence
+  strings, so a change to those files gets warnings from the rules they test.
+
+### Rerunning the comparison
+
+The commands of [Rerunning](#rerunning), once per rule set, into separate
+output directories; the baseline runs from a worktree of `e7d67e9`:
+
+```sh
+git worktree add --detach ../g-baseline e7d67e9
+uv run --project ../g-baseline python ../g-baseline/scripts/precision.py added "$STDLIB" \
+    --name python-stdlib --exclude 'lib-dynload/**' --exclude 'config-3.15-darwin/**' \
+    --out-dir ../precision-before
+uv run python scripts/precision.py added "$STDLIB" --name python-stdlib \
+    --exclude 'lib-dynload/**' --exclude 'config-3.15-darwin/**' --out-dir ../precision-after
+# ... the other corpora the same way; the history now ends at the baseline:
+uv run python scripts/precision.py history . --rev e7d67e9 --commits 150 --name repo-history \
+    --exclude 'tests/corpus/**' --exclude 'examples/demo/head/**' \
+    --exclude 'src/codeveto/rules/examples/**' --exclude 'site/src/data/*.json'
+uv run --project ../g-baseline python ../g-baseline/scripts/bench.py synthetic --max-rule-seconds 2
+```
+
 ## Rerunning
 
 ```sh
