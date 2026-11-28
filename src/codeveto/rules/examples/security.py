@@ -529,6 +529,20 @@ EXAMPLES = {
         ),
         good("app/settings.py", 'DEBUG = os.environ.get("DJANGO_DEBUG") == "1"\n'),
         good("app/settings/dev.py", "DEBUG = True\n", note="Development settings."),
+        bad(
+            "src/main/resources/application.properties",
+            "server.port=8080\nmanagement.endpoints.web.exposure.include=*  # expect\n",
+            note="Every actuator endpoint, env and heapdump included, is reachable over HTTP.",
+        ),
+        bad(
+            "app/wsgi.py",
+            "from werkzeug.debug import DebuggedApplication\n\n"
+            "app.wsgi_app = DebuggedApplication(app.wsgi_app, evalex=True)  # expect\n",
+        ),
+        good(
+            "src/main/resources/application.properties",
+            "management.endpoints.web.exposure.include=health,info\n",
+        ),
     ],
     "security/weak-hash": [
         bad(

@@ -4183,14 +4183,127 @@ _DEBUG_PATS = (
         re.compile(r"@\s*EnableWebSecurity\s*\(\s*debug\s*=\s*true\s*\)"),
         "Spring Security debug mode logs requests and security details",
     ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bDebuggedApplication\s*\([^;]{0,600}?\bevalex\s*=\s*True\b|\brun_simple\s*\([^;]{0,600}?\buse_(?:debugger|evalex)\s*=\s*True\b"
+        ),
+        "Werkzeug interactive debugger lets anyone who reaches it run code",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"(?<![\w.])(?:FastAPI|Starlette)\s*\([^;]{0,600}?\bdebug\s*=\s*True\b"),
+        "App runs with debug mode enabled",
+    ),
 )
+_SPRING_CONFIG = re.compile(r"\A(?:application|bootstrap)(?:-[\w.-]{1,40})?\.(properties|ya?ml)\Z")
+_SPRING_EXPOSE = re.compile(
+    r"\A\s*management\.endpoints\.web\.exposure\.include\s*[=:]\s*[\"']?([^#!\n]{0,400})"
+)
+_SPRING_ENV = re.compile(
+    r"\A\s*management\.endpoint\.env\.show-values\s*[=:]\s*[\"']?always\b", re.I
+)
+_NODE_INSPECT = re.compile(r"--inspect(?:-brk)?=(?:0\.0\.0\.0|\[::\]|::)(?::\d{1,5})?(?![\w.:])")
+
+
+def _spring_exposes_all(value: str) -> bool:
+    return any(part.strip().strip("\"'") == "*" for part in value.split(","))
+
+
+def _debug_spring_yaml(f: _File) -> Iterator[Hit]:
+    from codeveto.yamlish import YamlMap, YamlScalar, YamlSeq
+
+    result = f.ctx.yaml
+    if result is None:
+        return
+    for doc in result.documents:
+        stack: list[tuple[str, object]] = [("", doc.root)]
+        seen = 0
+        while stack and seen < 20000:
+            path, node = stack.pop()
+            seen += 1
+            if isinstance(node, YamlMap):
+                for e in node.entries:
+                    key = f"{path}.{e.key_text}" if path else e.key_text
+                    if e.value is not None:
+                        stack.append((key.lower(), e.value))
+                continue
+            lines: tuple[int, int] | None = None
+            message = ""
+            if path == "management.endpoints.web.exposure.include":
+                values = node.items if isinstance(node, YamlSeq) else [node]
+                if any(isinstance(v, YamlScalar) and _spring_exposes_all(v.value) for v in values):
+                    lines = (node.start_line, node.end_line)  # type: ignore[attr-defined]
+                    message = "Every actuator endpoint is exposed over HTTP"
+            elif (
+                path == "management.endpoint.env.show-values"
+                and isinstance(node, YamlScalar)
+                and node.value.strip().lower() == "always"
+            ):
+                lines = (node.start_line, node.end_line)
+                message = "The env actuator endpoint shows secret values"
+            if lines is not None:
+                at = f.first_changed(*lines)
+                if at is not None:
+                    yield Hit(at, message=message, evidence=path)
+
+
+def _debug_lines(f: _File, comment: str | None = None) -> Iterator[tuple[int, str]]:
+    for number, text in f.ctx.changed_lines():
+        if comment is not None and text.lstrip().startswith(comment):
+            continue
+        yield number, text
+
+
+def _debug_config(f: _File) -> Iterator[Hit]:
+    name = _basename(f.ctx.path)
+    spring = _SPRING_CONFIG.match(name)
+    if spring and not _DEV_PATH.search(f.ctx.path):
+        if spring.group(1) == "properties":
+            for number, text in _debug_lines(f, "#"):
+                m = _SPRING_EXPOSE.match(text)
+                if m and _spring_exposes_all(m.group(1)):
+                    yield Hit(
+                        number,
+                        message="Every actuator endpoint is exposed over HTTP",
+                        evidence="management.endpoints.web.exposure.include",
+                    )
+                elif _SPRING_ENV.match(text):
+                    yield Hit(
+                        number,
+                        message="The env actuator endpoint shows secret values",
+                        evidence="management.endpoint.env.show-values",
+                    )
+        elif f.lang == "yaml":
+            yield from _debug_spring_yaml(f)
+        return
+    if f.lang == "dockerfile" or (f.lang == "json" and name == "package.json"):
+        for number, text in _debug_lines(f, "#" if f.lang == "dockerfile" else None):
+            m = _NODE_INSPECT.search(text)
+            if m:
+                yield Hit(
+                    number,
+                    column=text.column(m.start()),
+                    message="Node inspector listens on every interface",
+                    evidence="node --inspect=0.0.0.0",
+                )
+    elif f.lang == "shell":
+        for stmt in f.statements():
+            view = f.view(stmt)
+            m = _NODE_INSPECT.search(view.text)
+            if m:
+                hit = f.stmt_hit(
+                    view, m.start(), "Node inspector listens on every interface", "node --inspect"
+                )
+                if hit is not None:
+                    yield hit
 
 
 @rule(
     id="security/debug-enabled",
     severity="warning",
     title="Debug mode enabled",
-    languages=_PY | _GO | _JVM,
+    languages=_PY | _GO | _JVM | _SHELL | {"text", "yaml", "json", "dockerfile"},
     rationale=(
         "Debug modes show stack traces, settings and sometimes an interactive console to anyone "
         "who can reach the app."
@@ -4203,15 +4316,25 @@ def debug_enabled(ctx: FileContext) -> Iterator[Hit]:
 
     Python: module-level ``DEBUG = True`` (Django settings),
     ``app.run(debug=True)``, ``app.debug = True``, ``app.config["DEBUG"] =
-    True``. Go: ``gin.SetMode(gin.DebugMode)`` and the ``net/http/pprof``
-    side-effect import. Java/Kotlin: ``@EnableWebSecurity(debug = true)``.
+    True``, ``FastAPI(debug=True)``/``Starlette(debug=True)``, Werkzeug
+    ``DebuggedApplication(..., evalex=True)`` and ``run_simple(...,
+    use_debugger=True)``. Go: ``gin.SetMode(gin.DebugMode)`` and the
+    ``net/http/pprof`` side-effect import. Java/Kotlin:
+    ``@EnableWebSecurity(debug = true)``. Spring Boot ``application*``
+    properties or YAML: ``management.endpoints.web.exposure.include=*`` and
+    ``management.endpoint.env.show-values=ALWAYS``. Node
+    ``--inspect=0.0.0.0`` in Dockerfiles, ``package.json`` scripts and shell.
 
     Ignores: paths for development, local, test or example settings,
     ``asyncio.run(..., debug=True)``, debug flags read from the environment,
-    ``DEBUG`` inside functions or classes, and JS/TS (no common
-    framework-level switch).
+    ``DEBUG`` inside functions or classes, ``--inspect`` on the default
+    loopback address, and JS/TS sources (no common framework-level switch).
     """
-    yield from _scan(_File(ctx), _DEBUG_PATS)
+    f = _File(ctx)
+    if f.lang in ("text", "yaml", "json", "dockerfile", "shell"):
+        yield from _debug_config(f)
+        return
+    yield from _scan(f, _DEBUG_PATS)
 
 
 # --- security/weak-hash --------------------------------------------------------------------------
