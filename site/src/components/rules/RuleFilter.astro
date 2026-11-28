@@ -1,0 +1,147 @@
+---
+/**
+ * Optional filter for the rule catalogue: text (ID, title, rationale, hint) and severity.
+ * Without script the controls stay hidden and every rule shows; an inline script unhides
+ * them before first paint, so nothing shifts when the module script attaches.
+ */
+import type { SeverityCounts } from '../../data/rules';
+
+interface Props {
+  total: number;
+  counts: SeverityCounts;
+}
+
+const { total, counts } = Astro.props;
+---
+
+<div class="filter" hidden data-rule-filter data-total={total}>
+  <div class="field grow">
+    <label for="rule-filter-text">Filter rules</label>
+    <input id="rule-filter-text" type="search" autocomplete="off" spellcheck="false" placeholder="ID, title or text" />
+  </div>
+  <div class="field">
+    <label for="rule-filter-severity">Severity</label>
+    <select id="rule-filter-severity">
+      <option value="">All severities</option>
+      <option value="error">Error ({counts.error})</option>
+      <option value="warning">Warning ({counts.warning})</option>
+      <option value="note">Note ({counts.note})</option>
+    </select>
+  </div>
+  <p class="status" role="status" aria-live="polite" data-filter-status></p>
+</div>
+<script is:inline>
+  document.currentScript.previousElementSibling.hidden = false;
+</script>
+
+<script>
+  const root = document.querySelector<HTMLElement>('[data-rule-filter]');
+  const text = root?.querySelector<HTMLInputElement>('#rule-filter-text');
+  const severity = root?.querySelector<HTMLSelectElement>('#rule-filter-severity');
+  const status = root?.querySelector<HTMLElement>('[data-filter-status]');
+
+  if (root && text && severity && status) {
+    const total = Number(root.dataset.total);
+    const rules = [...document.querySelectorAll<HTMLElement>('[data-rules] .rule')].map((el) => ({
+      el,
+      severity: el.dataset.severity ?? '',
+      haystack: [...el.querySelectorAll('[data-filter-text]')].map((n) => n.textContent ?? '').join(' ').toLowerCase(),
+    }));
+    const packs = [...document.querySelectorAll<HTMLElement>('[data-pack]')];
+    const empty = document.querySelector<HTMLElement>('[data-filter-empty]');
+    const plural = new Intl.PluralRules('en');
+
+    const apply = (event?: Event) => {
+      const terms = text.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const level = severity.value;
+      let shown = 0;
+      for (const rule of rules) {
+        const match = (!level || rule.severity === level) && terms.every((t) => rule.haystack.includes(t));
+        rule.el.hidden = !match;
+        if (match) shown += 1;
+      }
+      for (const pack of packs) {
+        pack.hidden = !pack.querySelector('.rule:not([hidden])');
+        // The pack's entry in the pack navigation follows its section.
+        const link = document.querySelector<HTMLElement>(`[data-pack-link="${pack.id}"]`);
+        if (link) link.hidden = pack.hidden;
+      }
+      if (empty) empty.hidden = shown > 0;
+      const filtered = terms.length > 0 || level !== '';
+      const noun = plural.select(total) === 'one' ? 'rule' : 'rules';
+      // Silent on load; after the reader changes the filter, a cleared filter is announced too.
+      status.textContent = filtered ? `${shown} of ${total} ${noun} shown` : event ? `All ${total} ${noun} shown` : '';
+    };
+
+    text.addEventListener('input', apply);
+    severity.addEventListener('change', apply);
+    document.querySelector('[data-filter-clear]')?.addEventListener('click', (event) => {
+      text.value = '';
+      severity.value = '';
+      apply(event);
+      text.focus();
+    });
+    // Values typed (or restored by the browser) before this script ran.
+    apply();
+  }
+</script>
+
+<style>
+  .filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px 16px;
+  }
+
+  .filter[hidden] {
+    display: none;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .grow {
+    flex: 1 1 18rem;
+    max-width: 28rem;
+  }
+
+  label {
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+
+  input,
+  select {
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--ink-3);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 1rem;
+  }
+
+  input::placeholder {
+    color: var(--ink-3);
+  }
+
+  input:focus-visible,
+  select:focus-visible {
+    outline-offset: 1px;
+  }
+
+  .status {
+    flex-basis: 100%;
+    margin: 0;
+    min-height: 1.5em;
+    color: var(--ink-3);
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+  }
+</style>

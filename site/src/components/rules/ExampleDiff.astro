@@ -1,0 +1,162 @@
+---
+/**
+ * One file of a rule example as a compact diff: line number, +/- sign and text, with the
+ * lines the rule is expected to report marked by the rule's CLI symbol. Long lines scroll
+ * inside the box, never the page.
+ *
+ * The page renders about 4,000 diff lines, so the markup is kept small: one-letter classes
+ * under `.xdiff`, and global (prefixed) styles instead of scoped ones, which would add an
+ * attribute to every element.
+ */
+import type { ExampleFile, Severity } from '../../data/rules';
+
+interface Props {
+  file: ExampleFile;
+  severity: Severity;
+}
+
+const { file, severity } = Astro.props;
+const SYMBOLS: Record<Severity, string> = { error: '✕', warning: '▲', note: '·' };
+const symbol = SYMBOLS[severity];
+const OPS = { '+': 'a', '-': 'd', ' ': 'c' } as const;
+
+const status = [
+  file.status === 'renamed' && file.old_path ? `renamed from ${file.old_path}` : null,
+  file.status === 'added' ? 'new file' : null,
+  file.status === 'deleted' ? 'deleted' : null,
+  file.old_mode && file.new_mode && file.old_mode !== file.new_mode ? `mode ${file.old_mode} → ${file.new_mode}` : null,
+  file.status === 'added' && file.new_mode && file.new_mode !== '100644' ? `mode ${file.new_mode}` : null,
+  file.kind === 'binary' ? 'binary' : null,
+  file.kind === 'symlink' ? 'symlink' : null,
+  file.kind === 'submodule' ? 'submodule' : null,
+].filter(Boolean);
+const width = Math.max(1, ...file.lines.map((l) => String(l.new ?? l.old ?? '').length));
+---
+
+<div class:list={['xfile', `sev-${severity}`]}>
+  <p class="xpath">
+    <span class="xname">{file.path}</span>
+    {status.length > 0 && <span class="xstatus">{status.join(' · ')}</span>}
+    {
+      file.file_hit && (
+        <span class="xwhole">
+          <span aria-hidden="true">{symbol}</span> reported on the whole file
+        </span>
+      )
+    }
+  </p>
+  {
+    file.lines.length > 0 ? (
+      <pre class="xdiff" style={`--ln:${width}ch`} tabindex="0" aria-label={`Diff of ${file.path}`}><code>{file.lines.map((l) => (
+        <span class={l.hit ? `r ${OPS[l.op]} h` : `r ${OPS[l.op]}`}>{l.hit && <span class="m" aria-hidden="true">{symbol}</span>}<span class="n">{l.new ?? l.old}</span><span class="s">{l.op}</span>{l.text}{l.hit && <span class="vh"> (reported here)</span>}</span>
+      ))}</code></pre>
+    ) : (
+      <p class="xstatus">No text content.</p>
+    )
+  }
+</div>
+
+<style is:global>
+  .xfile + .xfile {
+    margin-top: 12px;
+  }
+
+  .xpath {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+    margin: 0 0 6px;
+    font: 400 0.8125rem/1.5 var(--font-mono);
+  }
+
+  .xname {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
+
+  .xstatus,
+  .xwhole {
+    margin: 0;
+    color: var(--ink-3);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+  }
+
+  .xwhole {
+    color: var(--ink-2);
+  }
+
+  /* The veto colour marks blocking severity only; warnings and notes stay neutral. */
+  .xfile.sev-error .xwhole,
+  .xfile.sev-error .xdiff .m {
+    color: var(--veto);
+  }
+
+  .xdiff {
+    margin: 0;
+    padding: 8px 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    font: 400 0.8125rem/1.6 var(--font-mono);
+    font-variant-ligatures: none;
+    color: var(--ink-2);
+  }
+
+  /* One grid column as wide as the widest line, so row backgrounds reach the end when the box
+     scrolls; a grid also drops the whitespace between rows. */
+  .xdiff code {
+    display: grid;
+    width: max-content;
+    min-width: 100%;
+    font-size: inherit;
+  }
+
+  .xdiff .r {
+    position: relative;
+    padding: 0 16px 0 3ch;
+    white-space: pre;
+  }
+
+  .xdiff .m {
+    position: absolute;
+    left: 0;
+    width: 3ch;
+    text-align: center;
+    user-select: none;
+  }
+
+  .xdiff .n {
+    display: inline-block;
+    width: var(--ln);
+    margin-right: 1.5ch;
+    text-align: right;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+
+  .xdiff .s {
+    display: inline-block;
+    width: 2ch;
+    user-select: none;
+  }
+
+  .xdiff .a {
+    background: var(--add);
+    color: var(--ink);
+  }
+
+  .xdiff .d {
+    color: var(--ink-3);
+  }
+
+  .xdiff .h {
+    color: var(--ink);
+    font-weight: 500;
+  }
+</style>

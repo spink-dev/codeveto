@@ -1,0 +1,226 @@
+---
+/**
+ * One rule of the catalogue: ID, severity, marks, title, rationale and hint, then a
+ * disclosure with its bad and good examples as diffs. The row's id is the rule ID, so
+ * /rules/#agent/reviewer-directive links straight to it.
+ */
+import InlineText from '../InlineText.astro';
+import ExampleDiff from './ExampleDiff.astro';
+import type { Rule, Severity } from '../../data/rules';
+
+interface Props {
+  rule: Rule;
+}
+
+const { rule } = Astro.props;
+const SYMBOLS: Record<Severity, string> = { error: '✕', warning: '▲', note: '·' };
+const bad = rule.examples.filter((e) => e.kind === 'bad');
+const good = rule.examples.filter((e) => e.kind === 'good');
+const groups = [
+  { kind: 'bad', title: 'Reported', items: bad },
+  { kind: 'good', title: 'Not reported', items: good },
+] as const;
+---
+
+<li class="rule" id={rule.id} data-severity={rule.severity}>
+  <div class="head" data-filter-text>
+    <a class="rid" href={`#${rule.id}`}>{rule.id}</a>
+    <p class="marks">
+      <span class={`sev sev-${rule.severity}`}><span aria-hidden="true">{SYMBOLS[rule.severity]}</span> {rule.severity}</span>
+      {rule.non_waivable && <span class="mark">non-waivable</span>}
+      {!rule.default_enabled && <span class="mark">off by default</span>}
+    </p>
+  </div>
+  <div class="body">
+    <h3 data-filter-text>{rule.title}</h3>
+    <p class="rationale" data-filter-text><InlineText text={rule.rationale} /></p>
+    <p class="hint" data-filter-text><span class="label">Fix:</span> <InlineText text={rule.hint} /></p>
+    <details class="examples">
+      <summary>Examples <span class="count">{bad.length} bad, {good.length} good</span></summary>
+      {
+        groups.map((group) => (
+          <div class="group">
+            <h4>{group.title}</h4>
+            <ol>
+              {group.items.map((example) => (
+                <li class="example">
+                  {example.note && <p class="note"><InlineText text={example.note} /></p>}
+                  {example.files.map((file) => (
+                    <ExampleDiff file={file} severity={rule.severity} />
+                  ))}
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))
+      }
+    </details>
+  </div>
+</li>
+
+<style>
+  .rule {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+    gap: 8px clamp(24px, 4vw, 56px);
+    padding: 24px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .rule[hidden] {
+    display: none;
+  }
+
+  .rule > * {
+    min-width: 0;
+  }
+
+  .rid {
+    font: 400 0.875rem/1.5 var(--font-mono);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition: text-decoration-color var(--duration-hover) ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .rid:hover {
+      text-decoration-color: currentColor;
+    }
+  }
+
+  .marks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 0;
+  }
+
+  .sev,
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 8px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-sm);
+    color: var(--ink-2);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  /* The veto colour marks blocking severity only; warnings and notes stay neutral. */
+  .sev-error {
+    color: var(--veto);
+    border-color: currentColor;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 1.0625rem;
+    font-weight: 500;
+    line-height: 1.4;
+    text-wrap: balance;
+  }
+
+  .rationale,
+  .hint {
+    margin: 6px 0 0;
+    max-width: 65ch;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+    text-wrap: pretty;
+  }
+
+  .label {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .examples {
+    margin-top: 14px;
+  }
+
+  summary {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    cursor: pointer;
+    padding: 4px 0;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    list-style: none;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  /* A chevron drawn with borders turns when the disclosure opens; no other motion. */
+  summary::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    margin-right: 2px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: translateY(-2px) rotate(-45deg);
+  }
+
+  details[open] > summary::before {
+    transform: translateY(-3px) rotate(45deg);
+  }
+
+  .count {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .group {
+    margin-top: 16px;
+  }
+
+  h4 {
+    margin: 0 0 8px;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--ink);
+  }
+
+  ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .example + .example {
+    margin-top: 20px;
+  }
+
+  .note {
+    margin: 0 0 8px;
+    color: var(--ink-2);
+    font-size: 0.875rem;
+    max-width: 65ch;
+  }
+
+  @media (max-width: 700px) {
+    .rule {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+    }
+
+    .marks {
+      margin: 0;
+    }
+  }
+</style>

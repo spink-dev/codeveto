@@ -1,11 +1,218 @@
 ---
+/**
+ * The rule catalogue, built at build time from site/src/data/rules.json (scripts/site_data.py,
+ * from the live registry). Complete without script; the filter is an optional enhancement.
+ */
 import Base from '../../layouts/Base.astro';
-import Placeholder from '../../components/Placeholder.astro';
+import RuleFilter from '../../components/rules/RuleFilter.astro';
+import RuleItem from '../../components/rules/RuleItem.astro';
+import { rulesData } from '../../data/rules';
 
 const title = 'Rules';
 const description = 'Every CodeVeto rule with its ID, severity, rationale and examples that prove it fires.';
+const { total, counts, packs, rules } = rulesData;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const breakdown = (c: typeof counts) =>
+  (['error', 'warning', 'note'] as const)
+    .filter((s) => c[s] > 0)
+    .map((s) => plural(c[s], s))
+    .join(' · ');
 ---
 
 <Base title={`${title} · CodeVeto`} description={description}>
-  <Placeholder title={title} description={description} note="The full rule catalogue, generated from the CLI, is coming soon." />
+  <div class="wrap page">
+    <h1 class="page-title">{title}</h1>
+    <p class="sub">
+      {total} rules in {packs.length} packs, each with a stable ID and a severity. Rules report only on lines the
+      change touched. Error findings block the merge by default; warnings and notes are reported without blocking.
+    </p>
+    <p class="sub more">
+      Every rule ships examples that prove it: the reported ones show the line it finds, the others stay silent.
+      Non-waivable rules cannot be disabled or downgraded by repository config.{' '}
+      <code>codeveto explain RULE_ID</code> shows one rule in the terminal.
+    </p>
+
+    <nav class="packs-nav" aria-label="Rule packs">
+      <ul>
+        {
+          packs.map((pack) => (
+            <li data-pack-link={pack.name}>
+              <a href={`#${pack.name}`}>
+                {pack.title} <span class="n">{pack.total}</span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+
+    <RuleFilter total={total} counts={counts} />
+    <div class="filter-empty" hidden data-filter-empty>
+      <p>No rule matches this filter.</p>
+      <button type="button" class="clear" data-filter-clear>Clear the filter</button>
+    </div>
+
+    <div data-rules>
+      {
+        packs.map((pack) => (
+          <section class="pack" id={pack.name} aria-labelledby={`${pack.name}-title`} data-pack>
+            <div class="pack-head">
+              <h2 id={`${pack.name}-title`}>{pack.title}</h2>
+              <p class="pack-count">
+                <span class="mono">{pack.name}/</span> · {breakdown(pack.counts)}
+              </p>
+              <p class="pack-desc">{pack.description}</p>
+            </div>
+            <ul class="rules">
+              {rules
+                .filter((r) => r.pack === pack.name)
+                .map((rule) => (
+                  <RuleItem rule={rule} />
+                ))}
+            </ul>
+          </section>
+        ))
+      }
+    </div>
+  </div>
 </Base>
+
+<style>
+  .page {
+    padding: clamp(72px, 10vw, 128px) 0;
+  }
+
+  /* Inner pages use the section heading role, not the hero display size. */
+  .page-title {
+    font-size: clamp(1.9rem, 1.4rem + 1.6vw, 2.75rem);
+    line-height: 1.08;
+    letter-spacing: -0.018em;
+    margin: 0 0 18px;
+    max-width: 20ch;
+  }
+
+  .more {
+    margin-top: 12px;
+  }
+
+  .packs-nav {
+    margin: 40px 0 32px;
+    padding-top: 24px;
+    border-top: 1px solid var(--line);
+  }
+
+  .packs-nav ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .packs-nav a {
+    display: inline-flex;
+    gap: 6px;
+    align-items: baseline;
+    padding: 6px 0;
+    font-size: 0.9375rem;
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition: text-decoration-color var(--duration-hover) ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .packs-nav a:hover {
+      text-decoration-color: currentColor;
+    }
+  }
+
+  .packs-nav .n {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .filter-empty {
+    margin-top: 32px;
+    color: var(--ink-2);
+  }
+
+  .filter-empty p {
+    margin: 0 0 8px;
+  }
+
+  .filter-empty[hidden] {
+    display: none;
+  }
+
+  .clear {
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--duration-hover) ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .clear:hover {
+      background: var(--bg-2);
+    }
+  }
+
+  .pack {
+    margin-top: 64px;
+    scroll-margin-top: 76px;
+  }
+
+  .pack[hidden] {
+    display: none;
+  }
+
+  .pack-head {
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--ink);
+  }
+
+  .pack h2 {
+    font-size: 1.5rem;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    margin: 0 0 6px;
+    max-width: none;
+  }
+
+  .pack-count {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    color: var(--ink-2);
+  }
+
+  .pack-desc {
+    margin: 8px 0 0;
+    max-width: 65ch;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+    text-wrap: pretty;
+  }
+
+  .rules {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+</style>
