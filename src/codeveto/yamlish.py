@@ -352,7 +352,18 @@ class _Parser:
         row = self.lines[li]
         n = len(row) - len(row.lstrip(" "))
         if n < len(row) and row[n] == "\t":
-            raise self.error_at(li, "tab-indent", "tab character in indentation")
+            k = self.skip_space(row, n)
+            c = row[k : k + 1]
+            if c in ("-", "?", ":") and (k + 1 == len(row) or row[k + 1] in " \t"):
+                block = True
+            else:
+                block = self.key_line(row, k)
+            if block:
+                raise self.error_at(li, "tab-indent", "tab character in indentation")
+            # A tab before a plain scalar's continuation or flow content: the
+            # yaml npm package and Go's yaml.v3 accept some of these, PyYAML
+            # none, so this reader cannot tell what a runner sees.
+            raise self.unsupported_at(li, "tab before content in indentation; readers disagree")
         return n
 
     def at_doc_marker(self, li: int) -> bool:

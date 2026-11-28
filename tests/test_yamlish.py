@@ -634,3 +634,28 @@ def test_line_breaks_other_than_lf_are_unsupported(brk: str) -> None:
 
 def test_crlf_line_ends_stay_supported() -> None:
     assert parse("a: 1\r\nb: 2\r\n").ok
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: x\n \ty\n",  # Go's yaml.v3 and the yaml npm package read {"a": "x y"}
+        "a:\n  b: x\n   \ty\n",
+        "foo:\n \tbar\n",  # the yaml npm package reads {"foo": "bar"}
+        "a: [1,\n \t2]\n",
+    ],
+)
+def test_tab_before_non_block_content_is_unsupported_not_an_error(text: str) -> None:
+    # A reader error drops the document without partial coverage, so a
+    # workflow a runner accepts must never become an error here.
+    result = parse(text)
+    assert not result.errors
+    assert any("tab before content" in note for note in result.unsupported) or result.documents
+
+
+@pytest.mark.parametrize(
+    "text", ["a:\n\tb: c\n", "a:\n \tb: c\n", "a:\n  - x\n  \t- y\n", "a:\n \t- y\n"]
+)
+def test_tab_before_block_structure_stays_an_error(text: str) -> None:
+    # Every reader rejects these.
+    assert [e.code for e in parse(text).errors] == ["tab-indent"]
