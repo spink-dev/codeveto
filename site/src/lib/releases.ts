@@ -16,7 +16,7 @@
  */
 import { REPO } from '../config';
 import fixture from '../data/releases.fixture.json';
-import { isCommitSha, normaliseRelease, orderWithLatest, pickLatest, selectReleases } from './releases-core.mjs';
+import { assembleReleases, isCommitSha } from './releases-core.mjs';
 import type { Release } from './releases-core.mjs';
 
 export type { Release, ReleaseAsset } from './releases-core.mjs';
@@ -82,29 +82,17 @@ async function fromGitHub(): Promise<ReleaseData> {
   } catch (err) {
     if (!(err instanceof NotFound)) throw err;
   }
-  const releases = selectReleases(await getJson(`/repos/${REPO}/releases?per_page=100`, token));
-  if (latestRaw === null) return { latest: null, releases, latestCommit: null, source: 'github' };
-
-  const fromLatest = normaliseRelease(latestRaw);
-  if (!fromLatest) throw new Error('GET /releases/latest returned an unusable release');
-  const latest = releases.find((r) => r.tag === fromLatest.tag) ?? fromLatest;
-  const all = orderWithLatest(releases.some((r) => r.tag === latest.tag) ? releases : [latest, ...releases], latest);
-  const latestCommit = await resolveTagCommit(latest.tag, token);
-  return { latest, releases: all, latestCommit, source: 'github' };
+  const listRaw = await getJson(`/repos/${REPO}/releases?per_page=100`, token);
+  const { latest, releases } = assembleReleases(latestRaw, listRaw);
+  const latestCommit = latest ? await resolveTagCommit(latest.tag, token) : null;
+  return { latest, releases, latestCommit, source: 'github' };
 }
 
 function fromFixture(): ReleaseData {
-  const releases = selectReleases(fixture.releases);
-  const preferred = normaliseRelease(fixture.latest)?.tag ?? null;
-  const latest = pickLatest(releases, preferred);
+  const { latest, releases } = assembleReleases(fixture.latest ?? null, fixture.releases);
   const commits: Record<string, string> = fixture.tagCommits;
   const sha = latest ? commits[latest.tag] : undefined;
-  return {
-    latest,
-    releases: orderWithLatest(releases, latest),
-    latestCommit: isCommitSha(sha) ? sha : null,
-    source: 'fixture',
-  };
+  return { latest, releases, latestCommit: isCommitSha(sha) ? sha : null, source: 'fixture' };
 }
 
 async function load(): Promise<ReleaseData> {

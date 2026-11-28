@@ -27,8 +27,12 @@ export function isCommitSha(value: unknown): value is string;
 export function normaliseAsset(raw: unknown): ReleaseAsset | null;
 export function normaliseRelease(raw: unknown): Release | null;
 export function selectReleases(rawList: unknown): Release[];
-export function pickLatest(releases: Release[], preferredTag?: string | null): Release | null;
 export function orderWithLatest(releases: Release[], latest: Release | null): Release[];
-export function releasesKey(releases: Release[]): string;
+export function assembleReleases(latestRaw: unknown, listRaw: unknown): { latest: Release | null; releases: Release[] };
+export function refreshedReleases(
+  build: { latestTag: string | null; releases: Release[] },
+  latestRaw: unknown,
+  listRaw: unknown,
+): { latest: Release; releases: Release[] } | null;
 export function formatSize(bytes: number): string;
 export function formatDate(iso: string): string;

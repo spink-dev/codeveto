@@ -2,9 +2,11 @@
  * Latest release, its files and older releases for the download page.
  *
  * Rendered at build time from GitHub Releases, so the page is complete without JS.
- * Hydrated with client:idle: once per page view it re-reads /releases from the public
- * GitHub API and, if the list differs from the build, swaps in the new data. Any error
- * keeps the build-time content. Before a swap the latest-release block keeps at least
+ * Hydrated with client:idle: once per page view it re-reads /releases/latest and
+ * /releases from the public GitHub API (in parallel) and swaps in the new data only when
+ * the latest tag or the set of tags differs from the build. "Latest" is GitHub's
+ * /releases/latest, as at build time. A 404 from /releases/latest and any error keep the
+ * build-time content. Before a swap the latest-release block keeps at least
  * its current height, so the content around it does not move up.
  *
  * `children` is the empty state (Astro markup), shown when there is no release.
@@ -13,10 +15,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   formatDate,
   formatSize,
-  orderWithLatest,
-  pickLatest,
-  releasesKey,
-  selectReleases,
+  refreshedReleases,
   type Release,
 } from '../../lib/releases-core.mjs';
 import CopyDigest from './CopyDigest';
@@ -38,13 +37,20 @@ const FETCH_TIMEOUT_MS = 10_000;
 /** One refresh per page view, even if the island were mounted twice. */
 let refreshStarted = false;
 
-async function fetchReleases(repo: string): Promise<Release[]> {
-  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, {
-    headers: { Accept: 'application/vnd.github+json' },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
+const API_HEADERS = { Accept: 'application/vnd.github+json' };
+
+/** JSON body, or null on 404. */
+async function fetchJson(url: string, allow404: boolean): Promise<unknown> {
+  const res = await fetch(url, { headers: API_HEADERS, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (allow404 && res.status === 404) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return selectReleases(await res.json());
+  return res.json();
+}
+
+/** Both GitHub answers, fetched in parallel: [/releases/latest or null on 404, /releases]. */
+function fetchFromGitHub(repo: string): Promise<[unknown, unknown]> {
+  const base = `https://api.github.com/repos/${repo}`;
+  return Promise.all([fetchJson(`${base}/releases/latest`, true), fetchJson(`${base}/releases?per_page=100`, false)]);
 }
 
 function initialView(releases: Release[], latestTag: string | null): View {
@@ -120,17 +126,11 @@ export default function ReleasePanel({ releases, latestTag, repo, children }: Pr
   useEffect(() => {
     if (refreshStarted) return;
     refreshStarted = true;
-    const buildKey = releasesKey(releases);
-    fetchReleases(repo)
-      .then((fresh) => {
-        // An empty answer is treated as "no information": keep what the build showed.
-        if (fresh.length === 0 || releasesKey(fresh) === buildKey) return;
-        const latest = pickLatest(fresh, latestTag);
-        setView({
-          releases: orderWithLatest(fresh, latest),
-          latest,
-          minHeight: latestRef.current?.offsetHeight,
-        });
+    fetchFromGitHub(repo)
+      .then(([latestRaw, listRaw]) => {
+        const fresh = refreshedReleases({ latestTag, releases }, latestRaw, listRaw);
+        if (!fresh) return;
+        setView({ ...fresh, minHeight: latestRef.current?.offsetHeight });
       })
       .catch(() => {
         /* Keep the build-time content. */

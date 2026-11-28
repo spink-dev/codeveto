@@ -96,23 +96,9 @@ export function selectReleases(rawList) {
 }
 
 /**
- * The release to show as latest. Keeps `preferredTag` (the build's /releases/latest
- * answer) while it is still listed and nothing newer exists; otherwise the newest.
- * @param {ReturnType<typeof selectReleases>} releases
- * @param {string | null} [preferredTag]
- */
-export function pickLatest(releases, preferredTag = null) {
-  const newest = releases[0] ?? null;
-  if (!newest || !preferredTag) return newest;
-  const preferred = releases.find((r) => r.tag === preferredTag);
-  if (!preferred) return newest;
-  return Date.parse(newest.published_at) > Date.parse(preferred.published_at) ? newest : preferred;
-}
-
-/**
  * Latest first, then the rest in list order.
  * @param {ReturnType<typeof selectReleases>} releases
- * @param {ReturnType<typeof pickLatest>} latest
+ * @param {import('./releases-core.d.mts').Release | null} latest
  */
 export function orderWithLatest(releases, latest) {
   if (!latest) return releases;
@@ -120,19 +106,49 @@ export function orderWithLatest(releases, latest) {
 }
 
 /**
- * Stable key for "did anything visible change". Body text is excluded on purpose:
- * the download page does not show notes.
- * @param {ReturnType<typeof selectReleases>} releases
+ * Combine the two GitHub answers into what the pages show. "Latest" is always GitHub's
+ * /releases/latest, never the newest entry in the list (a backport published after it
+ * must not replace it).
+ *
+ * @param {unknown} latestRaw Body of /releases/latest, or null when it answered 404.
+ * @param {unknown} listRaw Body of /releases?per_page=100.
+ * @returns {{ latest: import('./releases-core.d.mts').Release | null, releases: import('./releases-core.d.mts').Release[] }}
+ * @throws {Error} When /releases/latest answered with an unusable release.
  */
-export function releasesKey(releases) {
-  return JSON.stringify(
-    releases.map((r) => [
-      r.tag,
-      r.published_at,
-      r.html_url,
-      r.assets.map((a) => [a.name, a.size, a.digest, a.browser_download_url]),
-    ]),
-  );
+export function assembleReleases(latestRaw, listRaw) {
+  const list = selectReleases(listRaw);
+  if (latestRaw === null) return { latest: null, releases: list };
+  const fromLatest = normaliseRelease(latestRaw);
+  if (!fromLatest) throw new Error('GET /releases/latest returned an unusable release');
+  const latest = list.find((r) => r.tag === fromLatest.tag) ?? fromLatest;
+  const all = list.some((r) => r.tag === latest.tag) ? list : [latest, ...list];
+  return { latest, releases: orderWithLatest(all, latest) };
+}
+
+/** @param {import('./releases-core.d.mts').Release[]} releases */
+function tagSet(releases) {
+  return releases
+    .map((r) => r.tag)
+    .sort()
+    .join('\n');
+}
+
+/**
+ * What the browser island should show after its refresh, or null to keep the build-time
+ * content. Swaps only when the latest tag or the set of tags differs from the build;
+ * list order alone never causes a swap. A 404 from /releases/latest (latestRaw null) and
+ * an empty list are treated as "no information".
+ *
+ * @param {{ latestTag: string | null, releases: import('./releases-core.d.mts').Release[] }} build
+ * @param {unknown} latestRaw Body of /releases/latest, or null when it answered 404.
+ * @param {unknown} listRaw Body of /releases?per_page=100.
+ */
+export function refreshedReleases(build, latestRaw, listRaw) {
+  if (latestRaw === null) return null;
+  const fresh = assembleReleases(latestRaw, listRaw);
+  if (!fresh.latest) return null;
+  if (fresh.latest.tag === build.latestTag && tagSet(fresh.releases) === tagSet(build.releases)) return null;
+  return fresh;
 }
 
 /**

@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  assembleReleases,
   formatDate,
   formatSize,
   isCommitSha,
   normaliseRelease,
   orderWithLatest,
-  pickLatest,
-  releasesKey,
+  refreshedReleases,
   selectReleases,
   sha256FromDigest,
   versionFromTag,
@@ -95,29 +95,98 @@ test('selectReleases filters, de-duplicates and sorts newest first', () => {
   assert.deepEqual(selectReleases({ message: 'Not Found' }), []);
 });
 
-test('pickLatest keeps the preferred tag unless something newer is listed', () => {
-  const list = selectReleases([
-    raw({ tag_name: 'v0.1.1', published_at: '2026-11-22T10:00:00Z' }),
-    raw({ tag_name: 'v0.1.0', published_at: '2026-11-20T10:00:00Z' }),
-  ]);
-  assert.equal(pickLatest(list, 'v0.1.1')?.tag, 'v0.1.1');
-  assert.equal(pickLatest(list, 'v0.1.0')?.tag, 'v0.1.1');
-  assert.equal(pickLatest(list, 'v9.9.9')?.tag, 'v0.1.1');
-  assert.equal(pickLatest(list)?.tag, 'v0.1.1');
-  assert.equal(pickLatest([], 'v0.1.0'), null);
-  const ordered = orderWithLatest(list, list[1] ?? null);
+function rel(tag, published_at) {
+  return raw({ tag_name: tag, published_at, html_url: `https://github.com/spink-dev/codeveto/releases/tag/${tag}` });
+}
+
+test('assembleReleases takes latest from /releases/latest, not from list order', () => {
+  const list = [rel('v0.1.5', '2026-11-26T10:00:00Z'), rel('v0.2.0', '2026-11-25T10:00:00Z')];
+  const { latest, releases } = assembleReleases(rel('v0.2.0', '2026-11-25T10:00:00Z'), list);
+  assert.equal(latest?.tag, 'v0.2.0');
   assert.deepEqual(
-    ordered.map((r) => r.tag),
-    ['v0.1.0', 'v0.1.1'],
+    releases.map((r) => r.tag),
+    ['v0.2.0', 'v0.1.5'],
   );
 });
 
-test('releasesKey changes when a visible field changes and ignores notes', () => {
-  const a = selectReleases([raw()]);
-  const notes = selectReleases([raw({ body: 'different' })]);
-  const asset = selectReleases([raw({ assets: [] })]);
-  assert.equal(releasesKey(a), releasesKey(notes));
-  assert.notEqual(releasesKey(a), releasesKey(asset));
+test('assembleReleases handles 404, a latest missing from the list and a bad latest', () => {
+  const none = assembleReleases(null, [rel('v0.1.0', '2026-11-20T10:00:00Z')]);
+  assert.equal(none.latest, null);
+  assert.deepEqual(
+    none.releases.map((r) => r.tag),
+    ['v0.1.0'],
+  );
+  const unlisted = assembleReleases(rel('v0.2.0', '2026-11-25T10:00:00Z'), [rel('v0.1.0', '2026-11-20T10:00:00Z')]);
+  assert.deepEqual(
+    unlisted.releases.map((r) => r.tag),
+    ['v0.2.0', 'v0.1.0'],
+  );
+  assert.throws(() => assembleReleases({ tag_name: 'v1' }, []), /unusable/);
+});
+
+test('orderWithLatest puts latest first and keeps the rest in order', () => {
+  const list = selectReleases([rel('v0.1.1', '2026-11-22T10:00:00Z'), rel('v0.1.0', '2026-11-20T10:00:00Z')]);
+  assert.deepEqual(
+    orderWithLatest(list, list[1] ?? null).map((r) => r.tag),
+    ['v0.1.0', 'v0.1.1'],
+  );
+  assert.equal(orderWithLatest(list, null), list);
+});
+
+test('refresh: a backport published after the latest does not swap and v0.2.0 stays latest', () => {
+  const build = assembleReleases(rel('v0.2.0', '2026-11-25T10:00:00Z'), [
+    rel('v0.2.0', '2026-11-25T10:00:00Z'),
+    rel('v0.1.5', '2026-11-26T10:00:00Z'),
+  ]);
+  assert.equal(build.latest?.tag, 'v0.2.0');
+  const fresh = refreshedReleases(
+    { latestTag: build.latest?.tag ?? null, releases: build.releases },
+    rel('v0.2.0', '2026-11-25T10:00:00Z'),
+    [rel('v0.1.5', '2026-11-26T10:00:00Z'), rel('v0.2.0', '2026-11-25T10:00:00Z')],
+  );
+  assert.equal(fresh, null);
+  assert.equal(build.releases[0]?.tag, 'v0.2.0');
+});
+
+test('refresh: a genuinely newer latest swaps', () => {
+  const build = assembleReleases(rel('v0.2.0', '2026-11-25T10:00:00Z'), [rel('v0.2.0', '2026-11-25T10:00:00Z')]);
+  const fresh = refreshedReleases(
+    { latestTag: 'v0.2.0', releases: build.releases },
+    rel('v0.3.0', '2026-11-27T10:00:00Z'),
+    [rel('v0.3.0', '2026-11-27T10:00:00Z'), rel('v0.2.0', '2026-11-25T10:00:00Z')],
+  );
+  assert.ok(fresh);
+  assert.equal(fresh.latest.tag, 'v0.3.0');
+  assert.deepEqual(
+    fresh.releases.map((r) => r.tag),
+    ['v0.3.0', 'v0.2.0'],
+  );
+});
+
+test('refresh: a new tag in the list swaps; a 404 keeps the build; reordering alone does not', () => {
+  const build = { latestTag: 'v0.2.0', releases: selectReleases([rel('v0.2.0', '2026-11-25T10:00:00Z')]) };
+  const backport = refreshedReleases(build, rel('v0.2.0', '2026-11-25T10:00:00Z'), [
+    rel('v0.1.6', '2026-11-27T10:00:00Z'),
+    rel('v0.2.0', '2026-11-25T10:00:00Z'),
+  ]);
+  assert.equal(backport?.latest.tag, 'v0.2.0');
+  assert.deepEqual(
+    backport?.releases.map((r) => r.tag),
+    ['v0.2.0', 'v0.1.6'],
+  );
+  assert.equal(refreshedReleases(build, null, [rel('v0.2.0', '2026-11-25T10:00:00Z')]), null);
+  assert.equal(refreshedReleases(build, null, []), null);
+  const two = {
+    latestTag: 'v0.2.0',
+    releases: selectReleases([rel('v0.2.0', '2026-11-25T10:00:00Z'), rel('v0.1.0', '2026-11-20T10:00:00Z')]),
+  };
+  assert.equal(
+    refreshedReleases(two, rel('v0.2.0', '2026-11-25T10:00:00Z'), [
+      rel('v0.1.0', '2026-11-20T10:00:00Z'),
+      rel('v0.2.0', '2026-11-25T10:00:00Z'),
+    ]),
+    null,
+  );
 });
 
 test('digest, version and SHA helpers', () => {
