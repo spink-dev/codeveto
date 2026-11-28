@@ -47,9 +47,10 @@ from codeveto.publish.event import Event, read_event
 from codeveto.publish.http import Client, HttpError
 from codeveto.publish.pull import (
     SUMMARY_MARKER,
-    author,
+    bot_login,
     failure_body,
     identity,
+    is_own,
     moved,
     read_checked_report,
     upsert_sticky,
@@ -75,7 +76,7 @@ MAX_FILE_PAGES = 30  # GitHub lists at most 3,000 files
 MAX_COMMENT_PAGES = 50
 BOT_LOGIN = "github-actions[bot]"
 REVIEW_MARKER = "<!-- codeveto:review -->"
-_FP = re.compile(r"<!-- codeveto:fp=([0-9a-f]{16}) -->")
+_FP = re.compile(r"<!-- codeveto:fp=([0-9a-f]{16}) -->")  # the whole first line, exactly
 _RANK = {"error": 0, "warning": 1, "note": 2}
 _SYMBOL = {"error": "✕", "warning": "▲", "note": "·"}
 _HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
@@ -120,13 +121,18 @@ def _posted(comments: Sequence[Any], login: str) -> set[str]:
     """Fingerprints this identity already has as current (not outdated) inline comments."""
     seen: set[str] = set()
     for comment in comments:
-        if not isinstance(comment, Mapping) or author(comment) != login:
+        if not isinstance(comment, Mapping) or not is_own(comment, login):
             continue
         if comment.get("line") is None:  # outdated: treated as absent
             continue
         body = comment.get("body")
-        if isinstance(body, str):
-            seen.update(_FP.findall(body))
+        if not isinstance(body, str):
+            continue
+        # Only the first line, exactly as inline_body writes it: a marker quoted in a
+        # message (Markdown code breaks "<!--" anyway) never counts.
+        match = _FP.fullmatch(body.split("\n", 1)[0])
+        if match:
+            seen.add(match.group(1))
     return seen
 
 
@@ -192,7 +198,7 @@ def _publish(environ: Mapping[str, str], report_path: str, out: Output, sleep: S
         out.warn(str(exc))
         return 2
     comment = environ.get("CODEVETO_COMMENT", "true").strip().lower() != "false"
-    checked = read_checked_report(report_path, event)
+    checked = read_checked_report(report_path, event, environ)
     if checked.report is None:
         out.body = failure_body(checked)
         out.warn(checked.problem or "no report")
@@ -214,7 +220,7 @@ def _publish(environ: Mapping[str, str], report_path: str, out: Output, sleep: S
 def _sticky_failure(environ: Mapping[str, str], event: Event, out: Output, sleep: Sleep) -> None:
     try:
         client = _client(environ, event, sleep)
-        login = identity(client, BOT_LOGIN)
+        login = identity(client, bot_login(environ, BOT_LOGIN))
         comments, _ = client.paginate(
             f"/repos/{event.repo}/issues/{event.number}/comments", max_pages=MAX_COMMENT_PAGES
         )
@@ -289,7 +295,7 @@ def _publish_pull(
     new_inline: list[Mapping[str, Any]] = []
     if comment:
         try:
-            login = identity(client, BOT_LOGIN)
+            login = identity(client, bot_login(environ, BOT_LOGIN))
             issue_comments, _ = client.paginate(
                 f"/repos/{event.repo}/issues/{event.number}/comments",
                 max_pages=MAX_COMMENT_PAGES,

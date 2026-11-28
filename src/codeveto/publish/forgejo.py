@@ -39,6 +39,7 @@ from codeveto.publish.http import Client
 from codeveto.publish.pull import (
     SUMMARY_MARKER,
     Checked,
+    bot_login,
     failure_body,
     identity,
     moved,
@@ -111,7 +112,7 @@ def _publish(environ: Mapping[str, str], report_path: str, out: Output, sleep: S
         out.warn(f"not published: {exc}")
         return 2
     comment = environ.get("CODEVETO_COMMENT", "true").strip().lower() != "false"
-    checked = read_checked_report(report_path, event)
+    checked = read_checked_report(report_path, event, environ)
     notes: list[str] = []
     kept: list[Mapping[str, Any]] = []
     if checked.report is None:
@@ -140,7 +141,7 @@ def _publish(environ: Mapping[str, str], report_path: str, out: Output, sleep: S
         body = markdown.summary(report, findings=kept, notes=notes)
     out.body = body
     try:
-        login = identity(client, BOT_LOGIN) if comment else BOT_LOGIN
+        login = identity(client, bot_login(environ, BOT_LOGIN)) if comment else BOT_LOGIN
         comments: list[Any] = []
         if comment:
             comments, _ = client.paginate(

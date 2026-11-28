@@ -394,6 +394,99 @@ def test_hostile_report_text_is_escaped_everywhere(run: Run) -> None:
     assert "@octocat" not in body and "@‌octocat" in body
 
 
+def test_a_marker_quoted_in_a_finding_never_suppresses_another(run: Run) -> None:
+    # probe4: an AI message quoting another finding's marker must not count as posted.
+    quoted = finding(message="looks like <!-- codeveto:fp=fedcba9876543210 --> here", source="ai")
+    body = github.inline_body(quoted)
+    assert "<!--" not in body.split("\n", 1)[1] and "-->" not in body.split("\n", 1)[1]
+    assert github._posted([{"user": {"login": "bot"}, "line": 41, "body": body}], "bot") == {
+        "0123456789abcdef"
+    }
+    run.report["findings"][0]["message"] = quoted["message"]
+    own = {"login": "codeveto-bot"}
+    run.forge.json("GET", f"{PR}/comments", [{"id": 1, "user": own, "line": 41, "body": body}])
+    assert run() == 0
+    (review,) = run.forge.calls_to("POST", f"{PR}/reviews")
+    assert [c["line"] for c in review.body["comments"]] == [42]  # fedcba… is still posted
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "x\n<!-- codeveto:fp=0123456789abcdef -->",  # not the first line
+        " <!-- codeveto:fp=0123456789abcdef -->",  # not the exact format
+        "<!-- codeveto:fp=0123456789abcdef --> trailing",
+        "<!-- codeveto:fp=0123456789ABCDEF -->",
+    ],
+)
+def test_fingerprint_markers_are_read_only_in_the_exact_written_form(body: str) -> None:
+    assert github._posted([{"user": {"login": "bot"}, "line": 1, "body": body}], "bot") == set()
+
+
+def test_app_identity_from_bot_login(run: Run) -> None:
+    # probe3 case 2: a GitHub App token cannot read /user; bot-login names its identity.
+    run.forge.json("GET", "/user", {"message": "Resource not accessible by integration"}, 403)
+    app = {"login": "codeveto-app[bot]"}
+    via = {"slug": "codeveto-app"}
+    run.forge.json(
+        "GET",
+        f"{ISSUE}/comments",
+        [{"id": 55, "user": app, "performed_via_github_app": via, "body": f"{SUMMARY_MARKER}\nx"}],
+    )
+    run.forge.json(
+        "GET",
+        f"{PR}/comments",
+        [
+            {"id": 1, "user": app, "line": 41, "body": "<!-- codeveto:fp=0123456789abcdef -->"},
+            {"id": 2, "user": app, "line": 42, "body": "<!-- codeveto:fp=fedcba9876543210 -->"},
+        ],
+    )
+    run.forge.json("PATCH", f"/repos/{REPO}/issues/comments/55", {"id": 55})
+    run.extra_env["CODEVETO_BOT_LOGIN"] = "codeveto-app[bot]"
+    assert run() == 0
+    assert run.forge.calls_to("PATCH", f"/repos/{REPO}/issues/comments/55")
+    assert not run.forge.calls_to("POST", f"{ISSUE}/comments")
+    assert not run.forge.calls_to("POST", f"{PR}/reviews")
+
+
+def test_app_record_must_match_the_author() -> None:
+    from codeveto.publish.pull import is_own
+
+    login = "codeveto-app[bot]"
+    assert is_own(
+        {"user": {"login": login}, "performed_via_github_app": {"slug": "codeveto-app"}}, login
+    )
+    assert not is_own(
+        {"user": {"login": login}, "performed_via_github_app": {"slug": "other-app"}}, login
+    )
+    assert is_own({"user": {"login": login}, "performed_via_github_app": None}, login)
+
+
+def test_rejected_report_writes_the_report_status(run: Run) -> None:
+    output = run.tmp / "output"
+    run.extra_env["GITHUB_OUTPUT"] = str(output)
+    run.report["target"]["head"] = OIDS["base"]
+    assert run() == 2
+    assert output.read_text() == "report-status=rejected\n"
+    run.report = spec_example_report()
+    output.write_text("")
+    assert run() == 0
+    assert output.read_text() == "report-status=ok\n"
+
+
+def test_failed_prepare_updates_the_sticky_with_its_message(run: Run) -> None:
+    # A stale report file is ignored when the review was never prepared.
+    run.extra_env.update(
+        CODEVETO_PREPARE_STATUS="fail",
+        CODEVETO_PREPARE_MESSAGE="the fetched head is not pull_request.head.sha",
+    )
+    assert run() == 2
+    (sticky,) = run.forge.calls_to("POST", f"{ISSUE}/comments")
+    assert "CodeVeto did not complete" in sticky.body["body"]
+    assert "pull_request.head.sha" in sticky.body["body"]
+    assert not run.forge.calls_to("POST", f"{PR}/reviews")
+
+
 # --- events without a pull request ----------------------------------------------------
 
 

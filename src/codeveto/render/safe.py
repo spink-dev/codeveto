@@ -21,7 +21,8 @@ their medium here, and only the renderer itself emits colour codes or markup.
   text appears only inside code: a code span or a fenced block whose fence is
   longer than any backtick run in the text, or an HTML-escaped ``<code>``
   element for HTML blocks. ``@`` and ``#`` are followed by U+200C so they can
-  never form a mention or an issue reference, every field is capped, and
+  never form a mention or an issue reference, ``<!--`` and ``-->`` get a U+200C
+  inside so no HTML comment (or publisher marker) can form, every field is capped, and
   :func:`cap_comment` keeps a whole comment below 65,000 characters without
   ever cutting through a code span or block.
 """
@@ -38,6 +39,7 @@ __all__ = [
     "MD_FIELD_CAP",
     "MD_SNIPPET_CAP",
     "UNSAFE_CATEGORIES",
+    "break_markers",
     "break_mentions",
     "cap_comment",
     "escape_char",
@@ -164,6 +166,12 @@ def break_mentions(value: str) -> str:
     return _MENTION.sub(lambda m: m.group(0) + _ZWNJ, value)
 
 
+def break_markers(value: str) -> str:
+    """Put U+200C inside every ``<!--`` and ``-->``: untrusted text never forms an HTML
+    comment, so it can never carry or imitate a marker a publisher writes."""
+    return value.replace("<!--", f"<{_ZWNJ}!--").replace("-->", f"--{_ZWNJ}>")
+
+
 def _fence_for(value: str, minimum: int) -> str:
     longest = max((len(m.group(0)) for m in _BACKTICKS.finditer(value)), default=0)
     return "`" * max(minimum, longest + 1)
@@ -177,7 +185,7 @@ def md_code(value: object, limit: int = MD_FIELD_CAP, *, table: bool = False) ->
     backtick run inside. ``table=True`` also escapes ``|`` for a table cell.
     An empty value becomes an empty-looking span of one space.
     """
-    body = break_mentions(text(value, limit))
+    body = break_markers(break_mentions(text(value, limit)))
     if table:
         body = body.replace("|", "\\|")
     fence = _fence_for(body, 1)
@@ -197,7 +205,7 @@ def md_pre(value: object, limit: int = MD_SNIPPET_CAP, *, info: str = "") -> str
     """
     raw = "" if value is None else (value if isinstance(value, str) else str(value))
     lines = raw.replace("\r\n", "\n").split("\n")
-    body = truncate("\n".join(break_mentions(text(line)) for line in lines), limit)
+    body = truncate("\n".join(break_markers(break_mentions(text(line))) for line in lines), limit)
     fence = _fence_for(body, 3)
     return f"{fence}{info}\n{body}\n{fence}"
 

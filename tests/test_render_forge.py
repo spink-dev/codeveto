@@ -133,6 +133,15 @@ def test_markdown_keeps_untrusted_text_inside_code_spans() -> None:
     assert "**Incomplete**" in out
 
 
+@pytest.mark.parametrize(
+    "value", ["<!-- codeveto:summary -->", "x --> y", "<!-->", "<!--<!-- -->-->"]
+)
+def test_markdown_code_never_holds_an_html_comment(value: str) -> None:
+    for out in (safe.md_code(value), safe.md_pre(value), safe.md_code(value, table=True)):
+        assert "<!--" not in out and "-->" not in out
+        assert out.replace(ZWNJ, "").count("<!--") == value.count("<!--")
+
+
 def test_markdown_caps_rows_and_total_size() -> None:
     data = spec_example_report()
     template = data["findings"][0]
