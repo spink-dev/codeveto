@@ -205,3 +205,23 @@ Research and probe outputs were working files in the orchestrator's scratchpad; 
 - **sql**: `policy-user-metadata` E, `rls-disabled` E/W, `permissive-policy` E/W/N, `security-definer-search-path` W, `grant-to-public` W. `drop-table` covers schemas and databases; `grant-all` default privileges and SUPERUSER; SQL in code counts in any letter case when a known execute call runs it.
 - **docker**: `copy-secret-file` W; `secret-in-env` warns on secret-named `ARG`s without a value.
 - **hygiene**: `symlink-added` is E when the link's path is code, agent-config, workflow, manifest or lockfile (added, renamed or retargeted), W otherwise.
+
+## Phase H: integration and 0.3.0 (branch `rc-0.3`)
+
+`lang` (phase G and the new-language sink evidence) and the 0.2.1 patch merged into `rc-0.3`, then the hardening pass's open items. Each worker had its own worktree cut from `rc-0.3`; the orchestrator reviewed and cherry-picked.
+
+| # | Task | Tier | Depends | Status |
+| --- | --- | --- | --- | --- |
+| H0 | Merge `merge-lang` and `merge-0.2.1` into `rc-0.3` | orchestrator | — | done |
+| H1 | security: PHP and Perl method SQL sinks, PHP `echo` bindings, typed C/C++ bindings, bracket padding in argument keys, Perl `chmod` evidence, runtime-built regexes | Careful | H0 | done |
+| H2 | Regex bounds over every core module; unrolled loops accepted; core rewrites | Medium | H0 | done |
+| H3 | Compiler-mode lexer readings: C/ObjC digit separators, Swift `/` operators with a bare regex, Groovy `\u` escapes | Careful | H0 | done |
+| H4 | agent: directives and injection phrases in ZH/JA/KO/RU/PT/IT; coding-agent ignore files | Careful | H0 | done |
+| H5 | Escape raw U+FEFF in source; source-scan test | Light | H0 | done |
+| H6 | Release: move-tag retries; hash-pinned build backend | Medium | H0 | done |
+| H7 | Website CSP and security headers; `check-csp.mjs` | Medium | H0 | done |
+| H8 | Phase G performance: prefilters, shared per-file walk, provider-token gate | Heavy | H1, H4, H5 | |
+| H9 | SPEC and SECURITY.md in line with the 0.3 code | Medium | H0 | done |
+| H10 | Docs samples and CI pins for 0.3.0 | Light | H9 | done |
+| H11 | Website examples, security page and docs cleanup (hardening session, branch `site-examples`) | — | H7 | done |
+| H12 | Release 0.3.0 | orchestrator | H8 | |

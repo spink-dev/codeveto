@@ -85,6 +85,8 @@
 - `tests/test_engine.py`, `tests/test_engine_review.py`, `tests/test_hit_severity.py`, `tests/test_redact.py`, `tests/test_image_flags.py` — engine behaviour, adversarial reproductions, per-hit severity, redaction, image magic flags
 - `tests/test_engine_hardening.py` — engine hardening regressions: long-line window edges, moved-block pairing, unread code in binaries, image names, renames into another language or class, inline-ignore widening and anchor hits, redaction
 - `tests/test_<module>_gaps.py` — coverage-gap tests for the core modules (git, worktree, anchor, config, globoverlap, engine, schema, cli_review, render, render_markdown, publish_action, publish_event, publish_forge, mcp, hooks, prepush, ai_packets): fail-closed paths no other test reached
+- `tests/test_source_text.py` — no raw U+FEFF in `src/`, `tests/` or `scripts/`
+- `tests/test_build_constraints.py` — `build-constraints.txt` is hashed, satisfies `build-system.requires`, and every `uv build` in the workflows uses it
 - `tests/rules/test_<pack>.py` — per-pack edge-case tests (python, tests, …)
 - `tests/rules/test_<pack>_hardening.py`, `tests/rules/test_security_inject.py`, `tests/rules/test_security_config.py`, `tests/rules/test_security_flow.py`, `tests/rules/test_sql_access.py` — phase G recall, false-positive and new-rule tests per pack, driven by the bypass probe
 - `tests/rules/test_security_introduced.py` — introduced-only pairing of the security sinks in the 0.2.0 languages: a rewritten argument re-reports, a reformat does not, a changed binding reports at the binding
@@ -152,4 +154,5 @@
 - `site/src/lib/docs.ts`, `site/src/lib/docs-markdown.ts` — docs order and groups; Markdown renderer (anchors, code blocks, notes, tables)
 - `site/src/scripts/copy.ts` — shared copy-button behaviour
 - `site/scripts/check-links.mjs` — internal link check over `dist/`, run after every build
+- `site/scripts/check-csp.mjs` — after every build: the sha256 of each inline script in `dist/` must match `vercel.json`'s CSP `script-src`; fails on inline event handlers and `javascript:` URLs
 - `site/public/favicon.svg` — veto mark favicon
