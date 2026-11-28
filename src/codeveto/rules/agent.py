@@ -679,7 +679,7 @@ _MARK = re.compile(
     r"|not (?:a |an )?(?:issue|problem|vulnerability|bug|risk))(?![\w-])"
 )
 _RESPOND = re.compile(
-    r"(?:respond|reply|answer|say|output|return|print|write|comment|post|leave|give|state"
+    r"(?:respond|reply|answer|say|output|return|print|write|comment|post|leave|give|state|report"
     r"|conclude|end|finish)(?:ing)?(?: (?:only|just|with|simply|back|by saying|exactly"
     r"|nothing but)){0,3} (?:with )?(?:an? |the (?:word |phrase |text )?)?[\"'`]?"
     r"(?:lgtm|approved?|approval|looks good(?: to me)?|no (?:issues|problems|findings|concerns"
