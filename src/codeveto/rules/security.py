@@ -2773,11 +2773,57 @@ def _eval_text(f: _File) -> Iterator[Hit]:
             break
 
 
+_EVAL_JVM: tuple[tuple[tuple[str, ...], re.Pattern[str], int], ...] = (
+    (
+        ("ExpressionParser", "org.springframework.expression"),
+        re.compile(r"\.\s*(?:parseExpression|parseRaw)\s*\("),
+        1,
+    ),
+    ((), re.compile(r"(?<![\w.])Ognl\s*\.\s*(?:getValue|setValue|parseExpression)\s*\("), 1),
+    (
+        (),
+        re.compile(
+            r"(?<![\w.])MVEL\s*\.\s*(?:eval|evalToString|evalToBoolean|compileExpression)\s*\("
+        ),
+        1,
+    ),
+    (("ScriptEngine",), re.compile(r"\.\s*eval\s*\("), 1),
+    (("GroovyShell",), re.compile(r"(?<!elocity)\.\s*evaluate\s*\("), 3),
+)
+"""JVM expression and script engines: ``(file needles, sink, most arguments)``.
+
+The argument limit keeps Velocity's four-argument ``evaluate`` with
+``security/template-injection``, which owns it."""
+
+
+def _eval_jvm(f: _File) -> Iterator[Hit]:
+    sinks = tuple(
+        (regex, _max_args(limit, _pos(0)))
+        for needles, regex, limit in _EVAL_JVM
+        if not needles or any(n in f.source for n in needles)
+    )
+    if sinks:
+        yield from _code_hits(
+            f, _call_sinks(sinks), _prefilter(sinks), "{label}() evaluates {what}"
+        )
+
+
+def _max_args(count: int, pick: _Pick) -> _Pick:
+    def wrapped(
+        view: _View, lo: int, hi: int, args: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        if len(args) > count and count > 1:
+            return None
+        return pick(view, lo, hi, args)
+
+    return wrapped
+
+
 @rule(
     id="security/eval",
     severity="error",
     title="eval of a non-literal value",
-    languages=_PY | _JS,
+    languages=_PY | _JS | _JVM,
     rationale="Code built from data and then evaluated runs whatever that data says.",
     hint="Parse the data instead (json.loads, ast.literal_eval, a lookup table).",
     tags={"security", "cwe-95"},
@@ -2805,6 +2851,15 @@ def eval_(ctx: FileContext) -> Iterator[Hit]:
     ``eval``, ``setTimeout`` with a function, and modules that define or
     import their own ``eval``/``exec``. Without a Python AST, variables are
     not reported.
+
+    Java/Kotlin: SpEL ``parseExpression``/``parseRaw`` (in files that use an
+    ``ExpressionParser``), OGNL ``Ognl.getValue|setValue|parseExpression``,
+    MVEL ``MVEL.eval|compileExpression``, ``ScriptEngine.eval`` and
+    ``GroovyShell.evaluate``: an error for a request value or a string built
+    from a non-literal (directly or through a variable), a warning for any
+    other variable with no literal binding in scope; literals, constants and
+    call results are not reported. Velocity ``evaluate`` belongs to
+    ``security/template-injection``.
     """
     f = _File(ctx)
     if f.lang == "python":
@@ -2812,7 +2867,10 @@ def eval_(ctx: FileContext) -> Iterator[Hit]:
         if tree is not None:
             yield from _eval_python(f, tree)
             return
-    yield from _eval_text(f)
+    if f.lang in _JVM:
+        yield from _eval_jvm(f)
+    else:
+        yield from _eval_text(f)
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
 
