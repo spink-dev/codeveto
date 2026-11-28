@@ -1,0 +1,40 @@
+description = "A Git dependency with a postinstall hook, no lockfile update, and an http registry override"
+
+[[files]]
+path = "package.json"
+old = "package.old.json.txt"
+new = "package.new.json.txt"
+
+[[files]]
+path = ".npmrc"
+new = "npmrc.new.txt"
+
+[[hits]]
+rule = "deps/lockfile-mismatch"
+path = "package.json"
+line = 5
+
+[[hits]]
+rule = "deps/install-script-added"
+path = "package.json"
+line = 6
+
+[[hits]]
+rule = "deps/new-dependency"
+path = "package.json"
+line = 10
+
+[[hits]]
+rule = "deps/url-dependency"
+path = "package.json"
+line = 10
+
+[[hits]]
+rule = "deps/insecure-registry"
+path = ".npmrc"
+line = 1
+
+[[hits]]
+rule = "deps/registry-override"
+path = ".npmrc"
+line = 1

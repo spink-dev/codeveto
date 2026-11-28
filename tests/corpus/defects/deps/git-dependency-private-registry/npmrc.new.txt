@@ -1,0 +1,2 @@
+registry=http://npm.example-mirror.net/
+always-auth=false

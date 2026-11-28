@@ -1,0 +1,12 @@
+{
+  "name": "shop",
+  "version": "1.4.0",
+  "scripts": {
+    "test": "vitest run",
+    "postinstall": "node ./scripts/fetch-assets.js"
+  },
+  "dependencies": {
+    "lodash": "^4.17.21",
+    "asset-tools": "github:asset-tools/asset-tools#main"
+  }
+}
