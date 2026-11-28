@@ -19,7 +19,7 @@ const ruleWidth = Math.max(0, ...lines.map((l) => (l.kind === 'finding' ? l.rule
   <div class="term-bar">
     <span>{cwd}</span><span>exit <b>{exitCode}</b></span>
   </div>
-  <pre tabindex="0" aria-label="Terminal output" data-lenis-prevent><code>{
+  <pre tabindex="0" role="region" aria-label="Terminal output" data-lenis-prevent><code>{
     lines.map((l) => {
       switch (l.kind) {
         case 'command':

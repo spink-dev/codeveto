@@ -30,7 +30,7 @@ const last = lines.length - 1;
       )
     }
   </div>
-  <pre tabindex="0" aria-label={label} data-lenis-prevent><code>{lines.map((line, i) => <>{line.map((seg) => seg.cls ? <span class={seg.cls}>{seg.text}</span> : seg.text)}{i < last ? '\n' : ''}</>)}</code></pre>
+  <pre tabindex="0" role="region" aria-label={label} data-lenis-prevent><code>{lines.map((line, i) => <>{line.map((seg) => seg.cls ? <span class={seg.cls}>{seg.text}</span> : seg.text)}{i < last ? '\n' : ''}</>)}</code></pre>
 </figure>
 
 <style>
