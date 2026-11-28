@@ -21,6 +21,12 @@ Order of work:
    ``partial`` whatever file rules handle its kind. Lexer and YAML
    ``text_issues`` make a text file ``partial``; long lines do not, since
    ``changed_lines()`` hands them to rules as overlapping windows.
+   A rename that changes the file's language or class (``docs/x.txt`` to
+   ``.github/workflows/x.yml``, ``notes.txt`` to ``app/tasks.py``) brings in
+   text no rule ever read as that kind of file, so it is reviewed as a full
+   rewrite: every new-side line is added and every old-side line removed,
+   introduced-only pairing (step 4) is skipped for it, and it is never a
+   benign pure rename.
 2. ``line`` and ``file`` rules run per file, sorted by ID, selected by
    language, class and kind. Classes suppress packs as SPEC 5.4 says: ``docs``
    suppresses the language bug-pattern packs, ``generated``/``vendored``/
@@ -82,7 +88,10 @@ Order of work:
    :func:`inline_ignorable`, the old side had the same ignore comment at the
    paired line covering the same lines (a comment created around an
    unchanged line does not count, nor one an edit above widened from its own
-   line to the next), and the covered line is not a pure insertion. Any other ignore next to a
+   line to the next), the covered line is not a pure insertion, and the line
+   it covered at the anchor had a hit of the same rule (the rule runs on the
+   old side to find out; an ignore that suppressed nothing there cannot
+   suppress what the change writes under it). Any other ignore next to a
    finding becomes a :class:`ProposedIgnore` and the finding stays; when
    ``agent/suppression-added`` is registered and enabled, each added or
    edited one also raises that rule at the finding's severity. When the rule
@@ -113,7 +122,7 @@ from enum import StrEnum
 from types import FrameType
 from typing import Literal, Protocol
 
-from codeveto import languages, redact
+from codeveto import images, languages, redact
 from codeveto.git import FLAG_IMAGE_PREFIX, FLAG_INVALID_PATH, FLAG_MODE_CHANGE, SKIPPED_PREFIX
 from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Hunk, Side, git_lines
 from codeveto.rules.base import (
@@ -205,14 +214,6 @@ _UNREAD_CODE_KINDS: dict[FileKind, str] = {
     FileKind.BINARY: "binary content of a {} file was not reviewed",
     FileKind.LFS_POINTER: "{} file stored in Git LFS was not reviewed",
 }
-_IMAGE_EXTENSIONS = frozenset(
-    # Formats intake recognizes by magic bytes (git.image_format), plus the
-    # TIFF-based camera raw formats that share TIFF's magic.
-    """
-    png apng jpg jpeg jpe jfif pjpeg pjp gif webp ico bmp dib tif tiff avif avifs
-    heic heics heif heifs hif dng cr2 nef nrw arw srf sr2 orf pef rw2
-    """.split()  # noqa: SIM905
-)
 _SUPPRESSION_RULE = "agent/suppression-added"
 _EXECUTABLE = "100755"
 _ALARM_REPEAT_S = 0.05
@@ -384,8 +385,9 @@ class ProposedIgnore:
     ``line`` is the comment's line; ``rule`` and ``reason`` are the comment's
     text as written (bounded, redacted). ``why`` is ``malformed``,
     ``not-ignorable``, ``added-by-change`` (the old side had no such
-    comment at this line), ``covers-added-line`` (an unchanged comment above
-    a newly inserted line) or ``inline-ignores-disabled``;
+    comment at this line), ``covers-added-line`` (an unchanged comment whose
+    covered line is new: inserted by the change, or rewritten where the rule
+    had no hit at the anchor) or ``inline-ignores-disabled``;
     ``comment_changed`` says whether the change added or edited the comment.
     """
 
@@ -471,16 +473,11 @@ def _is_pure_rename(change: FileChange) -> bool:
     return change.similarity == 100
 
 
-def _has_image_name(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return "." in name.lstrip(".") and name.rsplit(".", 1)[-1].lower() in _IMAGE_EXTENSIONS
-
-
 def _is_benign_image(change: FileChange) -> bool:
     return (
         change.kind is FileKind.BINARY
         and any(f.startswith(FLAG_IMAGE_PREFIX) for f in change.flags)
-        and _has_image_name(change.path)
+        and images.has_image_name(change.path)
         and change.status in (FileStatus.ADDED, FileStatus.MODIFIED, FileStatus.RENAMED)
         and change.new_mode != _EXECUTABLE
         and FLAG_MODE_CHANGE not in change.flags
@@ -488,14 +485,28 @@ def _is_benign_image(change: FileChange) -> bool:
     )
 
 
-def _skip_reason(change: FileChange) -> str:
+def _skip_reason(change: FileChange, *, reclassified: bool = False) -> str:
     if change.status is FileStatus.DELETED:
         return REASON_DELETED
-    if _is_pure_rename(change):
+    if not reclassified and _is_pure_rename(change):
         return REASON_PURE_RENAME
     if _is_benign_image(change):
         return REASON_IMAGE_BINARY
     return _KIND_REASONS.get(change.kind, "not reviewable")
+
+
+def _as_rewrite(change: FileChange) -> FileChange:
+    """``change`` with every new line added and every old line removed, in one hunk."""
+    old_count, new_count = len(git_lines(change.old_text)), len(git_lines(change.new_text))
+    hunks: tuple[Hunk, ...] = ()
+    if old_count or new_count:
+        hunks = (Hunk(1 if old_count else 0, old_count, 1 if new_count else 0, new_count),)
+    return dataclasses.replace(
+        change,
+        added_lines=frozenset(range(1, new_count + 1)),
+        removed_lines=frozenset(range(1, old_count + 1)),
+        hunks=hunks,
+    )
 
 
 def _reversed(change: FileChange) -> FileChange:
@@ -727,6 +738,8 @@ class _FileState:
         self._old_ctx_built = False
         self._ignores: dict[int, list[tuple[_Ignore, bool]]] | None = None
         self.old_unscanned = False  # removed lines not fully scanned for secrets
+        self.reclassified = False  # a rename into another language or class
+        self.old_hits: dict[str, frozenset[int] | None] = {}  # rule id -> old anchored lines
 
     def mark(self, status: CoverageStatus, reason: str) -> None:
         if _STATUS_RANK[status] > _STATUS_RANK[self.status]:
@@ -815,6 +828,7 @@ class _Review:
         self.rule_errors: set[tuple[str, str | None]] = set()
         self.files: list[_FileState] = []
         self.by_path: dict[str, _FileState] = {}
+        self._classified: dict[tuple[str, str | None, str | None], tuple[str, str]] = {}
 
     def effective(self, raw: _Raw) -> Severity:
         """The lower of the hit's own severity and the rule's policy severity."""
@@ -923,6 +937,12 @@ class _Review:
     # Contexts.
 
     def classify(self, path: str, text: str | None, mode: str | None) -> tuple[str, str]:
+        key = (path, text, mode)
+        if key not in self._classified:
+            self._classified[key] = self._classify(path, text, mode)
+        return self._classified[key]
+
+    def _classify(self, path: str, text: str | None, mode: str | None) -> tuple[str, str]:
         info = languages.classify(path, text=text, executable=mode == _EXECUTABLE)
         trusted = self.policy.file_class(path)
         if trusted is None:
@@ -937,9 +957,18 @@ class _Review:
             text = change.new_text if change.new_text is not None else change.old_text
             mode = change.new_mode if change.new_mode is not None else change.old_mode
             language, file_class = self.classify(change.path, text, mode)
+            reclassified = (
+                change.status is FileStatus.RENAMED
+                and change.old_path is not None
+                and self.classify(change.old_path, change.old_text, change.old_mode)
+                != (language, file_class)
+            )
+            if reclassified and change.kind is FileKind.TEXT:
+                change = _as_rewrite(change)
             fs = _FileState(
                 index, change, FileContext(change, language, file_class, self.changeset)
             )
+            fs.reclassified = reclassified
             self.files.append(fs)
             self.by_path.setdefault(change.path, fs)
 
@@ -1057,8 +1086,8 @@ class _Review:
 
     def introduced(self, rule: Rule, fs: _FileState, raws: list[_Raw]) -> list[_Raw]:
         fresh = [r for r in raws if r.side is Side.NEW and r.line is not None]
-        if not fresh:
-            return raws
+        if not fresh or fs.reclassified:
+            return raws  # nothing to pair, or the old side was another kind of file
         old_ctx = self.old_context(fs)
         if old_ctx is None or not _applies(rule.meta, old_ctx.language, old_ctx.file_class):
             return raws
@@ -1073,6 +1102,8 @@ class _Review:
         ]
         if result.timed_out:
             self.timed_out(rule, fs)
+        if result.error is None and not result.timed_out:
+            fs.old_hits.setdefault(rule.id, frozenset(r.line for r in old if r.line is not None))
         if result.error is not None or result.overflow or result.timed_out or not old:
             return raws  # old side unknown or empty: keep every new hit
         new_code, old_code = _CodeText(fs.ctx), _CodeText(old_ctx)
@@ -1080,6 +1111,33 @@ class _Review:
             fs, fresh, old, self.effective, lambda r: new_code(r.line), lambda r: old_code(r.line)
         )
         return [r for r in raws if id(r) not in dropped]
+
+    def old_hit_lines(self, rule: Rule, fs: _FileState) -> frozenset[int] | None:
+        """Old-side lines where ``rule`` has a hit (anchored as in step 4), ``None`` if unknown.
+
+        Reuses the introduced-only run when there was one; otherwise runs the
+        rule on the old side. Unknown when the rule cannot run there (change
+        scope, no old text, not applicable, out of time) or failed.
+        """
+        if rule.id in fs.old_hits:
+            return fs.old_hits[rule.id]
+        lines: frozenset[int] | None = None
+        old_ctx = self.old_context(fs)
+        if (
+            rule.meta.scope is not Scope.CHANGE
+            and old_ctx is not None
+            and FileKind.TEXT in rule.meta.kinds
+            and _applies(rule.meta, old_ctx.language, old_ctx.file_class)
+            and self.schedulable(rule, None)
+        ):
+            result = self.call(rule, old_ctx)
+            raws = self.anchor_all(rule, fs, result.hits, old_ctx, old_run=True)
+            if result.timed_out:
+                self.timed_out(rule, fs)
+            elif result.error is None:
+                lines = frozenset(r.line for r in raws if r.side is Side.NEW and r.line is not None)
+        fs.old_hits[rule.id] = lines
+        return lines
 
     # Runs.
 
@@ -1113,7 +1171,10 @@ class _Review:
                     and _applies(r.meta, ctx.language, ctx.file_class)
                 ]
                 if not selected:
-                    fs.mark(CoverageStatus.SKIPPED, _skip_reason(change))
+                    fs.mark(
+                        CoverageStatus.SKIPPED,
+                        _skip_reason(change, reclassified=fs.reclassified),
+                    )
                     continue
             elif change.new_text is None and change.old_text is None:
                 fs.mark(CoverageStatus.SKIPPED, "no content")
@@ -1416,19 +1477,7 @@ class _Finisher:
                 continue
             ignorable = inline_ignorable(raw.rule.meta)
             inserted = raw.file.pure_insertion(raw.line)
-            for ignore, changed in comments:
-                if (
-                    allow
-                    and ignorable
-                    and ignore.valid
-                    and ignore.token == raw.rule.id
-                    and not changed
-                    and not inserted
-                ):
-                    honoured[id(raw)] = ignore.reason or ""
-                    break
-            if id(raw) in honoured:
-                continue
+            refused: list[tuple[_Ignore, bool, str]] = []
             for ignore, changed in comments:
                 if ignore.token != raw.rule.id and "*" not in ignore.token:
                     continue
@@ -1440,8 +1489,17 @@ class _Finisher:
                     why = "added-by-change"
                 elif inserted:
                     why = "covers-added-line"
-                else:
+                elif not allow:
                     why = "inline-ignores-disabled"
+                elif not self.covered_at_anchor(raw, ignore):
+                    why = "covers-added-line"
+                else:
+                    honoured[id(raw)] = ignore.reason or ""
+                    break
+                refused.append((ignore, changed, why))
+            if id(raw) in honoured:
+                continue
+            for ignore, changed, why in refused:
                 self.proposed.append(
                     _Proposal(
                         ignore,
@@ -1454,6 +1512,18 @@ class _Finisher:
                     )
                 )
         return honoured
+
+    def covered_at_anchor(self, raw: _Raw, ignore: _Ignore) -> bool:
+        """Did the line ``ignore`` covered at the anchor have a hit of ``raw``'s rule?
+
+        The comment is unchanged, so that line is the comment's old line plus
+        the same offset as ``raw.line`` from the comment's new line.
+        """
+        fs = raw.file
+        lines = self.review.old_hit_lines(raw.rule, fs)
+        if lines is None or raw.line is None:
+            return False
+        return _old_line_of(fs.change, ignore.line) + (raw.line - ignore.line) in lines
 
     def suppression_findings(self) -> list[_Raw]:
         review = self.review
