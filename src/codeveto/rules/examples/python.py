@@ -83,6 +83,12 @@ EXAMPLES = {
             "def finished(job):\n    return job.status == 'done'\n",
             old="def finished(job):\n    return job.status == 'pending'\n",
         ),
+        good(
+            "tests/test_lists.py",
+            "def test_displays_are_new_objects():\n    assert [] is not []\n"
+            "    assert {} is not {}\n",
+            note="Two displays compared with each other: a deliberate identity test.",
+        ),
     ],
     "python/assert-tuple": [
         bad(

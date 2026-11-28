@@ -314,6 +314,9 @@ _LITERAL_DISPLAYS = (
 )
 
 
+_FRESH_DISPLAYS = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.SetComp, ast.DictComp)
+
+
 def _is_literal(node: ast.expr) -> bool:
     if isinstance(node, ast.Constant):
         value = node.value
@@ -337,7 +340,9 @@ def _is_literal(node: ast.expr) -> bool:
 def is_literal(ctx: FileContext) -> Iterator[Hit]:
     """``x is "a"``, ``x is not 0``, ``x is []`` (CPython's own SyntaxWarning).
 
-    None, True, False and ``...`` are singletons and stay silent.
+    None, True, False and ``...`` are singletons and stay silent, and so does a
+    comparison of two list, dict or set displays (``[] is not []``), which only
+    tests that each display builds a new object.
     """
     src = _source(ctx)
     if src is None:
@@ -347,9 +352,10 @@ def is_literal(ctx: FileContext) -> Iterator[Hit]:
             continue
         operands = [node.left, *node.comparators]
         for i, op in enumerate(node.ops):
-            if isinstance(op, (ast.Is, ast.IsNot)) and (
-                _is_literal(operands[i]) or _is_literal(operands[i + 1])
-            ):
+            left, right = operands[i], operands[i + 1]
+            if isinstance(left, _FRESH_DISPLAYS) and isinstance(right, _FRESH_DISPLAYS):
+                continue  # ``[] is not []``: a deliberate check that displays are new objects
+            if isinstance(op, (ast.Is, ast.IsNot)) and (_is_literal(left) or _is_literal(right)):
                 yield src.hit(
                     node,
                     message="'is' compares identity with a literal; use == or !=",
