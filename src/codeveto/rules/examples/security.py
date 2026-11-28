@@ -637,6 +637,40 @@ EXAMPLES = {
             note="A umask of 0 lets later files be created world-writable: a warning.",
         ),
     ],
+    "security/model-remote-code": [
+        bad(
+            "app/model.py",
+            "from transformers import AutoModelForCausalLM\n\n\ndef load(model_id):\n"
+            "    return AutoModelForCausalLM.from_pretrained(model_id, trust_remote_code=True)"
+            "  # expect\n",
+            note="Whoever picks model_id picks the code that runs: an error.",
+        ),
+        bad(
+            "app/embed.py",
+            "from sentence_transformers import SentenceTransformer\n\n"
+            'enc = SentenceTransformer("nomic-ai/nomic-embed-text-v1", trust_remote_code=True)'
+            "  # expect\n",
+            note="A fixed repository without a commit pin: a warning.",
+        ),
+        bad(
+            "Dockerfile",
+            "FROM vllm/vllm-openai:v0.6.3\n"
+            'CMD ["--model", "org/model"]\n'
+            "RUN vllm serve org/model --trust-remote-code --port 8000  # expect\n",
+        ),
+        good(
+            "app/model.py",
+            "from transformers import AutoModel\n\n"
+            'model = AutoModel.from_pretrained("org/model", trust_remote_code=True, '
+            'revision="3f1c2b7e9d0a4c5b6e8f7a9b0c1d2e3f4a5b6c7d")\n',
+            note="Pinned to a reviewed commit.",
+        ),
+        good(
+            "app/model.py",
+            "from transformers import AutoModel\n\n\ndef load(model_id):\n"
+            "    return AutoModel.from_pretrained(model_id)\n",
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",

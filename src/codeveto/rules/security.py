@@ -4601,6 +4601,153 @@ def insecure_random(ctx: FileContext) -> Iterator[Hit]:
             yield hit
 
 
+# --- security/model-remote-code ------------------------------------------------------------------
+
+_HUB_REPO_KWS = (
+    "pretrained_model_name_or_path",
+    "model_name_or_path",
+    "model_name",
+    "model",
+    "path",
+    "repo_id",
+)
+_TRC_DICT_KWS = frozenset(
+    {"model_kwargs", "config_kwargs", "tokenizer_kwargs", "model_init_kwargs"}
+)
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+_TRC_SHELL = re.compile(
+    r"(?<![\w-])--trust[-_]remote[-_]code(?![\w-])(?!(?:=|\s{1,4})[\"']?(?:false|0|no)\b)|"
+    r"\btrust_remote_code\s*=\s*[\"']?True\b",
+    re.I,
+)
+_TRC_TEXT = re.compile(r"\btrust_remote_code\s*=\s*True\b")
+
+
+def _remote_code_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    module = _py_module_values(tree)
+    for call, env in _py_scoped_calls(tree):
+        if not _py_touches(f, call):
+            continue
+        flag = _py_kw(call, "trust_remote_code")
+        found = flag is not None and _py_is_const(flag, True)
+        revisions = [_py_kw(call, "revision"), _py_kw(call, "code_revision")]
+        for kw in call.keywords:
+            if kw.arg not in _TRC_DICT_KWS:
+                continue
+            for d in _py_values(kw.value, env, module):
+                if not isinstance(d, ast.Dict):
+                    continue
+                for k, v in zip(d.keys, d.values, strict=True):
+                    key = _py_str(k) if k is not None else None
+                    if key == "trust_remote_code" and _py_is_const(v, True):
+                        found = True
+                    elif key in ("revision", "code_revision"):
+                        revisions.append(v)
+        if not found:
+            continue
+        qual = _py_qual(call.func, imports) or ""
+        if qual.rsplit(".", 1)[-1] == "pipeline":
+            repo = _py_arg(call, 1, "model")
+        else:
+            repo = _py_arg(call, 0, *_HUB_REPO_KWS)
+        pinned = any(
+            (text := _py_str(v)) is not None and _COMMIT_SHA.fullmatch(text)
+            for r in revisions
+            if r is not None
+            for v in _py_values(r, env, module)
+        )
+        literal = repo is not None and _py_literal(repo, env)
+        if literal and pinned:
+            continue
+        if repo is None or literal:
+            name = (_py_str(repo) if repo is not None else None) or "repository"
+            hit = _py_hit(
+                f,
+                call,
+                "trust_remote_code=True runs the hub repository's code; pin revision to a "
+                "reviewed commit",
+                f"trust_remote_code({name})",
+                weak=True,
+            )
+        else:
+            hit = _py_hit(
+                f,
+                call,
+                "trust_remote_code=True runs code from a repository chosen at run time",
+                "trust_remote_code(dynamic)",
+            )
+        if hit is not None:
+            yield hit
+
+
+@rule(
+    id="security/model-remote-code",
+    severity="error",
+    title="Model loader runs code from the model hub",
+    languages=_PY | _SHELL | {"dockerfile", "yaml"},
+    rationale=(
+        "trust_remote_code=True imports and runs the Python files of the model repository, so "
+        "whoever controls the repository or an unpinned revision runs code in the app."
+    ),
+    hint=(
+        "Avoid trust_remote_code, or load a fixed repository with revision= set to a reviewed "
+        "commit SHA."
+    ),
+    tags={"security", "ml", "supply-chain", "cwe-494", "cwe-829"},
+)
+def model_remote_code(ctx: FileContext) -> Iterator[Hit]:
+    """Model and dataset loaders told to run the repository's own code.
+
+    Error: a call with ``trust_remote_code=True`` (or the key in a
+    ``model_kwargs``/``config_kwargs``/``tokenizer_kwargs``/
+    ``model_init_kwargs`` dict) whose repository argument is not a literal
+    or constant (a variable, f-string, request value or CLI argument).
+    Warning: the same with a literal repository and no ``revision=`` set to
+    a 40-hex commit; ``--trust-remote-code`` or ``trust_remote_code=True`` on
+    command lines in shell files, Dockerfile ``RUN`` and workflow ``run:``.
+
+    Ignores: ``trust_remote_code=False`` and values held in variables
+    (``trust_remote_code=args.trust``), and a literal repository pinned to
+    a commit SHA.
+    """
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _remote_code_python(f, tree)
+            return
+        for stmt in f.statements():
+            view = f.view(stmt)
+            m = _TRC_TEXT.search(view.code)
+            if m:
+                hit = f.stmt_hit(
+                    view,
+                    m.start(),
+                    "trust_remote_code=True runs the hub repository's code",
+                    "trust_remote_code",
+                    weak=True,
+                )
+                if hit is not None:
+                    yield hit
+        return
+    if f.lang == "yaml" and ctx.file_class != "workflow":
+        return
+    for u in _sh_units(f):
+        m = _TRC_SHELL.search(u.text)
+        if m:
+            hit = _sh_hit(
+                f,
+                u,
+                m.start(),
+                "--trust-remote-code runs the model repository's code",
+                "--trust-remote-code",
+                weak=True,
+            )
+            if hit is not None:
+                yield hit
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------
