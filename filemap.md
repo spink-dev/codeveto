@@ -19,7 +19,7 @@
 - `docs/PLAN.md` — task plan, ownership table, rule catalogue
 - `docs/design/home-mockup.html` — approved visual reference for the website (tokens, layout, copy)
 - `docs/design/references.md` — distilled design rules (type, colour, motion, bans)
-- `docs/agents.md` — Git hooks, Claude Code and Codex hook recipes, MCP server configuration
+- `docs/agents.md` — pointer to the agent and hook recipes, now in `site/src/content/docs/local-and-agents.md`
 - `docs/RULES-GUIDE.md` — how to write a rule: decorator fields, helpers, examples, precision checklist, performance limits
 
 ## Python package
@@ -119,5 +119,10 @@
 - `site/src/components/releases/` — download page ReleasePanel island (client:idle refresh), CopyDigest, release-panel.css
 - `site/tests/releases-core.test.mjs` — `npm run test:releases` (node --test) for releases-core
 - `site/src/scripts/tabs.ts` — accessible ARIA tabs with roving focus and optional localStorage memory
-- `site/src/pages/` — routes: index, 404, docs/, rules/, download/, changelog/ (download and changelog read GitHub Releases; rules from generated data; docs placeholder)
+- `site/src/pages/` — routes: index, 404, docs/, rules/, download/, changelog/ (download and changelog read GitHub Releases; rules from generated data; docs from the content collection)
+- `site/src/content/docs/*.md` — documentation pages (the source of `/docs/`; collection schema in `site/src/content.config.ts`)
+- `site/src/layouts/Docs.astro`, `site/src/components/docs/DocsNav.astro`, `site/src/styles/docs.css` — docs layout: section nav, on-page outline, previous/next
+- `site/src/lib/docs.ts`, `site/src/lib/docs-markdown.ts` — docs order and groups; Markdown renderer (anchors, code blocks, notes, tables)
+- `site/src/scripts/copy.ts` — shared copy-button behaviour
+- `site/scripts/check-links.mjs` — internal link check over `dist/`, run after every build
 - `site/public/favicon.svg` — veto mark favicon
