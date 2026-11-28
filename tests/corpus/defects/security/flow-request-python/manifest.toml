@@ -1,0 +1,17 @@
+description = "A Flask view that builds a template from a request value, writes the whole body into a model and redirects to a request value"
+
+[[files]]
+path = "app/views.py"
+new = "views.new.py.txt"
+
+[[hits]]
+rule = "security/template-injection"
+line = 11
+
+[[hits]]
+rule = "security/mass-assignment"
+line = 16
+
+[[hits]]
+rule = "security/open-redirect"
+line = 19

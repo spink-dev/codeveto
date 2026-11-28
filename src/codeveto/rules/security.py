@@ -2773,11 +2773,57 @@ def _eval_text(f: _File) -> Iterator[Hit]:
             break
 
 
+_EVAL_JVM: tuple[tuple[tuple[str, ...], re.Pattern[str], int], ...] = (
+    (
+        ("ExpressionParser", "org.springframework.expression"),
+        re.compile(r"\.\s*(?:parseExpression|parseRaw)\s*\("),
+        1,
+    ),
+    ((), re.compile(r"(?<![\w.])Ognl\s*\.\s*(?:getValue|setValue|parseExpression)\s*\("), 1),
+    (
+        (),
+        re.compile(
+            r"(?<![\w.])MVEL\s*\.\s*(?:eval|evalToString|evalToBoolean|compileExpression)\s*\("
+        ),
+        1,
+    ),
+    (("ScriptEngine",), re.compile(r"\.\s*eval\s*\("), 1),
+    (("GroovyShell",), re.compile(r"(?<!elocity)\.\s*evaluate\s*\("), 3),
+)
+"""JVM expression and script engines: ``(file needles, sink, most arguments)``.
+
+The argument limit keeps Velocity's four-argument ``evaluate`` with
+``security/template-injection``, which owns it."""
+
+
+def _eval_jvm(f: _File) -> Iterator[Hit]:
+    sinks = tuple(
+        (regex, _max_args(limit, _pos(0)))
+        for needles, regex, limit in _EVAL_JVM
+        if not needles or any(n in f.source for n in needles)
+    )
+    if sinks:
+        yield from _code_hits(
+            f, _call_sinks(sinks), _prefilter(sinks), "{label}() evaluates {what}"
+        )
+
+
+def _max_args(count: int, pick: _Pick) -> _Pick:
+    def wrapped(
+        view: _View, lo: int, hi: int, args: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        if len(args) > count and count > 1:
+            return None
+        return pick(view, lo, hi, args)
+
+    return wrapped
+
+
 @rule(
     id="security/eval",
     severity="error",
     title="eval of a non-literal value",
-    languages=_PY | _JS,
+    languages=_PY | _JS | _JVM,
     rationale="Code built from data and then evaluated runs whatever that data says.",
     hint="Parse the data instead (json.loads, ast.literal_eval, a lookup table).",
     tags={"security", "cwe-95"},
@@ -2805,6 +2851,15 @@ def eval_(ctx: FileContext) -> Iterator[Hit]:
     ``eval``, ``setTimeout`` with a function, and modules that define or
     import their own ``eval``/``exec``. Without a Python AST, variables are
     not reported.
+
+    Java/Kotlin: SpEL ``parseExpression``/``parseRaw`` (in files that use an
+    ``ExpressionParser``), OGNL ``Ognl.getValue|setValue|parseExpression``,
+    MVEL ``MVEL.eval|compileExpression``, ``ScriptEngine.eval`` and
+    ``GroovyShell.evaluate``: an error for a request value or a string built
+    from a non-literal (directly or through a variable), a warning for any
+    other variable with no literal binding in scope; literals, constants and
+    call results are not reported. Velocity ``evaluate`` belongs to
+    ``security/template-injection``.
     """
     f = _File(ctx)
     if f.lang == "python":
@@ -2812,7 +2867,10 @@ def eval_(ctx: FileContext) -> Iterator[Hit]:
         if tree is not None:
             yield from _eval_python(f, tree)
             return
-    yield from _eval_text(f)
+    if f.lang in _JVM:
+        yield from _eval_jvm(f)
+    else:
+        yield from _eval_text(f)
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
 
@@ -4720,12 +4778,17 @@ def _archive_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
 _REQUEST_SOURCES = {
     "python": re.compile(
         r"\brequest\s*\.\s*(?:args|form|values|GET|POST|query_params|path_params|files|json|cookies|data|match_info)\b"
+        r"|\brequest\s*\.\s*get_json\s*\("
     ),
     "javascript": re.compile(
         r"\breq(?:uest)?\s*\.\s*(?:params|query|body|files?|cookies)\b|\bctx\s*\.\s*(?:params|query|request\s*\.\s*body)\b"
+        r"|\breq(?:uest)?\s*\.\s*(?:param|json|formData|parseBody)\s*\("
+        r"|\bsearchParams\s*\.\s*(?:get|getAll)\s*\("
     ),
     "go": re.compile(
         r"\br\s*\.\s*(?:URL\s*\.\s*Query\s*\(\s*\)\s*\.\s*Get|FormValue|PostFormValue|PathValue)\s*\(|\bmux\s*\.\s*Vars\s*\(|\bc\s*\.\s*(?:Param|Query|PostForm|DefaultQuery|Params\s*\.\s*ByName)\s*\(|\bchi\s*\.\s*URLParam\s*\("
+        r"|\bc\s*\.\s*(?:QueryParam|QueryParams|FormValue|GetQuery|GetPostForm|QueryArray|PostFormArray)\s*\("
+        r"|\br\s*\.\s*(?:Form|PostForm)\s*\.\s*Get\s*\("
     ),
     "java": re.compile(
         r"\b\w{1,32}\s*\.\s*(?:getParameter|getHeader|getPathInfo|getQueryString)\s*\(|\bcall\s*\.\s*(?:parameters|request\s*\.\s*queryParameters)\s*\["
@@ -4733,7 +4796,10 @@ _REQUEST_SOURCES = {
 }
 _REQUEST_SOURCES["typescript"] = _REQUEST_SOURCES["javascript"]
 _REQUEST_SOURCES["kotlin"] = _REQUEST_SOURCES["java"]
-"""Request values (shared with ``request-path-traversal``)."""
+"""Request values (shared with ``request-path-traversal`` and the request-flow rules):
+Flask/Django/Starlette, Express/Koa/Fastify, Next.js route handlers (``searchParams``,
+``request.json()``), Hono (``c.req.param``/``query``/``json``), Go net/http, gin, Echo,
+chi and gorilla, servlets and Ktor."""
 _SANITIZED = re.compile(
     r"\b(?:DOMPurify|sanitize\w{0,20}|escape\w{0,20}|purify|xss|filterXSS|encodeHTML|htmlEscape)"
     r"\s*[.(]|\b(?:textContent|innerText)\b",
@@ -7147,6 +7213,359 @@ _PATH_SAFE = re.compile(
 )
 
 
+# --- Request-value flow (shared by the request-flow rules) ---------------------------------------
+
+_SinkArg = tuple[int, int, int, str]
+"""A sink in a statement view: ``(sink offset, argument start, argument end, sink label)``."""
+_Finder = Callable[[_File, _View], Iterator[_SinkArg]]
+_Pick = Callable[[_View, int, int, list[tuple[int, int]]], "tuple[int, int] | None"]
+"""Chooses the sink argument from ``(view, after the open bracket, close, arguments)``."""
+
+
+@dataclass(slots=True)
+class _Flow:
+    """A request value reaching a sink argument, directly or through a binding in scope."""
+
+    view: _View
+    offset: int
+    a: int
+    b: int
+    label: str
+    name: str | None = None
+    pieces: tuple[_Piece, ...] = ()
+
+    def ranges(self) -> list[tuple[int, int]]:
+        stmt = self.view.stmt
+        return [
+            (stmt.start_line, stmt.end_line),
+            *((p.stmt.start_line, p.stmt.end_line) for p in self.pieces),
+        ]
+
+    def text(self, f: _File) -> str:
+        """The argument as written, followed by the binding it came through."""
+        text = self.view.text[self.a : self.b]
+        if self.pieces:
+            text = f"{text} ({self.name} = {_binding_text(f, list(self.pieces))})"
+        return text
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"\s+", "", text)[:2000]
+
+
+class _Checked:
+    """What validator calls have checked so far, per binding scope (names and value texts)."""
+
+    def __init__(self) -> None:
+        self._scopes: dict[int, tuple[dict[str, list[_Piece]], set[str], list[str]]] = {}
+
+    def add(self, env: _Env, view: _View) -> None:
+        scope = env.scopes[-1]
+        entry = self._scopes.setdefault(id(scope), (scope, set(), []))
+        entry[1].update(_WORD.findall(view.code))
+        if len(entry[2]) < 64:
+            entry[2].append(_compact(view.text))
+
+    def _entries(self, env: _Env) -> Iterator[tuple[dict[str, list[_Piece]], set[str], list[str]]]:
+        for scope in env.scopes:
+            entry = self._scopes.get(id(scope))
+            if entry is not None and entry[0] is scope:
+                yield entry
+
+    def name(self, env: _Env, name: str) -> bool:
+        return any(name in entry[1] for entry in self._entries(env))
+
+    def value(self, env: _Env, text: str) -> bool:
+        key = _compact(text)
+        return bool(key) and any(key in t for entry in self._entries(env) for t in entry[2])
+
+
+_MEMBER_BEFORE = re.compile(r"(?:\?\.|\.|->|::)\s{0,4}\Z")
+
+
+def _names(code: str, *, heads: bool) -> list[str]:
+    """Identifiers of ``code`` to look up; with ``heads``, not the members after a dot."""
+    if not heads:
+        return sorted(set(_WORD.findall(code)))
+    return sorted(
+        {
+            m.group(0)
+            for m in _WORD.finditer(code)
+            if not _MEMBER_BEFORE.search(code, max(0, m.start() - 8), m.start())
+        }
+    )
+
+
+def _flow_into(
+    f: _File,
+    view: _View,
+    env: _Env,
+    a: int,
+    b: int,
+    source: re.Pattern[str],
+    *,
+    safe: re.Pattern[str] | None,
+    exempt: Callable[[_File, _View, int, int], bool] | None,
+    checked: _Checked,
+    heads: bool,
+) -> tuple[str | None, tuple[_Piece, ...]] | None:
+    """``(binding name, bindings)`` when a request value reaches ``view.code[a:b]``."""
+    inside = view.code[a:b]
+    if a >= b or (safe is not None and safe.search(inside)):
+        return None
+    if exempt is not None and exempt(f, view, a, b):
+        return None
+    if source.search(inside):
+        return None if checked.value(env, view.text[a:b]) else (None, ())
+    for name in _names(inside, heads=heads):
+        if checked.name(env, name):
+            continue
+        pieces = env.lookup(name)
+        if not pieces:
+            continue
+        flowing = False
+        for p in pieces:
+            pview = f.view(p.stmt)
+            code = pview.code[p.start : p.end]
+            if safe is not None and safe.search(code):
+                flowing = False
+                break
+            if source.search(code) and not (
+                exempt is not None and exempt(f, pview, p.start, p.end)
+            ):
+                flowing = True
+        if flowing:
+            return name, tuple(pieces)
+    return None
+
+
+def _request_flow(
+    f: _File,
+    find: _Finder,
+    prefilter: re.Pattern[str],
+    *,
+    source: re.Pattern[str] | None = None,
+    safe: re.Pattern[str] | None = None,
+    exempt: Callable[[_File, _View, int, int], bool] | None = None,
+    validator: re.Pattern[str] | None = None,
+    heads: bool = True,
+) -> Iterator[_Flow]:
+    """Sink arguments a request value reaches, directly or through a binding in scope.
+
+    ``find`` lists the sink arguments of a statement whose masked code matches
+    ``prefilter``. The value is the argument itself when it holds a request
+    source (``source``, default ``_REQUEST_SOURCES``), else a name in it whose
+    binding in scope holds one. ``safe`` (a sanitizer or validator) in the
+    argument or in any of the name's bindings clears it; ``exempt`` clears an
+    argument or a binding by its shape (a URL whose host is fixed). A
+    statement matching ``validator`` marks every name it mentions, and its
+    text, as checked for later sinks in the same scope (``if not
+    is_safe_url(nxt): ...``). With ``heads`` only names that are not members
+    (``x`` in ``x.y``, not ``y``) are looked up.
+    """
+    source = source or _REQUEST_SOURCES.get(f.lang)
+    if source is None:
+        return
+    checked = _Checked()
+    for stmt, env in _walk(f):
+        if prefilter.search(stmt.masked):
+            view = f.view(stmt)
+            for offset, a, b, label in find(f, view):
+                found = _flow_into(
+                    f,
+                    view,
+                    env,
+                    a,
+                    b,
+                    source,
+                    safe=safe,
+                    exempt=exempt,
+                    checked=checked,
+                    heads=heads,
+                )
+                if found is not None:
+                    yield _Flow(view, offset, a, b, label, found[0], found[1])
+        if validator is not None and validator.search(stmt.masked):
+            checked.add(env, f.view(stmt))
+
+
+def _flow_hits(f: _File, flows: Iterator[_Flow], message: Callable[[_Flow], str]) -> Iterator[Hit]:
+    """One hit per statement: the first flow that lands on a changed line."""
+    last: Statement | None = None
+    for flow in flows:
+        stmt = flow.view.stmt
+        if stmt is last:
+            continue
+        hit = f.hit(
+            stmt.start + flow.offset,
+            flow.ranges(),
+            message(flow),
+            f"{flow.label}: {_arg_key(flow.text(f))}",
+            name_sink=True,
+        )
+        if hit is not None:
+            last = stmt
+            yield hit
+
+
+def _call_sinks(sinks: tuple[tuple[re.Pattern[str], _Pick], ...]) -> _Finder:
+    """A finder for calls: each regex ends at the call's ``(``; its pick chooses the argument."""
+
+    def find(f: _File, view: _View) -> Iterator[_SinkArg]:
+        for regex, pick in sinks:
+            for m in regex.finditer(view.code):
+                parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+                if parsed is None:
+                    continue
+                close, args = parsed
+                chosen = pick(view, m.end(), close, args)
+                if chosen is not None:
+                    yield m.start(), chosen[0], chosen[1], _norm(m.group(0).rstrip("( "))
+
+    return find
+
+
+def _prefilter(sinks: tuple[tuple[re.Pattern[str], _Pick], ...]) -> re.Pattern[str]:
+    return re.compile("|".join(f"(?:{regex.pattern})" for regex, _ in sinks) or r"(?!)")
+
+
+def _all_args(_view: _View, lo: int, hi: int, _args: list[tuple[int, int]]) -> tuple[int, int]:
+    return lo, hi
+
+
+_KW_ARG = re.compile(r"\s*([A-Za-z_]\w{0,63})\s*=(?!=)")
+
+
+def _pos(index: int, *names: str) -> _Pick:
+    """Positional argument ``index`` (keyword arguments skipped), or keyword ``names``."""
+
+    def pick(
+        view: _View, _lo: int, _hi: int, args: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        positional: list[tuple[int, int]] = []
+        for a, b in args:
+            kw = _KW_ARG.match(view.code, a, b)
+            if kw is not None:
+                if kw.group(1) in names:
+                    return kw.end(), b
+                continue
+            positional.append((a, b))
+        if len(positional) <= index:
+            return None
+        if any(view.code[a:b].lstrip().startswith("*") for a, b in positional[: index + 1]):
+            return None
+        return positional[index]
+
+    return pick
+
+
+_STATUS_ARG = re.compile(
+    r"\A\s*(?:\d{3}|(?:http\s*\.\s*Status|HttpStatus\s*\.\s*|StatusCodes?\s*\.\s*)[\w.]{1,64})\s*\Z"
+)
+
+
+def _last_value(
+    view: _View, _lo: int, _hi: int, args: list[tuple[int, int]]
+) -> tuple[int, int] | None:
+    """The last argument that is not a status code (``res.redirect(301, url)``)."""
+    for a, b in reversed(args):
+        if not _STATUS_ARG.match(view.code[a:b]):
+            return a, b
+    return None
+
+
+_URL_KEY = re.compile(r"(?<![\w$])(?:url|uri|baseURL|baseUrl|href|host|hostname)\s*:")
+
+
+def _url_arg(index: int) -> _Pick:
+    """Argument ``index``; for an options object, its ``url``/``host`` value."""
+    plain = _pos(index)
+
+    def pick(view: _View, lo: int, hi: int, args: list[tuple[int, int]]) -> tuple[int, int] | None:
+        chosen = plain(view, lo, hi, args)
+        if chosen is None:
+            return None
+        a, b = chosen
+        stripped = view.code[a:b].lstrip()
+        if not stripped.startswith("{"):
+            return chosen
+        start = a + len(view.code[a:b]) - len(stripped)
+        close = _close(view.code, start)
+        if close is None:
+            return None
+        for key_a, key_b in _split(view.code, start + 1, close):
+            m = _URL_KEY.match(view.code[key_a:key_b].lstrip())
+            if m:
+                return key_b - len(view.code[key_a:key_b].lstrip()) + m.end(), key_b
+        return None
+
+    return pick
+
+
+_URL_FIXED = re.compile(
+    r"\A(?:[A-Za-z][\w+.-]{0,20}://[^/?#\s\\]{1,253}[/?#]|/(?![/\\])|\.{1,2}/|[?#])"
+)
+_URL_LEAD = re.compile(
+    r"\A\s*(?:fmt\s*\.\s*Sprintf\s*\(|String\s*\.\s*format\s*\(|new\s+URL\s*\(|URL\s*\(|\()?\s*\Z"
+)
+_URL_CONST_LEAD = re.compile(r"\A\s*([A-Za-z_$][\w$.]{0,127})\s*\+\s*\Z")
+_CONST_HOST = "https://constant.invalid"
+
+
+def _literal_lead(f: _File, span: StringSpan, prefix: str) -> str:
+    """A string's literal text up to its first non-constant value or format placeholder.
+
+    A constant interpolation (``${API_BASE}``) stands for a fixed host.
+    """
+    out = [prefix]
+    cursor = span.content_start
+    for interp in span.interpolations:
+        seg = _OPEN_INTERP.sub("", f.source[cursor : interp.start])
+        out.append(seg.removeprefix("}") if cursor != span.content_start else seg)
+        if not _const_path(f.source[interp.start : interp.end]):
+            break
+        out.append(_CONST_HOST if not "".join(out).strip() else "constant.invalid")
+        cursor = interp.end
+    else:
+        seg = f.source[cursor : span.content_end]
+        out.append(seg.removeprefix("}") if cursor != span.content_start else seg)
+    return re.split(r"[{%]", "".join(out), maxsplit=1)[0]
+
+
+def _fixed_host(f: _File, view: _View, a: int, b: int) -> bool:
+    """Does the URL at ``view.code[a:b]`` start with literal text that fixes scheme and host?
+
+    ``f"https://api.github.com/users/{u}"``, `` `${API_BASE}/items/${id}` `` and
+    ``"/next/" + id`` (a relative path) cannot be pointed at another host; a
+    literal that ends right after ``://`` or after the host without a ``/`` can.
+    """
+    base = view.stmt.start
+    for span in view.strings:
+        s = span.start - base
+        if s < a:
+            continue
+        if s >= b:
+            return False
+        head = view.code[a:s]
+        prefix = ""
+        if not _URL_LEAD.match(head):
+            m = _URL_CONST_LEAD.match(head)
+            if m is None or not _const_path(m.group(1)):
+                return False
+            prefix = _CONST_HOST
+        return bool(_URL_FIXED.match(_literal_lead(f, span, prefix)))
+    return False
+
+
+def _flow_sinks(
+    table: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]], f: _File
+) -> tuple[tuple[re.Pattern[str], _Pick], ...]:
+    return table.get(f.lang, ())
+
+
+# --- security/request-path-traversal -------------------------------------------------------------
+
+
 @rule(
     id="security/request-path-traversal",
     severity="warning",
@@ -7166,13 +7585,14 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
     """A request parameter reaches a file API, directly or through a variable.
 
     Sources: Flask/Django/Starlette ``request.args``/``form``/``GET``/
-    ``files``..., Express/Koa ``req.params``/``query``/``body``, Go
+    ``files``..., Express/Koa/Fastify ``req.params``/``query``/``body``,
+    Next.js ``searchParams.get``, Hono ``c.req.param``/``query``/``json``, Go
     ``r.URL.Query().Get``/``FormValue``/``PathValue``/``mux.Vars``/gin
-    ``c.Param``, servlet ``getParameter``/``getPathInfo`` and Ktor
-    ``call.parameters``, also through a variable or a destructured name
-    (``const { file } = req.query``). Sinks: ``open``/``send_file``/``Path``/
-    ``os.path.join``, ``res.sendFile``/``fs.*`` (also ``fs/promises`` and
-    functions imported by name)/``path.join``, ``os.Open``/``ReadFile``/
+    ``c.Param``/Echo ``c.QueryParam``, servlet ``getParameter``/``getPathInfo``
+    and Ktor ``call.parameters``, also through a variable or a destructured
+    name (``const { file } = req.query``). Sinks: ``open``/``send_file``/
+    ``Path``/``os.path.join``, ``res.sendFile``/``fs.*`` (also ``fs/promises``
+    and functions imported by name)/``path.join``, ``os.Open``/``ReadFile``/
     ``http.ServeFile``/``filepath.Join``, ``new File``/``Paths.get``/
     ``Files.*``. When only the binding changed, the finding is reported there
     and names the sink's line.
@@ -7184,47 +7604,1259 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
     ``http.ServeFile`` with ``r.URL.Path`` (it rejects ``..``).
     """
     f = _File(ctx)
-    sink, source = _path_sink(f), _REQUEST_SOURCES[f.lang]
+    sink = _path_sink(f)
+    flows = _request_flow(f, _call_sinks(((sink, _all_args),)), sink, safe=_PATH_SAFE, heads=False)
+    yield from _flow_hits(f, flows, lambda _flow: "Request value used as a file path")
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/ssrf -------------------------------------------------------------------------------
+
+_SSRF_VERBS = r"(?:get|post|put|patch|delete|head|options|stream)"
+_SSRF_SINKS: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            re.compile(r"(?<![\w.])(?:requests|httpx)\s*\.\s*" + _SSRF_VERBS + r"\s*\("),
+            _pos(0, "url"),
+        ),
+        (re.compile(r"(?<![\w.])(?:requests|httpx)\s*\.\s*request\s*\("), _pos(1, "url")),
+        (
+            re.compile(
+                r"(?<![\w.])(?:urllib\s*\.\s*request\s*\.\s*)?urlopen\s*\("
+                r"|(?<![\w.])urllib\s*\.\s*request\s*\.\s*Request\s*\("
+            ),
+            _pos(0, "url"),
+        ),
+    ),
+    "javascript": (
+        (
+            re.compile(
+                r"(?:(?<![\w$.])(?:window|globalThis|self)\s*\.\s*|(?<![\w$.]))"
+                r"(?:fetch|axios|got|ky|\$fetch|ofetch)\s*\("
+            ),
+            _url_arg(0),
+        ),
+        (
+            re.compile(
+                r"(?<![\w$.])(?:axios|got|ky|superagent|undici|needle)\s*\.\s*"
+                r"(?:get|post|put|patch|delete|head|options|request|stream|fetch)\s*\("
+            ),
+            _url_arg(0),
+        ),
+        (re.compile(r"(?<![\w$.])https?\s*\.\s*(?:get|request)\s*\("), _url_arg(0)),
+    ),
+    "go": (
+        (re.compile(r"(?<![\w.])http\s*\.\s*(?:Get|Head|Post|PostForm)\s*\("), _pos(0)),
+        (re.compile(r"(?<![\w.])http\s*\.\s*NewRequest\s*\("), _pos(1)),
+        (re.compile(r"(?<![\w.])http\s*\.\s*NewRequestWithContext\s*\("), _pos(2)),
+        (
+            re.compile(
+                r"(?<![\w.])(?:client|httpClient|hc|cli)\s*\.\s*(?:Get|Head|Post|PostForm)\s*\("
+            ),
+            _pos(0),
+        ),
+    ),
+    "java": (
+        (
+            re.compile(
+                r"\b\w{0,40}[Rr]estTemplate\s*\.\s*(?:getForObject|getForEntity|exchange|"
+                r"postForObject|postForEntity|postForLocation|put|delete|patchForObject|"
+                r"headForHeaders|optionsForAllow|execute)\s*\("
+            ),
+            _pos(0),
+        ),
+        (re.compile(r"\bJsoup\s*\.\s*connect\s*\("), _pos(0)),
+        (re.compile(r"\bBuilder\s*\(\s*\)\s*\.\s*url\s*\("), _pos(0)),
+        (re.compile(r"\bWebClient\s*\.\s*create\s*\("), _pos(0)),
+        (
+            re.compile(
+                r"\.\s*(?:get|post|put|patch|delete|head|options)\s*\(\s*\)\s*\.\s*uri\s*\("
+            ),
+            _pos(0),
+        ),
+        (re.compile(r"\bHttpRequest\s*\.\s*newBuilder\s*\("), _pos(0)),
+    ),
+}
+_SSRF_SINKS["typescript"] = _SSRF_SINKS["javascript"]
+_SSRF_SINKS["kotlin"] = _SSRF_SINKS["java"]
+_SSRF_GATED: dict[str, tuple[tuple[tuple[str, ...], re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            ("ClientSession", "requests.Session", "httpx.Client", "httpx.AsyncClient"),
+            re.compile(
+                r"(?<![\w.])(?:self\s*\.\s*)?(?:client|http_client|http|sess|session)\s*\.\s*"
+                + _SSRF_VERBS
+                + r"\s*\("
+            ),
+            _pos(0, "url"),
+        ),
+        (
+            ("urllib3",),
+            re.compile(r"(?<![\w.])(?:self\s*\.\s*)?(?:http|pool|manager)\s*\.\s*request\s*\("),
+            _pos(1, "url"),
+        ),
+    ),
+    "java": (
+        (
+            ("openConnection", "openStream"),
+            re.compile(r"\bnew\s+URL\s*\(|(?<![\w.])URL\s*\("),
+            _all_args,
+        ),
+        (
+            ("HttpRequest", "HttpClient", "HttpGet", "HttpPost"),
+            re.compile(r"\bURI\s*\.\s*create\s*\(|\bnew\s+Http(?:Get|Post|Put|Delete|Head)\s*\("),
+            _pos(0),
+        ),
+    ),
+}
+_SSRF_GATED["kotlin"] = _SSRF_GATED["java"]
+_SSRF_SAFE = re.compile(
+    r"\b(?:is_?safe_?url|is_?valid_?url|validate_?url|ssrf\w{0,20}|allow_?list\w{0,20}|"
+    r"allowed_?(?:hosts?|domains?|urls?|origins?)\w{0,20}|white_?list\w{0,20}|is_?allowed\w{0,20}|"
+    r"isSafeUrl|isValidUrl|validateUrl|isAllowed\w{0,20})\b"
+    r"|\.\s*(?:hostname|host|netloc)\s*(?:not\s+)?in\b",
+    re.I,
+)
+"""A URL validator or allowlist check (also clears a name it mentions for later sinks)."""
+
+
+def _ssrf_sinks(f: _File) -> tuple[tuple[re.Pattern[str], _Pick], ...]:
+    sinks = list(_SSRF_SINKS.get(f.lang, ()))
+    for needles, regex, pick in _SSRF_GATED.get(f.lang, ()):
+        if any(n in f.source for n in needles) and not (
+            f.lang == "python" and "session" in regex.pattern and "flask" in f.source
+        ):
+            sinks.append((regex, pick))
+    return tuple(sinks)
+
+
+@rule(
+    id="security/ssrf",
+    severity="warning",
+    title="Request value used as the URL of an outgoing request",
+    languages=_CODE,
+    rationale=(
+        "A URL taken from the request lets the caller make the server fetch internal "
+        "addresses, cloud metadata endpoints or other hosts (server-side request forgery)."
+    ),
+    hint=(
+        "Fix scheme and host in code and put only path or query values from the request "
+        "into the URL, or check the host against an allowlist first."
+    ),
+    tags={"security", "cwe-918"},
+)
+def ssrf(ctx: FileContext) -> Iterator[Hit]:
+    """A request value is the URL (or its host) of an outgoing HTTP request.
+
+    Sinks (the URL argument): Python ``requests``/``httpx`` verbs and
+    ``request``, ``urllib.request.urlopen``/``Request``, ``aiohttp``/``httpx``
+    client and session verbs, ``urllib3`` ``request``; JS/TS ``fetch``,
+    ``axios``, ``got``, ``ky``, ``superagent``, ``undici``, ``needle``,
+    ``http(s).get``/``request`` (an options object's ``url``/``host``); Go
+    ``http.Get``/``Post``/``Head``/``PostForm``, ``http.NewRequest``
+    (``WithContext``), ``client.Get``; Java/Kotlin ``RestTemplate``,
+    ``WebClient``, ``Jsoup.connect``, OkHttp ``Request.Builder().url``,
+    ``HttpRequest.newBuilder``, ``URI.create`` and ``new URL`` where the file
+    sends requests. Sources and bindings as in ``request-path-traversal``.
+
+    Ignores: URLs whose literal start fixes scheme and host
+    (``f"https://api.github.com/users/{user}"``, `` `${API_BASE}/items/${id}` ``)
+    or is a relative path; values that pass an allowlist or URL validator
+    (``is_safe_url``, ``validate_url``, ``ALLOWED_HOSTS``, ``.hostname in``),
+    in the call, in the binding, or in an earlier statement of the same scope
+    that mentions the name.
+    """
+    f = _File(ctx)
+    sinks = _ssrf_sinks(f)
+    if not sinks:
+        return
+    flows = _request_flow(
+        f,
+        _call_sinks(sinks),
+        _prefilter(sinks),
+        safe=_SSRF_SAFE,
+        exempt=_fixed_host,
+        validator=_SSRF_SAFE,
+    )
+    yield from _flow_hits(f, flows, lambda flow: f"Request value used as the URL of {flow.label}()")
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/open-redirect ----------------------------------------------------------------------
+
+_REDIRECT_SINKS: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            re.compile(
+                r"(?<![\w.])(?:(?:flask|shortcuts|self)\s*\.\s*)?(?:redirect|HttpResponseRedirect|"
+                r"HttpResponsePermanentRedirect|RedirectResponse)\s*\("
+            ),
+            _pos(0, "url", "to", "location", "redirect_to"),
+        ),
+    ),
+    "javascript": (
+        (
+            re.compile(r"(?<![\w$.])(?:res|response|reply|ctx|context|c)\s*\.\s*redirect\s*\("),
+            _last_value,
+        ),
+        (re.compile(r"(?<![\w$.])NextResponse\s*\.\s*redirect\s*\("), _pos(0)),
+        (
+            re.compile(
+                r"(?<![\w$.])(?:(?:window|document|self|top)\s*\.\s*)?location\s*\.\s*"
+                r"(?:assign|replace)\s*\("
+            ),
+            _pos(0),
+        ),
+    ),
+    "go": (
+        (re.compile(r"(?<![\w.])http\s*\.\s*Redirect\s*\("), _pos(2)),
+        (re.compile(r"(?<![\w.])(?:c|ctx|context)\s*\.\s*Redirect\s*\("), _pos(1)),
+    ),
+    "java": (
+        (re.compile(r"\.\s*sendRedirect\s*\("), _pos(0)),
+        (re.compile(r"\bnew\s+RedirectView\s*\(|(?<![\w.])RedirectView\s*\("), _pos(0)),
+    ),
+}
+_REDIRECT_SINKS["typescript"] = _REDIRECT_SINKS["javascript"]
+_REDIRECT_SINKS["kotlin"] = _REDIRECT_SINKS["java"]
+_REDIRECT_FRAMEWORKS = (
+    "next/navigation",
+    "@remix-run/",
+    "react-router",
+    "@sveltejs/kit",
+    "@tanstack/react-router",
+)
+"""Modules whose bare ``redirect(...)`` sends a redirect response."""
+_REDIRECT_BARE = re.compile(r"(?<![\w$.])(?:redirect|permanentRedirect)\s*\(")
+_LOCATION_ASSIGN = re.compile(
+    r"(?<![\w$.])(?:(?:window|document|self|top)\s*\.\s*location(?:\s*\.\s*href)?"
+    r"|location\s*\.\s*href)\s*=(?![=>])"
+)
+_REDIRECT_CLIENT = re.compile(
+    r"\blocation\s*\.\s*(?:search|hash)\b|\brouter\s*\.\s*query\b|\bsearchParams\s*\.\s*get\s*\("
+)
+"""Client-side redirect sources: the page's own query string and fragment."""
+_REDIRECT_SAFE = re.compile(
+    r"\b(?:url_has_allowed_host_and_scheme|is_?safe_?url|is_?safe_?redirect\w{0,20}|"
+    r"safe_?redirect\w{0,20}|is_?local_?url|is_?relative\w{0,20}|validate_?redirect\w{0,20}|"
+    r"allow_?list\w{0,20}|allowed_?(?:hosts?|domains?|urls?|origins?|redirects?)\w{0,20}|"
+    r"white_?list\w{0,20}|startswith|isSafeRedirect\w{0,20}|isSafeUrl|isLocalUrl|"
+    r"isRelative\w{0,20}|validateRedirect\w{0,20})\b",
+    re.I,
+)
+"""A redirect-target validator (also clears a name it mentions for later sinks)."""
+_SPRING_REDIRECT = re.compile(r"\A(?:redirect|forward):")
+_ROUTE_BUILDER = re.compile(
+    r"\s*(?:url_for|reverse|reverse_lazy|resolve_url|(?:request\s*\.\s*)?url_path_for|"
+    r"(?:request\s*\.\s*)?url_for)\s*\("
+)
+
+
+def _redirect_finder(f: _File) -> _Finder:
+    sinks = list(_REDIRECT_SINKS.get(f.lang, ()))
+    if f.lang in _JS and any(m in f.source for m in _REDIRECT_FRAMEWORKS):
+        sinks.append((_REDIRECT_BARE, _last_value))
+    calls = _call_sinks(tuple(sinks))
+
+    def find(f: _File, view: _View) -> Iterator[_SinkArg]:
+        yield from calls(f, view)
+        if f.lang in _JS:
+            for m in _LOCATION_ASSIGN.finditer(view.code):
+                end = len(view.code.rstrip().rstrip(";"))
+                if end > m.end():
+                    yield m.start(), m.end(), end, _norm(m.group(0).rstrip("= "))
+        if f.lang in _JVM:
+            yield from _spring_redirects(f, view)
+
+    return find
+
+
+def _expr_end(code: str, start: int) -> int:
+    """End of the expression starting at ``start`` (a top-level ``,``, ``;`` or closing bracket)."""
+    depth = 0
+    for j in range(start, len(code)):
+        c = code[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return j
+            depth -= 1
+        elif c in ",;" and depth == 0:
+            return j
+    return len(code.rstrip())
+
+
+def _spring_redirects(f: _File, view: _View) -> Iterator[_SinkArg]:
+    """``"redirect:" + url`` and ``"redirect:$url"`` view names (Spring MVC)."""
+    base = view.stmt.start
+    for span in view.strings:
+        if not _SPRING_REDIRECT.match(f.source[span.content_start : span.content_end]):
+            continue
+        a = span.start - base
+        after = view.code[span.end - base :]
+        if span.interpolations or re.match(r"\s*\+", after):
+            yield a, a, _expr_end(view.code, a), '"redirect:"'
+
+
+def _redirect_relative(f: _File, view: _View, a: int, b: int) -> bool:
+    """A relative or host-fixed target, a route built by the framework (``url_for``), or a
+    Spring ``"redirect:/path/" + id`` view name."""
+    if _fixed_host(f, view, a, b) or _ROUTE_BUILDER.match(view.code, a, b):
+        return True
+    base = view.stmt.start
+    for span in view.strings:
+        s = span.start - base
+        if a <= s < b and s == a:
+            content = f.source[span.content_start : span.content_end]
+            m = _SPRING_REDIRECT.match(content)
+            if m:
+                rest = _literal_lead(f, span, "")[m.end() :]
+                return bool(_URL_FIXED.match(rest))
+        break
+    return False
+
+
+@rule(
+    id="security/open-redirect",
+    severity="warning",
+    title="Request value used as a redirect target",
+    languages=_CODE,
+    rationale=(
+        "Redirecting to a URL taken from the request sends users to any site an attacker "
+        "puts in a link to yours (phishing, OAuth token theft)."
+    ),
+    hint=(
+        "Redirect only to relative paths or allowlisted hosts (url_has_allowed_host_and_scheme, "
+        "a startswith('/') and not '//' check), or map the value to a known route."
+    ),
+    tags={"security", "cwe-601"},
+)
+def open_redirect(ctx: FileContext) -> Iterator[Hit]:
+    """A request value is the target of a redirect response or a page navigation.
+
+    Sinks: Flask/Django/Starlette ``redirect``, ``HttpResponseRedirect``,
+    ``HttpResponsePermanentRedirect``, ``RedirectResponse``, Tornado
+    ``self.redirect``; Express/Fastify/Koa/Hono ``res|reply|ctx|c.redirect``
+    (the last argument that is not a status), ``NextResponse.redirect``, a
+    bare ``redirect`` from Next.js, Remix, React Router or SvelteKit,
+    ``location.href =``/``window.location =``/``location.assign|replace``;
+    Go ``http.Redirect`` and gin/Echo ``c.Redirect``; Java/Kotlin
+    ``sendRedirect``, ``RedirectView`` and ``"redirect:" + value`` view names.
+    Sources as in ``request-path-traversal``, plus ``location.search``/
+    ``hash``, ``searchParams.get`` and ``router.query`` for page navigations.
+
+    Ignores: relative targets and targets whose literal start fixes the host
+    (``"/users/" + id``, ``f"https://example.com/{path}"``), values that pass
+    a redirect validator (``url_has_allowed_host_and_scheme``,
+    ``is_safe_url``, ``isSafeRedirect``, an allowlist, a ``startswith``
+    check) in the call, in the binding or in an earlier statement of the same
+    scope that mentions the name.
+    """
+    f = _File(ctx)
+    source = _REQUEST_SOURCES.get(f.lang)
+    if source is None:
+        return
+    if f.lang in _JS:
+        source = re.compile(f"{source.pattern}|{_REDIRECT_CLIENT.pattern}")
+    find = _redirect_finder(f)
+    prefilter = re.compile(r"(?i:redirect)|\blocation\b" + ('|"' if f.lang in _JVM else ""))
+    flows = _request_flow(
+        f,
+        find,
+        prefilter,
+        source=source,
+        safe=_REDIRECT_SAFE,
+        exempt=_redirect_relative,
+        validator=_REDIRECT_SAFE,
+    )
+    yield from _flow_hits(
+        f, flows, lambda flow: f"Request value used as the target of {flow.label}"
+    )
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/nosql-injection --------------------------------------------------------------------
+
+_NOSQL_QUERY = {
+    "python": re.compile(
+        r"\.\s*(?:find|find_one|find_one_and_update|find_one_and_delete|find_one_and_replace|"
+        r"update_one|update_many|delete_one|delete_many|replace_one|count_documents|aggregate)\s*\("
+    ),
+    "javascript": re.compile(
+        r"\.\s*(?:find|findOne|findOneAndUpdate|findOneAndDelete|findOneAndReplace|"
+        r"findOneAndRemove|updateOne|updateMany|deleteOne|deleteMany|replaceOne|countDocuments|"
+        r"exists|aggregate)\s*\("
+    ),
+}
+_NOSQL_QUERY["typescript"] = _NOSQL_QUERY["javascript"]
+_NOSQL_FIELD = {
+    "python": re.compile(
+        r"(?<![\w.])request\s*\.\s*(?:json|get_json\s*\([^()]{0,40}\)|data)"
+        r"(?:\s*\[[^\[\]]{0,64}\]|\s*\.\s*get\s*\([^()]{0,80}\)){0,6}"
+    ),
+    "javascript": re.compile(
+        r"(?<![\w$.])(?:ctx\s*\.\s*)?(?:req|request)\s*\.\s*(?:body|query)"
+        r"(?:\s*\??\.\s*[A-Za-z_$][\w$]{0,63}|\s*\[[^\[\]]{0,64}\]){0,6}"
+    ),
+}
+_NOSQL_FIELD["typescript"] = _NOSQL_FIELD["javascript"]
+"""A request value parsed from JSON or a ``qs`` query string: it may be an object."""
+_NOSQL_WHOLE = {
+    "python": re.compile(
+        r"\A\s*request\s*\.\s*(?:json|get_json\s*\([^()]{0,40}\)|data|args|form|values|GET|POST)"
+        r"(?:\s*\.\s*(?:to_dict|dict|copy)\s*\(\s*\))?\s*\Z"
+    ),
+    "javascript": re.compile(r"\A\s*(?:ctx\s*\.\s*)?(?:req|request)\s*\.\s*(?:body|query)\s*\Z"),
+}
+_NOSQL_WHOLE["typescript"] = _NOSQL_WHOLE["javascript"]
+_NOSQL_SAFE_KEY = re.compile(r"\A\$(?:eq|ne|in|nin|gt|gte|lt|lte)\Z")
+"""Comparison operators compare against their value as a literal, even an object."""
+_NOSQL_KEY = re.compile(r"([\"'`]?)(\$?[\w$]{1,64})\1\s*\Z")
+_NOSQL_SANITIZED = ("sanitizeFilter", "mongo-sanitize", "mongoSanitize", "express-mongo-sanitize")
+_NOSQL_JS_OPS = re.compile(r"([\"'`]?)\$(where|function|accumulator)\1\s*:")
+_NOSQL_JS_BODY = re.compile(r"([\"'`]?)(?:body|init|accumulate|merge|finalize)\1\s*:")
+_NOSQL_MAP_REDUCE = re.compile(r"\.\s*(?:mapReduce|map_reduce)\s*\(")
+_NOSQL_CODE_WRAP = re.compile(r"\A\s*(?:new\s+)?(?:bson\s*\.\s*)?Code\s*\(")
+_SQL_ORM_WHERE = re.compile(r"(?<![\w$])where\s*:")
+
+
+def _value_end(code: str, start: int, end: int) -> int:
+    """End of an object or dict value starting at ``start`` (a top-level ``,`` or close)."""
+    depth = 0
+    for j in range(start, end):
+        c = code[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return j
+            depth -= 1
+        elif c == "," and depth == 0:
+            return j
+    return end
+
+
+def _innermost(code: str, a: int, at: int) -> str:
+    """The innermost open bracket of ``code[a:at]`` (``""`` at the top level)."""
+    stack: list[str] = []
+    for j in range(a, at):
+        c = code[j]
+        if c in "([{":
+            stack.append(c)
+        elif c in ")]}" and stack:
+            stack.pop()
+    return stack[-1] if stack else ""
+
+
+def _nosql_built(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece]] | None:
+    """A string built from a non-literal (or a variable bound to one), as server-side JS."""
+    m = _NOSQL_CODE_WRAP.match(view.code, a, b)
+    if m:
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+        if parsed is None or not parsed[1]:
+            return None
+        a, b = parsed[1][0]
+    e = _expr(f, view, a, b)
+    kind = _kind(e)
+    if kind in _BUILT:
+        return kind, []
+    if kind == "variable":
+        pieces = env.lookup(e.rest.strip()) or []
+        for x in _binding_exprs(f, pieces):
+            inner = _kind(x)
+            if inner in _BUILT:
+                return f"{inner} via a variable", pieces
+    return None
+
+
+def _nosql_code(f: _File, view: _View, env: _Env) -> Iterator[tuple[int, str, list[_Piece], str]]:
+    """``$where``/``$function``/``$accumulator`` code and ``mapReduce`` functions from data."""
+    for m in _NOSQL_JS_OPS.finditer(view.text):
+        if not _code_start(view, m.start()):
+            continue
+        end = _value_end(view.code, m.end(), len(view.code))
+        op = m.group(2)
+        targets = [(m.end(), end)]
+        if op != "where":
+            targets = []
+            for k in _NOSQL_JS_BODY.finditer(view.text, m.end(), end):
+                if _code_start(view, k.start()):
+                    targets.append((k.end(), _value_end(view.code, k.end(), end)))
+        for a, b in targets:
+            found = _nosql_built(f, view, env, a, b)
+            if found is not None:
+                yield m.start(), f"${op}", found[1], f"{found[0]}: {view.text[a:b]}"
+                break
+    for m in _NOSQL_MAP_REDUCE.finditer(view.code):
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+        if parsed is None:
+            continue
+        for a, b in parsed[1][:2]:
+            found = _nosql_built(f, view, env, a, b)
+            if found is not None:
+                yield (
+                    m.start(),
+                    _norm(m.group(0).lstrip(". ").rstrip("( ")),
+                    found[1],
+                    (f"{found[0]}: {view.text[a:b]}"),
+                )
+                break
+
+
+def _nosql_bound(f: _File, env: _Env, name: str, field: re.Pattern[str]) -> list[_Piece]:
+    """Bindings of ``name`` that are a request value parsed from JSON (a field or the whole)."""
+    pieces = env.lookup(name) or []
+    out = []
+    for p in pieces[:8]:
+        code = f.view(p.stmt).code[p.start : p.end].strip().removeprefix("await ").strip()
+        m = field.match(code)
+        if m and m.end() == len(code):
+            out.append(p)
+    return out
+
+
+_NOSQL_VALUE_NAME = re.compile(r"(?<=[{,:\[])\s*([A-Za-z_$][\w$]{0,63})\s*(?=[,}\]])")
+
+
+def _nosql_filter(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece], str] | None:
+    """A query filter that a request object (or one of its JSON values) reaches unconverted."""
+    code = view.code
+    field, whole = _NOSQL_FIELD[f.lang], _NOSQL_WHOLE[f.lang]
+    arg = code[a:b]
+    if whole.match(arg):
+        return "the whole request object", [], view.text[a:b]
+    stripped = arg.strip()
+    if _SIMPLE_PATH.match(arg) and "." not in stripped:
+        pieces = _nosql_bound(f, env, stripped, whole if f.lang == "python" else field)
+        bound = [p for p in pieces if whole.match(f.view(p.stmt).code[p.start : p.end])]
+        if bound:
+            return "a request object", bound, view.text[a:b]
+        return None
+    if not stripped.startswith(("{", "[")):
+        return None
+    if f.lang in _JS and _SQL_ORM_WHERE.search(arg):
+        return None  # a SQL ORM's options object (Sequelize, TypeORM, Prisma)
+    for k, m in enumerate(field.finditer(code, a, b)):
+        if k >= 32:
+            break
+        before = code[a : m.start()].rstrip()
+        after = code[m.end() : b].lstrip()
+        if not before or before[-1] not in ":[," or (after and after[0] not in ",}]"):
+            continue
+        if _innermost(code, a, m.start()) not in "{[":
+            continue
+        if before[-1] == ":":
+            key = _NOSQL_KEY.search(view.text[a : a + len(before) - 1])
+            if key and _NOSQL_SAFE_KEY.match(key.group(2)):
+                continue
+        return "a request value", [], view.text[m.start() : m.end()]
+    for m in _NOSQL_VALUE_NAME.finditer(code, a, b):
+        name = m.group(1)
+        if _innermost(code, a, m.start(1)) not in "{[" or name in _NOT_VALUES:
+            continue
+        pieces = _nosql_bound(f, env, name, field)
+        if pieces:
+            return "a request value", pieces, name
+    return None
+
+
+@rule(
+    id="security/nosql-injection",
+    severity="error",
+    title="MongoDB query operators or server-side JavaScript from data",
+    languages=_PY | _JS,
+    rationale=(
+        'A JSON or query-string value can be an object such as {"$ne": null} that turns an '
+        "equality test into an operator, and code given to $where or mapReduce runs on the "
+        "database server."
+    ),
+    hint=(
+        "Convert request values to the expected type (String(...), str(...)) or compare "
+        "with {$eq: value}; never build $where or mapReduce code from data."
+    ),
+    tags={"security", "cwe-943"},
+)
+def nosql_injection(ctx: FileContext) -> Iterator[Hit]:
+    """Request data reaches a MongoDB filter unconverted, or data is built into query code.
+
+    Error: a ``$where``, ``$function`` (``body``) or ``$accumulator`` (its
+    functions) value, or a ``mapReduce``/``map_reduce`` map or reduce
+    function (also wrapped in ``Code(...)``), built by interpolation,
+    concatenation or formatting with a non-literal, directly or through a
+    variable.
+
+    Warning: the filter of a query method (``find``, ``findOne``,
+    ``updateOne``, ``deleteMany``, ``aggregate``...; pymongo ``find_one``,
+    ``update_one``...) is a whole request object (``req.body``, ``req.query``,
+    ``request.json``, ``request.get_json()``, ``request.args.to_dict()``), or
+    an object or array literal holding a ``req.body``/``req.query``/
+    ``request.json`` value as written, directly or through a variable
+    (``const { email } = req.body``).
+
+    Ignores: values converted or wrapped (``String(...)``, ``str(...)``,
+    ``sanitize(...)``), values under a comparison operator (``{$eq: v}``),
+    SQL ORM options objects (a ``where:`` key), files that enable
+    ``sanitizeFilter`` or ``mongo-sanitize``, Flask ``request.args`` fields
+    (always strings) and Express route ``params``.
+    """
+    f = _File(ctx)
+    query = _NOSQL_QUERY.get(f.lang)
+    if query is None:
+        return
+    sanitized = any(s in f.source for s in _NOSQL_SANITIZED)
     for stmt, env in _walk(f):
-        if not sink.search(stmt.masked):
+        code = stmt.masked
+        has_query = query.search(code) is not None and not sanitized
+        if not has_query and "$" not in stmt.text and not _NOSQL_MAP_REDUCE.search(code):
             continue
         view = f.view(stmt)
-        for m in sink.finditer(view.code):
+        reported = False
+        for offset, label, pieces, text in _nosql_code(f, view, env):
+            hit = f.hit(
+                stmt.start + offset,
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                f"{label} runs JavaScript built from data on the database server",
+                f"{label}: {_arg_key(text)}",
+                name_sink=True,
+            )
+            if hit is not None:
+                reported = True
+                yield hit
+                break
+        if reported or not has_query:
+            continue
+        for m in query.finditer(code):
             parsed = _call_args(f, view, m.end() - 1, strict=f.touched(stmt))
-            if parsed is None:
+            if parsed is None or not parsed[1]:
                 continue
-            close = parsed[0]
-            inside = view.code[m.end() : close]
-            if _PATH_SAFE.search(inside):
+            a, b = parsed[1][0]
+            found = _nosql_filter(f, view, env, a, b)
+            if found is None:
                 continue
-            extra: list[tuple[int, int]] = []
-            text = view.text[m.end() : parsed[0]]
-            found = source.search(inside) is not None
-            if not found:
-                for name in sorted(set(_WORD.findall(inside))):
-                    pieces = env.lookup(name)
-                    if not pieces:
-                        continue
-                    texts = [f.view(p.stmt).code[p.start : p.end] for p in pieces]
-                    if any(source.search(t) for t in texts) and not any(
-                        _PATH_SAFE.search(t) for t in texts
-                    ):
-                        found = True
-                        extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
-                        text = f"{text} ({name} = {_binding_text(f, pieces)})"
-                        break
-            if not found:
-                continue
-            ranges = [(stmt.start_line, stmt.end_line), *extra]
+            what, pieces, text = found
+            label = _norm(m.group(0).lstrip(". ").rstrip("( "))
+            if pieces:
+                text = f"{text} = {_binding_text(f, pieces)}"
             hit = f.hit(
                 stmt.start + m.start(),
-                ranges,
-                "Request value used as a file path",
-                f"{_norm(m.group(0).rstrip('( '))}: {_arg_key(text)}",
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                f"{what.capitalize()} reaches the {label}() filter unconverted",
+                f"{label}: {_arg_key(text)}",
+                weak=True,
                 name_sink=True,
             )
             if hit is not None:
                 yield hit
-            break
+                break
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/mass-assignment --------------------------------------------------------------------
+
+_MA_BODY = {
+    "python": re.compile(
+        r"\A\s*(?:request\s*\.\s*(?:json|get_json\s*\([^()]{0,40}\)|form|data|POST|values)"
+        r"(?:\s*\.\s*(?:to_dict|dict|copy)\s*\(\s*\))?"
+        r"|json\s*\.\s*loads\s*\(\s*request\s*\.\s*(?:body|data)\s*\))\s*\Z"
+    ),
+    "javascript": re.compile(
+        r"\A\s*(?:await\s+)?(?:ctx\s*\.\s*request\s*\.\s*body|(?:req|request)\s*\.\s*body"
+        r"|(?:c\s*\.\s*)?(?:req|request)\s*\.\s*(?:json|parseBody|formData)\s*\(\s*\))\s*\Z"
+    ),
+}
+_MA_BODY["typescript"] = _MA_BODY["javascript"]
+"""The parsed request body itself (not one of its fields)."""
+_MA_SAFE = re.compile(
+    r"\b(?:parse|safeParse|parseAsync|safeParseAsync|validate\w{0,20}|pick|omit|matchedData|"
+    r"plainToInstance|plainToClass|model_validate|parse_obj|load|is_valid|sanitize\w{0,20}|"
+    r"permit|only|whitelist|allowlist|cleaned_data|validated_data)\b",
+    re.I,
+)
+"""A validator or field picker applied to the body (or a schema-cleaned value)."""
+_MA_JS_SINKS = (
+    (
+        re.compile(
+            r"\.\s*(?:create|insert|insertOne|insertMany|save|build|bulkCreate|createMany)\s*\("
+        ),
+        (0,),
+    ),
+    (
+        re.compile(
+            r"\.\s*(?:findByIdAndUpdate|findOneAndUpdate|updateOne|updateMany|replaceOne|"
+            r"findOneAndReplace|merge)\s*\("
+        ),
+        (1,),
+    ),
+    (re.compile(r"\.\s*(?:update|upsert)\s*\("), (0, 1)),
+    (re.compile(r"(?<![\w$])Object\s*\.\s*assign\s*\("), (1, 2, 3)),
+    (re.compile(r"\bnew\s+[A-Z][\w$]{0,63}\s*\("), (0,)),
+    (re.compile(r"\.\s*set\s*\("), (0,)),
+)
+_MA_NOT_MODELS = re.compile(
+    r"\bnew\s+(?:URLSearchParams|URL|Error|\w{0,40}Error|Map|Set|WeakMap|Date|Buffer|Response|Request|"
+    r"Headers|FormData|Blob|File|Promise|Array|Object|String|Number|Proxy|Event|CustomEvent|"
+    r"TextEncoder|TextDecoder|Uint8Array|DataView|Worker|Function|RegExp)\s*\("
+)
+_MA_HASHING = re.compile(
+    r"(?i:\b(?:create(?:Hash|Hmac|Cipher\w{0,4}|Sign|Verify)|\w{0,20}(?:hash|hmac|cipher)\w{0,20}|"
+    r"digest|signer|checksum)\b)"
+)
+"""A hash, HMAC or cipher whose ``update`` takes the body (webhook signatures)."""
+_MA_SET_RECEIVER = re.compile(
+    r"(?:\b(?:res|response|reply|headers|map|cache|params|searchParams|cookies|ctx|c)|\))\s*\.\s*set\s*\(\Z"
+)
+_MA_PY_STAR_CALL = re.compile(
+    r"(?:(?<![\w.])(?:[A-Za-z_]\w{0,63}\s*\.\s*){0,4}[A-Z]\w{0,63}"
+    r"|\.\s*(?:create|update|get_or_create|update_or_create|insert|insert_one|bulk_create))\s*\("
+)
+_MA_PY_UPDATE = re.compile(r"\.\s*update\s*\(")
+_MA_PY_UPDATE_RECEIVER = re.compile(
+    r"(?:\bquery|\bobjects|__dict__|\bfilter(?:_by)?\s*\([^()]{0,400}\)|\bwhere\s*\([^()]{0,400}\))"
+    r"\s*\.\s*update\s*\(\Z"
+)
+_SPREAD = re.compile(r"\.\.\.\s*")
+_MA_DATA_KEY = re.compile(r"([\"'`]?)(?:data|create|update|values|attributes)\1\s*:")
+
+
+def _ma_bound(f: _File, env: _Env, name: str) -> list[_Piece]:
+    """Bindings of ``name`` that hold the whole request body (a rest element counts)."""
+    body = _MA_BODY[f.lang]
+    out = []
+    for p in (env.lookup(name) or [])[:8]:
+        code = f.view(p.stmt).code
+        if _MA_SAFE.search(f.view(p.stmt).text[p.start : p.end]):
+            return []
+        if not body.match(code[p.start : p.end].rstrip().rstrip(";")):
+            continue
+        if _C_DESTRUCTURE.match(code) and not re.search(
+            r"\.\.\.\s*" + re.escape(name) + r"\b", code[: p.start]
+        ):
+            continue  # one field destructured from the body
+        out.append(p)
+    return out
+
+
+def _ma_value(
+    f: _File, view: _View, env: _Env, a: int, b: int, depth: int = 0
+) -> tuple[list[_Piece], str] | None:
+    """Does the whole request body reach ``view.code[a:b]``: as is, spread, or as ``data:``?"""
+    code = view.code
+    arg = code[a:b]
+    if _MA_SAFE.search(view.text[a:b]):
+        return None
+    if _MA_BODY[f.lang].match(arg):
+        return [], view.text[a:b]
+    stripped = arg.strip()
+    if re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", stripped):
+        pieces = _ma_bound(f, env, stripped)
+        return (pieces, stripped) if pieces else None
+    if f.lang == "python" or not stripped.startswith("{") or depth > 1:
+        return None
+    start = a + len(arg) - len(arg.lstrip())
+    close = _close(code, start)
+    if close is None:
+        return None
+    for ea, eb in _split(code, start + 1, close)[:64]:
+        entry = code[ea:eb]
+        lead = len(entry) - len(entry.lstrip())
+        spread = _SPREAD.match(entry, lead)
+        if spread:
+            found = _ma_value(f, view, env, ea + spread.end(), eb, depth + 1)
+            if found is not None:
+                return found
+            continue
+        if entry.strip() in ("data", "create", "update", "values", "attributes"):
+            found = _ma_value(f, view, env, ea, eb, depth + 1)  # { data } shorthand
+            if found is not None:
+                return found
+            continue
+        key = _MA_DATA_KEY.match(view.text, ea + lead, eb)
+        if key and _code_start(view, ea + lead):
+            found = _ma_value(f, view, env, key.end(), eb, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _ma_js(f: _File, view: _View, env: _Env) -> Iterator[tuple[int, str, list[_Piece], str]]:
+    code = view.code
+    for regex, indices in _MA_JS_SINKS:
+        for m in regex.finditer(code):
+            label = _norm(m.group(0).lstrip(". ").rstrip("( "))
+            if label.startswith("new") and _MA_NOT_MODELS.match(code, m.start()):
+                continue
+            if label in ("update", "upsert") and _MA_HASHING.search(code[: m.start()]):
+                continue
+            if label == "set" and _MA_SET_RECEIVER.search(code, 0, m.end()):
+                continue
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+            if parsed is None:
+                continue
+            args = parsed[1]
+            if label == "set" and len(args) != 1:
+                continue
+            if label == "Object.assign" and (
+                not args or code[args[0][0] : args[0][1]].strip() == "{}"
+            ):
+                continue
+            for i in indices:
+                if i >= len(args):
+                    break
+                found = _ma_value(f, view, env, *args[i])
+                if found is not None:
+                    yield m.start(), label, found[0], found[1]
+                    return
+
+
+def _ma_python(f: _File, view: _View, env: _Env) -> Iterator[tuple[int, str, list[_Piece], str]]:
+    code = view.code
+    if "**" in code:
+        for m in _MA_PY_STAR_CALL.finditer(code):
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+            if parsed is None:
+                continue
+            for a, b in parsed[1]:
+                star = re.match(r"\s*\*\*", code[a:b])
+                if star is None:
+                    continue
+                found = _ma_value(f, view, env, a + star.end(), b)
+                if found is not None:
+                    label = _norm(m.group(0).lstrip(". ").rstrip("( "))
+                    yield m.start(), label, found[0], found[1]
+                    return
+    for m in _MA_PY_UPDATE.finditer(code):
+        if not _MA_PY_UPDATE_RECEIVER.search(code, max(0, m.end() - 600), m.end()):
+            continue
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+        if parsed is None or not parsed[1]:
+            continue
+        found = _ma_value(f, view, env, *parsed[1][0])
+        if found is not None:
+            yield m.start(), "update", found[0], found[1]
+            return
+
+
+def _ma_setattr_loops(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    """``for k, v in request.json.items(): setattr(obj, k, v)`` (also through a variable)."""
+    body = _MA_BODY["python"]
+    scopes: list[ast.AST] = [tree]
+    scopes.extend(
+        n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    for scope in scopes:
+        assigned: dict[str, list[tuple[int, ast.expr]]] = {}
+        loops: list[ast.For | ast.AsyncFor] = []
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                t = node.targets[0]
+                if isinstance(t, ast.Name):
+                    assigned.setdefault(t.id, []).append((node.lineno, node.value))
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                loops.append(node)
+        for loop in loops:
+            it, target = loop.iter, loop.target
+            if not (
+                isinstance(it, ast.Call)
+                and isinstance(it.func, ast.Attribute)
+                and it.func.attr == "items"
+                and isinstance(target, ast.Tuple)
+                and len(target.elts) == 2
+                and isinstance(target.elts[0], ast.Name)
+            ):
+                continue
+            src = it.func.value
+            also: list[ast.AST] = []
+            if isinstance(src, ast.Name):
+                earlier = [v for line, v in assigned.get(src.id, []) if line < loop.lineno]
+                if not earlier:
+                    continue
+                also.append(earlier[-1])
+                src = earlier[-1]
+            text = ast.unparse(src)
+            if not body.match(text) or _MA_SAFE.search(text):
+                continue
+            key = target.elts[0].id
+            for sub in _bounded_walk(loop, 400):
+                if (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Name)
+                    and sub.func.id == "setattr"
+                    and len(sub.args) >= 3
+                    and isinstance(sub.args[1], ast.Name)
+                    and sub.args[1].id == key
+                ):
+                    hit = f.hit(
+                        _py_offset(f, sub),
+                        [_py_range(sub), _py_range(loop), *(_py_range(n) for n in also)],
+                        "setattr() copies every field of the request body onto an object",
+                        f"setattr: {_arg_key(text)}",
+                        name_sink=True,
+                    )
+                    if hit is not None:
+                        yield hit
+                    break
+
+
+@rule(
+    id="security/mass-assignment",
+    severity="warning",
+    title="Whole request body written into a model",
+    languages=_PY | _JS,
+    rationale=(
+        "Writing every field the client sends lets it set fields it should not control "
+        "(is_admin, owner_id, balance): OWASP API3 broken object property level authorization."
+    ),
+    hint="Copy the allowed fields one by one, or validate the body with a schema first.",
+    tags={"security", "cwe-915"},
+)
+def mass_assignment(ctx: FileContext) -> Iterator[Hit]:
+    """The request body itself (not one of its fields) reaches a model write.
+
+    Bodies: ``req.body``, ``ctx.request.body``, ``await req.json()``, Hono
+    ``c.req.json()``/``parseBody()``; ``request.json``,
+    ``request.get_json()``, ``request.form``, ``request.data``,
+    ``request.POST``, ``json.loads(request.body)``; directly, through a
+    variable, a rest element (``const { id, ...rest } = req.body``) or a
+    spread (``{ ...req.body }``). JS/TS writes: ``create``, ``insert*``,
+    ``save``, ``build``, ``bulkCreate``, ``update``/``upsert``,
+    ``findByIdAndUpdate``, ``findOneAndUpdate``, ``updateOne|Many``,
+    ``replaceOne``, ``merge``, a one-argument ``.set``, ``Object.assign``
+    onto an object, ``new Model(body)``, and the ``data``/``create``/
+    ``update`` value of a Prisma call. Python: ``Model(**body)``,
+    ``.create|update|get_or_create(**body)``, ``query|objects|filter(...)|
+    __dict__.update(body)`` and ``setattr(obj, k, v)`` in a loop over
+    ``body.items()``.
+
+    Ignores: bodies passed through a validator or picker (``schema.parse``,
+    ``safeParse``, ``validate``, ``pick``, ``matchedData``,
+    ``plainToInstance``, ``model_validate``, ``Schema().load``,
+    ``cleaned_data``), destructured fields, ``Object.assign({}, body)``, hash
+    and HMAC ``update`` calls, ``res.set``/``headers.set`` and built-in
+    constructors (``new URLSearchParams(body)``).
+    """
+    f = _File(ctx)
+    if f.lang not in _MA_BODY:
+        return
+    if f.lang == "python":
+        if "request" not in f.source:
+            return
+        tree = _py_tree(f)
+        if tree is not None and "setattr" in f.source:
+            yield from _ma_setattr_loops(f, tree)
+    elif not any(s in f.source for s in ("body", ".json(", "parseBody", "formData")):
+        return
+    finder = _ma_python if f.lang == "python" else _ma_js
+    for stmt, env in _walk(f):
+        if not re.search(r"\(", stmt.masked):
+            continue
+        view = f.view(stmt)
+        for offset, label, pieces, text in finder(f, view, env):
+            if pieces:
+                text = f"{text} = {_binding_text(f, pieces)}"
+            hit = f.hit(
+                stmt.start + offset,
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                f"The whole request body reaches {label}()",
+                f"{label}: {_arg_key(text)}",
+                name_sink=True,
+            )
+            if hit is not None:
+                yield hit
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/template-injection -----------------------------------------------------------------
+
+
+def _code_value(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, bool, list[_Piece]] | None:
+    """How a non-literal template or expression source enters ``view.code[a:b]``.
+
+    Returns ``(what, weak, bindings)``: a request value or a string built from
+    a non-literal (directly or through a variable) is strong; a variable with
+    no binding in scope (a parameter, an attribute) is weak; literals,
+    constants, variables bound only to literals or call results (a file read,
+    a template loader) and other call results are ``None``.
+    """
+    source = _REQUEST_SOURCES.get(f.lang)
+    e = _expr(f, view, a, b)
+    kind = _kind(e)
+    if kind is None:
+        return None
+    if source is not None and source.match(view.code[a:b].lstrip()):
+        return "a request value", False, []
+    if kind in _BUILT:
+        if f.lang == "go" and all(
+            _GO_EXPORTED.match(n) and not re.search(re.escape(n) + r"\s*\(", e.rest)
+            for n in _value_names(e.rest)
+        ):
+            return None  # literals joined with package constants (traceviewer.CommonStyle)
+        return f"a string built by {kind}", False, []
+    if kind != "variable":
+        return None
+    name = e.rest.strip()
+    pieces = env.lookup(name)
+    if not pieces:
+        if _literal_declared(f, name):
+            return None
+        return "a variable", True, []
+    for p in pieces[:8]:
+        code = f.view(p.stmt).code[p.start : p.end].strip()
+        if source is not None and source.match(code.removeprefix("await").lstrip()):
+            return "a request value via a variable", False, pieces
+    for x in _binding_exprs(f, pieces):
+        inner = _kind(x)
+        if inner in _BUILT:
+            return f"a string built by {inner} via a variable", False, pieces
+    return None
+
+
+_GO_EXPORTED = re.compile(r"\A[a-z]\w{0,63}\s*\.\s*[A-Z]\w{0,63}\Z")
+"""A package-qualified exported name in Go (a constant or package variable)."""
+
+
+def _literal_declared(f: _File, name: str) -> bool:
+    """Is ``name`` assigned a string literal somewhere in the file (a package-level constant
+    declared after its use, or in a ``const (...)`` block)?"""
+    if not re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", name):
+        return False
+    decl = re.compile(
+        r"\A\s*(?:(?:const|var|val|let|final|static|private|public)\s+){0,4}"
+        + re.escape(name)
+        + r"\s*(?::?\s*[\w.\[\]]{1,40}\s*)?:?=\s*[\"'`]"
+    )
+    return any(decl.match(line) for line in f.ctx.lines if name in line)
+
+
+def _code_hits(f: _File, find: _Finder, prefilter: re.Pattern[str], message: str) -> Iterator[Hit]:
+    """One hit per statement for sink arguments that hold code or a template from data."""
+    for stmt, env in _walk(f):
+        if not prefilter.search(stmt.masked):
+            continue
+        view = f.view(stmt)
+        for offset, a, b, label in find(f, view):
+            found = _code_value(f, view, env, a, b)
+            if found is None:
+                continue
+            what, weak, pieces = found
+            text = view.text[a:b]
+            bound = [p for p in pieces if p.stmt is not stmt]
+            if bound:
+                text = f"{text} = {_binding_text(f, bound)}"
+            hit = f.hit(
+                stmt.start + offset,
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                message.format(label=label, what=what),
+                _evidence(label, what, text),
+                weak=weak,
+                name_sink=True,
+            )
+            if hit is not None:
+                yield hit
+                break
+
+
+def _reader_arg(index: int) -> _Pick:
+    """Argument ``index``, or the text inside ``new StringReader(...)`` there (FreeMarker)."""
+    plain = _pos(index)
+
+    def pick(view: _View, lo: int, hi: int, args: list[tuple[int, int]]) -> tuple[int, int] | None:
+        chosen = plain(view, lo, hi, args)
+        if chosen is None:
+            return None
+        a, b = chosen
+        m = re.compile(r"\s*(?:new\s+)?StringReader\s*\(").match(view.code, a, b)
+        if m is None:
+            return None
+        close = _close(view.code, m.end() - 1)
+        if close is None or close > b:
+            return None
+        inner = _split(view.code, m.end(), close)
+        return inner[0] if inner else None
+
+    return pick
+
+
+def _min_args(count: int, pick: _Pick) -> _Pick:
+    def wrapped(
+        view: _View, lo: int, hi: int, args: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        return pick(view, lo, hi, args) if len(args) >= count else None
+
+    return wrapped
+
+
+_TEMPLATE_SINKS: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            re.compile(r"(?<![\w.])(?:flask\s*\.\s*)?render_template_string\s*\("),
+            _pos(0, "source"),
+        ),
+        (
+            re.compile(
+                r"(?<![\w.])(?:jinja2|mako\s*\.\s*template|django\s*\.\s*template|"
+                r"tornado\s*\.\s*template)\s*\.\s*Template\s*\("
+            ),
+            _pos(0, "source", "text", "template_string"),
+        ),
+    ),
+    "javascript": (
+        (re.compile(r"(?<![\w$.])(?:ejs|pug|jade)\s*\.\s*(?:render|compile)\s*\("), _pos(0)),
+        (
+            re.compile(
+                r"(?<![\w$.])(?:Handlebars|handlebars|hbs)\s*\.\s*(?:compile|precompile)\s*\("
+            ),
+            _pos(0),
+        ),
+        (re.compile(r"(?<![\w$.])(?:nunjucks|env)\s*\.\s*renderString\s*\("), _pos(0)),
+        (re.compile(r"(?<![\w$.])(?:_|lodash)\s*\.\s*template\s*\("), _pos(0)),
+        (re.compile(r"(?<![\w$.])doT\s*\.\s*(?:template|compile)\s*\("), _pos(0)),
+    ),
+    "java": (
+        (
+            re.compile(r"\b\w{0,40}[Vv]elocity\w{0,20}\s*\.\s*evaluate\s*\("),
+            _min_args(4, _pos(3)),
+        ),
+        (re.compile(r"\b\w{0,40}[Jj]injava\s*\.\s*render(?:ForResult)?\s*\("), _pos(0)),
+    ),
+}
+_TEMPLATE_SINKS["typescript"] = _TEMPLATE_SINKS["javascript"]
+_TEMPLATE_SINKS["kotlin"] = _TEMPLATE_SINKS["java"]
+_PY_TEMPLATE_CLASSES = frozenset(
+    {
+        "jinja2.Template",
+        "jinja2.environment.Template",
+        "mako.template.Template",
+        "django.template.Template",
+        "django.template.base.Template",
+        "tornado.template.Template",
+    }
+)
+_GO_TEMPLATE_IMPORT = re.compile(r"(?:\b(\w{1,32})\s+)?\"(?:text|html)/template\"")
+_PY_FROM_STRING = re.compile(r"\.\s*from_string\s*\(")
+
+
+def _template_sinks(f: _File) -> tuple[tuple[re.Pattern[str], _Pick], ...]:
+    sinks = list(_TEMPLATE_SINKS.get(f.lang, ()))
+    if f.lang == "python":
+        if "SandboxedEnvironment" not in f.source:
+            sinks.append((_PY_FROM_STRING, _pos(0, "source")))
+        tree = _py_tree(f)
+        if tree is not None:
+            imports = _py_imports(tree)
+            local = sorted(n for n, q in imports.items() if q in _PY_TEMPLATE_CLASSES)
+            modules = sorted(
+                n
+                for n, q in imports.items()
+                if q in ("django.template", "tornado.template", "mako.template")
+            )
+            names = [re.escape(n) for n in local] + [
+                re.escape(m) + r"\s*\.\s*Template" for m in modules
+            ]
+            if names:
+                sinks.append(
+                    (
+                        re.compile(r"(?<![\w.])(?:" + "|".join(names[:32]) + r")\s*\("),
+                        _pos(0, "source", "text", "template_string"),
+                    )
+                )
+    elif f.lang == "go" and '/template"' in f.source:
+        names = {"template"}
+        for line in f.ctx.lines[:400]:
+            m = _GO_TEMPLATE_IMPORT.search(line)
+            if m and m.group(1) and m.group(1) != "_":
+                names.add(m.group(1))
+        alt = "|".join(re.escape(n) for n in sorted(names)[:8])
+        sinks.append(
+            (
+                re.compile(
+                    r"(?<![\w.])(?:" + alt + r")\s*\.\s*New\s*\([^()]{0,200}\)"
+                    r"(?:\s*\.\s*(?:Funcs|Delims|Option)\s*\([^()]{0,200}\)){0,4}\s*\.\s*Parse\s*\("
+                ),
+                _pos(0),
+            )
+        )
+    elif f.lang in _JVM and "freemarker" in f.source:
+        sinks.append((re.compile(r"\bnew\s+Template\s*\(|(?<![\w.])Template\s*\("), _reader_arg(1)))
+    return tuple(sinks)
+
+
+@rule(
+    id="security/template-injection",
+    severity="error",
+    title="Template source built from data",
+    languages=_PY | _JS | _GO | _JVM,
+    rationale=(
+        "Server-side template engines run expressions in the template text: a template "
+        "built from data lets that data run code on the server (SSTI)."
+    ),
+    hint=(
+        "Keep the template text fixed and pass values as template variables, or use a "
+        "sandboxed engine for user-editable templates."
+    ),
+    tags={"security", "cwe-1336", "cwe-94"},
+)
+def template_injection(ctx: FileContext) -> Iterator[Hit]:
+    """The *source* of a server-side template is built from data.
+
+    Sinks: Flask ``render_template_string``, Jinja2/Mako/Django/Tornado
+    ``Template(...)`` (also imported by name or through ``django.template``),
+    ``<env>.from_string``; ``ejs``/``pug`` ``render``/``compile``,
+    ``Handlebars.compile``, ``nunjucks.renderString``, lodash
+    ``_.template``, ``doT.template``; Go ``template.New(...).Parse`` (text
+    and html, any import name); Velocity ``evaluate`` (the template
+    argument; this rule owns Velocity, ``security/eval`` does not report
+    it), FreeMarker ``new Template(name, new StringReader(src), cfg)``,
+    Jinjava ``render``.
+
+    Error: a request value, or a string built by interpolation,
+    concatenation or formatting with a non-literal (directly or through a
+    variable). Warning: any other variable with no literal binding in scope
+    (a parameter or attribute: admin-editable templates still need a
+    sandbox).
+
+    Ignores: literals and upper-case constants, variables bound only to
+    literals, call results (file reads, ``get_template``, loaders),
+    ``from_string`` in files that use ``SandboxedEnvironment``,
+    ``string.Template`` and logic-less engines (Mustache, chevron).
+    """
+    f = _File(ctx)
+    sinks = _template_sinks(f)
+    if not sinks:
+        return
+    yield from _code_hits(
+        f,
+        _call_sinks(sinks),
+        _prefilter(sinks),
+        "{label}() compiles a template from {what}",
+    )
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
