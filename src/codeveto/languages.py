@@ -619,8 +619,20 @@ _CLASS_TABLE: tuple[tuple[str, tuple[Glob, ...]], ...] = (
 )
 
 
+# Agents find their instruction and settings files on case-insensitive file
+# systems (macOS, Windows) whatever the case: claude.md is read as CLAUDE.md.
+_AGENT_CONFIG_CASELESS = tuple(
+    compile_glob(g.pattern.lower())
+    for name, globs in _CLASS_TABLE
+    if name == "agent-config"
+    for g in globs
+)
+
+
 @lru_cache(maxsize=8192)
 def _path_class(path: str) -> str | None:
+    if any(g.match(path.lower()) for g in _AGENT_CONFIG_CASELESS):
+        return "agent-config"
     for name, patterns in _CLASS_TABLE:
         if any(g.match(path) for g in patterns):
             return name

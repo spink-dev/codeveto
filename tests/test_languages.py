@@ -1044,3 +1044,12 @@ def test_new_class_precedence(path: str, cls: str, why: str) -> None:
 def test_files_runtimes_execute_get_their_language(path: str, text: str, language: str) -> None:
     # Code rules only run on code languages: these files are run as code.
     assert language_of(path, text=text) == language
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["claude.md", "pkg/Agents.md", "gemini.MD", ".Claude/settings.json", "x/.CURSORRULES"],
+)
+def test_agent_config_names_match_whatever_their_case(path: str) -> None:
+    # macOS and Windows file systems ignore case: agents load claude.md as CLAUDE.md.
+    assert classify(path, text="x\n").file_class == "agent-config"
