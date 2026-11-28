@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import sys
 import zlib
 from collections.abc import Callable
@@ -572,6 +573,25 @@ def test_fifos_and_sockets_are_reported_never_opened(
 
 
 @posix_only
+def test_devices_are_reported_never_opened(
+    git_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, opened: list[bytes]
+) -> None:
+    head = git_repo.commit_files({"dev.txt": "d\n", "a.py": "a\n"})
+    real = os.stat
+
+    def device_stat(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        info = real(path, *args, **kwargs)  # type: ignore[arg-type]
+        if path == b"dev.txt":  # what lstat reports for a character device
+            return os.stat_result((stat.S_IFCHR | 0o666, *tuple(info)[1:]))
+        return info
+
+    monkeypatch.setattr(worktree.os, "stat", device_stat)
+    changeset = review(git_repo, head)
+    assert "dev.txt: path is a FIFO, socket or device; it was not read" in changeset.issues
+    assert b"dev.txt" not in opened
+
+
+@posix_only
 def test_symlinks_are_recorded_never_followed(git_repo: GitRepo, tmp_path: Path) -> None:
     head = git_repo.commit_files({"a.py": "a\n"})
     git_repo.symlink("tracked-link", "a.py")
@@ -754,7 +774,8 @@ def test_target_config_and_attributes_have_no_effect(git_repo: GitRepo, tmp_path
         "hash-object", "--no-filters", "new.txt"
     )
     git_repo.run("diff", "HEAD", check=False)
-    assert {"filter-clean", "diff-external"} <= {p.name for p in markers.iterdir()}
+    git_repo.run("diff", "--no-ext-diff", "HEAD", check=False)
+    assert {"filter-clean", "diff-external", "textconv"} <= {p.name for p in markers.iterdir()}
 
 
 @posix_only
