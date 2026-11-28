@@ -151,9 +151,7 @@ def test_a_symlinked_hook_is_foreign_and_never_followed(repo: GitRepo, tmp_path:
 def test_marker_checks_are_bounded(repo: GitRepo) -> None:
     path = _hook(repo, "pre-commit")
     path.parent.mkdir(exist_ok=True)
-    path.write_text(
-        hooks.script("pre-commit") + "#" * (70 * 1024), encoding="utf-8", newline="\n"
-    )
+    path.write_text(hooks.script("pre-commit") + "#" * (70 * 1024), encoding="utf-8", newline="\n")
     assert not hooks.is_own_hook(path, "pre-commit")
     path.write_text(
         "#!/bin/sh\n# codeveto-hook: pre-commit v1 (edited)\n", encoding="utf-8", newline="\n"
