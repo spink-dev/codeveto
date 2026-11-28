@@ -65,7 +65,7 @@ CodeVeto reads configuration from four layers. A later layer overrides an earlie
 | Linux, macOS and other POSIX | `$XDG_CONFIG_HOME/codeveto/config.toml`, or `~/.config/codeveto/config.toml` when `XDG_CONFIG_HOME` is unset or not absolute |
 | Windows | `%APPDATA%\codeveto\config.toml`, or `%USERPROFILE%\.config\codeveto\config.toml` when `APPDATA` is unset |
 
-A missing user config is fine; a missing `--config` file is an error. A user config or `--config` file inside the reviewed repository's working tree or Git directory is refused, because the change under review could have written it:
+A missing user config is fine; a missing `--config` file is an error. A user config or `--config` file inside the reviewed repository’s working tree or Git directory is refused, because the change under review could have written it:
 
 ```output
 codeveto: config error: --config /path/to/repo/local.toml: lies inside the reviewed repository's working tree or Git directory, where the change under review could have written it
@@ -88,7 +88,7 @@ Every file is UTF-8 TOML of at most 64 KiB. The schema is strict: an unknown key
 | --- | --- | --- |
 | `enable` | array of rule IDs | Turn on rules, including rules that are off by default such as `python/print-call`. |
 | `disable` | array of rule IDs | Turn rules off. A rule cannot be in both lists. |
-| `severity` | table | `"<rule-id>" = "error" \| "warning" \| "note"`. A hit never exceeds its rule's configured severity. |
+| `severity` | table | `"<rule-id>" = "error" \| "warning" \| "note"`. A hit never exceeds its rule’s configured severity. |
 
 Rule IDs must exist: `codeveto rules` lists them.
 
@@ -190,7 +190,7 @@ User config, `--config` and flags have none of these restrictions.
 
 ## Changing the config in a change
 
-A change that edits `.codeveto.toml` is reviewed under the anchor's copy, and the edit is reported. `agent/reviewer-config-changed` (warning) fires on any edit. `agent/reviewer-config-weakened` (error, non-waivable) fires when the new file is less strict than the anchor's: a rule disabled or downgraded, an ignore added or widened, `fail_on` raised, the AI pass made optional or turned off, an AI budget lowered or removed, a limit raised or removed, or a file that no longer parses or breaks a rule above.
+A change that edits `.codeveto.toml` is reviewed under the anchor’s copy, and the edit is reported. `agent/reviewer-config-changed` (warning) fires on any edit. `agent/reviewer-config-weakened` (error, non-waivable) fires when the new file is less strict than the anchor’s: a rule disabled or downgraded, an ignore added or widened, `fail_on` raised, the AI pass made optional or turned off, an AI budget lowered or removed, a limit raised or removed, or a file that no longer parses or breaks a rule above.
 
 The same weak setting, proposed in a change to a `.codeveto.toml` that sets `fail_on = "error"` at the anchor:
 
@@ -214,7 +214,7 @@ An inline ignore waives one finding of one rule at one place:
 codeveto-ignore: <exact-rule-id> -- <reason>
 ```
 
-It goes in a comment on the line above the finding, or at the end of the finding's line. CodeVeto honours it only when all of these hold:
+It goes in a comment on the line above the finding, or at the end of the finding’s line. CodeVeto honours it only when all of these hold:
 
 - user config, `--config` or the command line sets `allow_inline_ignores = true`;
 - the comment line is unchanged from the trust anchor, so a change cannot waive its own findings;
@@ -222,7 +222,7 @@ It goes in a comment on the line above the finding, or at the end of the finding
 - the rule had a finding on the covered line at the anchor, so an ignore that suppressed nothing there cannot suppress what a change writes under it;
 - the rule may be ignored inline: non-waivable rules and every rule in `secrets/*`, `agent/*` and `ci/*` cannot be.
 
-There are no globs and no lists: one exact rule ID per comment. An ignore that a change adds or edits is not applied. It is listed in the report's `proposed_ignores`, and `agent/suppression-added` fires at the severity of the finding it tried to suppress.
+There are no globs and no lists: one exact rule ID per comment. An ignore that a change adds or edits is not applied. It is listed in the report’s `proposed_ignores`, and `agent/suppression-added` fires at the severity of the finding it tried to suppress.
 
 This file was committed with the ignore already in place, in a repository whose config enables `python/print-call`:
 

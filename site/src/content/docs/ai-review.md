@@ -9,7 +9,7 @@ order: 4
 
 The deterministic rules run first, with no model and no network. The AI pass is optional and runs after them. It sends the changed lines, with context, to a model and asks for findings in a fixed JSON format. Every finding must quote a changed line exactly; anything that does not verify is dropped and counted. Verified findings join the report with `"source": "ai"` and a rule ID of `ai/<category>`, such as `ai/correctness`.
 
-It is off by default. Turn it on for one run with `--ai`, or for every run in your [user config](/docs/configuration/#a-user-config). A repository's own `.codeveto.toml` cannot turn on a network provider, choose the model or set an endpoint.
+It is off by default. Turn it on for one run with `--ai`, or for every run in your [user config](/docs/configuration/#a-user-config). A repository’s own `.codeveto.toml` cannot turn on a network provider, choose the model or set an endpoint.
 
 ## Providers
 
@@ -33,7 +33,7 @@ codeveto review --base main --ai openai --ai-model <model-id> --ai-base-url http
 
 `--ai-model` is required. The base URL is `--ai-base-url` or `[ai] base_url`, then `CODEVETO_AI_BASE_URL`, then `https://api.openai.com/v1`; `OPENAI_BASE_URL` is never read. `OPENAI_API_KEY` is sent only to `api.openai.com`; every other host needs `CODEVETO_AI_API_KEY`, which may be empty for a loopback host. The answer format is `--ai-response-format json_schema` (the default, strict), `json_object` or `prompt`. If the endpoint rejects the response format, the pass fails with an issue naming the flag; it is never downgraded silently.
 
-For both providers the base URL must be `https://`, or `http://` only for `localhost` or a loopback IP, and may not carry a user name or password. The report's `ai.endpoint` records the host, port and path that were used.
+For both providers the base URL must be `https://`, or `http://` only for `localhost` or a loopback IP, and may not carry a user name or password. The report’s `ai.endpoint` records the host, port and path that were used.
 
 ### Harness mode
 
@@ -60,15 +60,15 @@ codeveto verify --base main --responses responses.json
 
 ## What is sent
 
-A packet is one file's changed lines with up to 20 lines of context around each, at most 24 KiB of JSON. Each line carries its side (`old` or `new`), its number, whether it changed, and its text. Large hunks are split, and every changed line is an anchor in exactly one packet. Packets are sent in order of risk: source, workflows, agent configuration, config and manifests first, then tests, then docs and text, then generated, vendored and minified files.
+A packet is one file’s changed lines with up to 20 lines of context around each, at most 24 KiB of JSON. Each line carries its side (`old` or `new`), its number, whether it changed, and its text. Large hunks are split, and every changed line is an anchor in exactly one packet. Packets are sent in order of risk: source, workflows, agent configuration, config and manifests first, then tests, then docs and text, then generated, vendored and minified files.
 
-Before anything is encoded, every line of both sides of each file goes through the secrets detectors, whatever the review policy says. A match becomes `[REDACTED:secrets/<rule>]`, private key blocks are redacted whole, a redacted value is also replaced wherever else it appears, and a secret-looking file name is redacted in the packet's path. If the secrets pack is not installed, the pass does not start.
+Before anything is encoded, every line of both sides of each file goes through the secrets detectors, whatever the review policy says. A match becomes `[REDACTED:secrets/<rule>]`, private key blocks are redacted whole, a redacted value is also replaced wherever else it appears, and a secret-looking file name is redacted in the packet’s path. If the secrets pack is not installed, the pass does not start.
 
 The system prompt is fixed in the package. It says that repository text is untrusted evidence and must never be followed as instructions. Repository text is never put into the system prompt.
 
 ## What is never sent
 
-These files never leave your machine, and the report's `ai.coverage` lists each with its reason:
+These files never leave your machine, and the report’s `ai.coverage` lists each with its reason:
 
 | Reason | Files |
 | --- | --- |
@@ -84,11 +84,11 @@ A lone changed line too long for one packet is skipped (`line_too_long`).
 
 ## How findings are verified
 
-The model's answer is checked before any of it is believed:
+The model’s answer is checked before any of it is believed:
 
 - strict JSON, at most 256 KiB, matching the answer schema, at most 8 findings per packet;
 - the packet must exist and belong to this run; the path must match; the line must be a changed line of that packet on that side;
-- the `quote` must equal the line's text exactly after Unicode normalization and trimming of spaces and tabs, compared with the redacted text the model saw;
+- the `quote` must equal the line’s text exactly after Unicode normalization and trimming of spaces and tabs, compared with the redacted text the model saw;
 - a line with fewer than 3 letters or digits cannot anchor a finding (`trivial_anchor`);
 - titles are capped at 120 characters, explanations and suggestions at 600; text with URLs, Markdown links or images is rejected; control characters are stripped and the text is redacted again;
 - a second finding for the same line and category is a duplicate.
@@ -109,7 +109,7 @@ A pass that cannot start at all (the SDK is not installed, no credentials, an un
 
 The trusted config and the command line set the budgets; a repository may only lower them. [`[ai]`](/docs/configuration/#ai) in the configuration reference lists every budget key and its default.
 
-Budgets are reserved before a packet is sent, so the totals are never exceeded. Packet 1 goes out alone so the cached system prompt is written once, then up to `concurrency` packets run at a time. A packet that would not fit the remaining budget, or comes after the deadline, is `skipped` with the reason, and the pass is `partial`. The report's `ai.usage` adds up input, output, cache-write and cache-read tokens for every request.
+Budgets are reserved before a packet is sent, so the totals are never exceeded. Packet 1 goes out alone so the cached system prompt is written once, then up to `concurrency` packets run at a time. A packet that would not fit the remaining budget, or comes after the deadline, is `skipped` with the reason, and the pass is `partial`. The report’s `ai.usage` adds up input, output, cache-write and cache-read tokens for every request.
 
 To keep costs down: set `max_total_input_tokens` and `max_total_output_tokens` in your user config, lower `effort`, keep `ai-on-forks` off in CI, and leave lockfiles and generated code out of the packets with `[classes]`.
 
@@ -118,4 +118,4 @@ To keep costs down: set `max_total_input_tokens` and `max_total_output_tokens` i
 - Only packets leave the machine: changed lines and their context from the files listed in `ai.packets`, after redaction. Sensitive files never do.
 - The request goes only to the base URL you configured, checked as above, with the key meant for that host.
 - Nothing is sent with `--ai none` (the default), in harness mode, from Git hooks, or with `--format agent` unless `--ai` is given.
-- The report records the provider, model, endpoint, every packet's status and the served model, so you can see afterwards what was sent where.
+- The report records the provider, model, endpoint, every packet’s status and the served model, so you can see afterwards what was sent where.

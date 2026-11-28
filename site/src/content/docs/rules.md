@@ -7,9 +7,9 @@ order: 4
 
 ## Rules report on changed lines
 
-A rule is a pure function of one changed file (or of the whole change, for a few change-level rules). It reads Git objects as data and never runs anything. CodeVeto runs every enabled rule that applies to a file's language and class, and keeps only findings on lines the change added or modified. A line inside a modified hunk counts as changed. A finding about removed code (a deleted test, a removed assertion) is anchored on the old side, or at the place the deletion happened. A file-level finding (a file added, deleted, renamed or made executable) may have no line.
+A rule is a pure function of one changed file (or of the whole change, for a few change-level rules). It reads Git objects as data and never runs anything. CodeVeto runs every enabled rule that applies to a file’s language and class, and keeps only findings on lines the change added or modified. A line inside a modified hunk counts as changed. A finding about removed code (a deleted test, a removed assertion) is anchored on the old side, or at the place the deletion happened. A file-level finding (a file added, deleted, renamed or made executable) may have no line.
 
-The full catalogue, with every rule's rationale, hint and examples, is on [the rules page](/rules/). From the command line:
+The full catalogue, with every rule’s rationale, hint and examples, is on [the rules page](/rules/). From the command line:
 
 ```sh
 codeveto rules                  # every rule: ID, severity, title
@@ -25,11 +25,11 @@ Line rules also run on the old side of each hunk. A new-side finding is dropped 
 
 | Severity | Means | Blocks |
 | --- | --- | --- |
-| `error` | High confidence and high impact. An error rule must report nothing on CodeVeto's corpus of clean code. | Yes, by default. |
+| `error` | High confidence and high impact. An error rule must report nothing on CodeVeto’s corpus of clean code. | Yes, by default. |
 | `warning` | Likely a problem, or a policy change a person should look at. | With `fail_on = "warning"` or `--strict`. |
 | `note` | Visibility only. | Only with `fail_on = "note"`. |
 
-A rule's catalogue severity is its maximum. A single hit may carry a lower severity for a weaker case: `ci/curl-pipe-shell` reports piping a literal `https://` download into a shell as a warning, and an `http://` or variable URL as an error. Configuration can lower a rule's severity, and the effective severity is the lower of the two, so a hit never exceeds what you configured.
+A rule’s catalogue severity is its maximum. A single hit may carry a lower severity for a weaker case: `ci/curl-pipe-shell` reports piping a literal `https://` download into a shell as a warning, and an `http://` or variable URL as an error. Configuration can lower a rule’s severity, and the effective severity is the lower of the two, so a hit never exceeds what you configured.
 
 ## Scopes
 
@@ -140,9 +140,9 @@ Each of these, made in a change, is reported to the reviewers of that change.
 
 New rules are welcome when they are precise. Read [the rule writing guide](https://github.com/spink-dev/codeveto/blob/main/docs/RULES-GUIDE.md) first. In short:
 
-- a rule lives in its pack's module and is found automatically;
+- a rule lives in its pack’s module and is found automatically;
 - it is a pure function: no I/O, no subprocesses, bounded regular expressions on single lines or bounded statements;
 - it ships at least two bad and two good examples, which the test suite runs;
 - an `error` rule must report nothing on the clean corpus and on every good example of every pack. When in doubt, ship a `warning`.
 
-Open an issue or a pull request on [GitHub](https://github.com/spink-dev/codeveto) with the rule's ID, what it catches, why it is high confidence, and its examples.
+Open an issue or a pull request on [GitHub](https://github.com/spink-dev/codeveto) with the rule’s ID, what it catches, why it is high confidence, and its examples.

@@ -65,7 +65,7 @@ The workflow only enforces once three things are set:
 /.codeveto.toml @example-org/review-owners
 ```
 
-Turn on "Require review from Code Owners" in the same ruleset. CodeVeto also reports such changes itself: `agent/codeveto-workflow-changed` blocks when a workflow that runs CodeVeto changes its inputs or trigger or drops the step, and `agent/codeowners-changed` flags edits to `CODEOWNERS`.
+Turn on “Require review from Code Owners” in the same ruleset. CodeVeto also reports such changes itself: `agent/codeveto-workflow-changed` blocks when a workflow that runs CodeVeto changes its inputs or trigger or drops the step, and `agent/codeowners-changed` flags edits to `CODEOWNERS`.
 
 Do not add `paths`, `paths-ignore` or `branches-ignore` filters to the workflow: a pull request the filter skips gets no review.
 
@@ -96,7 +96,7 @@ The job runs on every push to a pull request and:
 
 Outputs: `exit-code` (0, 1 or 2; empty if the review did not run) and `report` (the path of the JSON report).
 
-All inputs reach the scripts through `env:`, never through `${{ }}` inside `run:`. CodeVeto runs from the action's own source at the pinned commit, with Python 3.15 from `actions/setup-python`: nothing is built, nothing comes from PyPI, nothing comes from the pull request. Only when `ai` is not `none` does it install the provider SDKs, into a private virtual environment, from the hash-pinned `requirements-ai.txt` shipped with the action.
+All inputs reach the scripts through `env:`, never through `${{ }}` inside `run:`. CodeVeto runs from the action’s own source at the pinned commit, with Python 3.15 from `actions/setup-python`: nothing is built, nothing comes from PyPI, nothing comes from the pull request. Only when `ai` is not `none` does it install the provider SDKs, into a private virtual environment, from the hash-pinned `requirements-ai.txt` shipped with the action.
 
 ### With the AI pass
 
@@ -108,7 +108,7 @@ All inputs reach the scripts through `env:`, never through `${{ }}` inside `run:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Pull requests from forks get no AI pass unless `ai-on-forks: true`: anyone can open one, and each run costs tokens. AI findings are advisory unless the base branch's `.codeveto.toml` sets `[ai] blocking = true`. See [AI review](/docs/ai-review/).
+Pull requests from forks get no AI pass unless `ai-on-forks: true`: anyone can open one, and each run costs tokens. AI findings are advisory unless the base branch’s `.codeveto.toml` sets `[ai] blocking = true`. See [AI review](/docs/ai-review/).
 
 ### With SARIF
 
@@ -129,9 +129,9 @@ Add the permission to the job and turn the input on:
 - **One sticky comment** on the pull request (marked `<!-- codeveto:summary -->`), created once and updated on every run, so it never shows an older verdict.
 - **One review per run** (`event: COMMENT`) with at most 25 inline comments; the rest are only in the summary. Comments the same identity already posted for the same finding are not repeated.
 
-The report is treated as untrusted before anything is published: strict JSON, a size cap, schema validation, base and head that must equal the event's, and a verdict consistent with its findings. Findings outside the lines the pull request changes are dropped. If the pull request's head or base moved while the job ran, nothing is posted; the newer run will.
+The report is treated as untrusted before anything is published: strict JSON, a size cap, schema validation, base and head that must equal the event’s, and a verdict consistent with its findings. Findings outside the lines the pull request changes are dropped. If the pull request’s head or base moved while the job ran, nothing is posted; the newer run will.
 
-If CodeVeto could not produce a usable report, the job fails with "CodeVeto did not complete" and exit 2, and the sticky comment says so.
+If CodeVeto could not produce a usable report, the job fails with “CodeVeto did not complete” and exit 2, and the sticky comment says so.
 
 ## Events
 
@@ -141,7 +141,7 @@ If CodeVeto could not produce a usable report, the job fails with "CodeVeto did 
 | `merge_group` | `base_sha` to `head_sha`, direct | annotations, summary |
 | `push` | `before` to `after`, direct | annotations, summary |
 
-On `push`, a new branch (zero `before`) compares from the merge base with the default branch, a deleted branch is skipped with exit 0, and a `before` that cannot be fetched (rewritten history) is `incomplete`. Any other event is `incomplete` with "unsupported event". A shallow clone is `incomplete` with the fix: `fetch-depth: 0`.
+On `push`, a new branch (zero `before`) compares from the merge base with the default branch, a deleted branch is skipped with exit 0, and a `before` that cannot be fetched (rewritten history) is `incomplete`. Any other event is `incomplete` with “unsupported event”. A shallow clone is `incomplete` with the fix: `fetch-depth: 0`.
 
 ## Forgejo
 
@@ -149,7 +149,7 @@ On `push`, a new branch (zero `before`) compares from the merge base with the de
 codeveto init forgejo
 ```
 
-This writes `.forgejo/workflows/codeveto.yml`: a `pull_request_target` job with `run:` steps only. It checks out the base revision, installs exactly this CodeVeto version into a virtual environment with `pip --require-hashes`, fetches and verifies the head as data, reviews, and publishes. The wheel hashes come from PyPI's JSON API for this version over HTTPS. Without network access, `init forgejo` fails with instructions rather than writing an unpinned install; pass the hashes yourself with `--hash` (repeatable):
+This writes `.forgejo/workflows/codeveto.yml`: a `pull_request_target` job with `run:` steps only. It checks out the base revision, installs exactly this CodeVeto version into a virtual environment with `pip --require-hashes`, fetches and verifies the head as data, reviews, and publishes. The wheel hashes come from PyPI’s JSON API for this version over HTTPS. Without network access, `init forgejo` fails with instructions rather than writing an unpinned install; pass the hashes yourself with `--hash` (repeatable):
 
 ```sh
 codeveto init forgejo --hash sha256:<64 hex digits of the wheel>
@@ -162,6 +162,6 @@ Next: commit it on the default branch, make the 'codeveto / review' status requi
 
 The runner image needs Git and Python 3.11 or newer. Change `runs-on: docker` to a runner label of your instance. The template reviews with the deterministic rules only (`--fail-on error --ai none`).
 
-`codeveto publish forgejo` then posts a commit status with the context `codeveto / review` (`success` when clear, `failure` when vetoed, `error` when incomplete or the report was rejected) and one sticky comment. It uses the automatic workflow token and the instance's own API (`GITHUB_SERVER_URL` + `/api/v1`), and applies the same untrusted-report checks and head re-check as on GitHub.
+`codeveto publish forgejo` then posts a commit status with the context `codeveto / review` (`success` when clear, `failure` when vetoed, `error` when incomplete or the report was rejected) and one sticky comment. It uses the automatic workflow token and the instance’s own API (`GITHUB_SERVER_URL` + `/api/v1`), and applies the same untrusted-report checks and head re-check as on GitHub.
 
 Make the `codeveto / review` status required in the branch protection of the default branch, and protect `.forgejo/workflows/` with code owners.

@@ -117,7 +117,7 @@ An abridged report, with two of the three findings left out:
 | `summary` | Counts of files, rules run, findings by severity and blocking findings, and the duration. |
 | `findings[]` | Each finding with a stable `fingerprint`, the rule, effective severity, whether it blocks, location (`side` is `new` or `old`), message, hint, a redacted snippet, and `source` (`rules` or `ai`). |
 | `proposed_ignores[]` | Inline ignores the change added or edited, which were not applied. |
-| `ai` | The AI pass: status, provider, model, endpoint, every packet's status, coverage, token usage and rejections. See [AI review](/docs/ai-review/). |
+| `ai` | The AI pass: status, provider, model, endpoint, every packet’s status, coverage, token usage and rejections. See [AI review](/docs/ai-review/). |
 | `coverage[]` | Every changed file as `checked`, `partial` or `skipped`, with the reason. |
 | `issues[]` | What kept the review from completing, or notes that do not affect the verdict. |
 | `config_notes[]` | Non-waivable rules ignored by config, and anchor notes about the configuration. |
@@ -167,7 +167,7 @@ One workflow command per finding (`error`, `warning`, or `notice` for notes) wit
 
 ## Deterministic output
 
-Set `CODEVETO_DETERMINISTIC=1`, or `SOURCE_DATE_EPOCH` to any value, to zero every duration. The same change, configuration and version then produce byte-identical output in every format, which is how the website's demo is generated:
+Set `CODEVETO_DETERMINISTIC=1`, or `SOURCE_DATE_EPOCH` to any value, to zero every duration. The same change, configuration and version then produce byte-identical output in every format, which is how the website’s demo is generated:
 
 ```sh
 CODEVETO_DETERMINISTIC=1 codeveto review --base main --color never
