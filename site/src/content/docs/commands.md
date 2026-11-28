@@ -1,6 +1,6 @@
 ---
 title: Command reference
-description: Every command and flag of the codeveto CLI, its exit codes and the environment variables it reads.
+description: Look up any codeveto command or flag, the exit codes and the environment variables CodeVeto reads.
 section: Reference
 order: 1
 ---
@@ -28,7 +28,7 @@ order: 1
 
 | Flag | Mode | Compares |
 | --- | --- | --- |
-| none | worktree | The trust anchor with the working tree: commits since the anchor plus staged, unstaged and untracked files. POSIX only in 0.1. |
+| none | worktree | The trust anchor with the working tree: commits since the anchor plus staged, unstaged and untracked files. Needs a POSIX system. |
 | `--base REF` | range | `REF` with `HEAD`, or with `--head`. |
 | `--head REF` | range | The head revision of a `--base` review. Needs `--base`. |
 | `--comparison merge-base` | range | Head with the merge base of `REF` and head (the default). Needs `--base`. |
@@ -74,20 +74,21 @@ codeveto review [--base REF [--head REF] [--comparison merge-base|direct] | --st
 codeveto rules [--format text|json] [--pack NAME]
 ```
 
-Lists every rule with its severity and title, or as JSON (`{"tool": ..., "rules": [...]}` with each rule's pack, scope, languages, classes, tags, rationale and hint). `--pack` limits the list to one pack; an unknown pack is exit 2 with the list of packs.
+Lists every rule with its severity and title, then the number of rules and packs. `--format json` prints `{"tool": ..., "rules": [...]}` with each rule's metadata, rationale and hint. `--pack` limits the list to one pack; an unknown pack is exit 2 with the list of packs.
 
 ```sh
 codeveto rules --pack secrets
 ```
 
 ```output
-secrets/anthropic-key       error    Anthropic API key
-secrets/aws-access-key      error    AWS access key ID
-secrets/aws-secret-key      error    AWS secret access key
+secrets/anthropic-key         error    Anthropic API key
+secrets/aws-access-key        error    AWS access key ID
+secrets/aws-secret-key        error    AWS secret access key
 ...
-secrets/private-key         error    Private key (non-waivable)
+secrets/private-key           error    Private key (non-waivable)
 ...
-18 rules in 1 pack
+
+20 rules in 1 pack
 ```
 
 ## explain
@@ -142,7 +143,7 @@ Harness AI step 2: reviews the change again, regenerates its packets, verifies t
 codeveto mcp --repo PATH [--anchor OID] [--base REF [--head REF] [--comparison merge-base|direct] | --staged | --commit REF]
 ```
 
-Runs a stdio MCP server for agent harnesses. The repository, the revision flags and the anchor are fixed when it starts; no tool call can change them. See [Local and agents](/docs/local-and-agents/#mcp-server).
+Runs a stdio MCP server for agent harnesses. The repository, the revision flags and the anchor are fixed when it starts; no tool call can change them. See [Coding agents](/docs/local-and-agents/#mcp-server).
 
 ## hook
 
@@ -157,13 +158,7 @@ codeveto hook install|uninstall --pre-commit|--pre-push [--repo PATH] [--force]
 | `--repo PATH` | The repository. Default `.`. |
 | `--force` | Install even when the hooks directory is inside the work tree or tracked, or replace a hook CodeVeto did not write (kept as `<hook>.codeveto-backup`). |
 
-```sh
-codeveto hook install --pre-commit
-```
-
-```output
-codeveto: hook: installed /path/to/repo/.git/hooks/pre-commit
-```
+[Git hooks](/docs/git-hooks/) explains what each hook runs.
 
 ## init
 
@@ -176,7 +171,7 @@ codeveto init github|forgejo [--repo PATH] [--force] [--hash sha256:HEX] [--acti
 | `--repo PATH` | both | The repository. Default `.`. |
 | `--force` | both | Overwrite an existing workflow file. |
 | `--action-sha SHA` | github | The full commit SHA of the CodeVeto release to pin the action to. |
-| `--allow-tag` | github | Use the movable `v0.1` tag when no release commit SHA is known. The file says it is not a pin. |
+| `--allow-tag` | github | Use the movable `vX.Y` tag of this version when no release commit SHA is known. The file says it is not a pin. |
 | `--hash sha256:HEX` | forgejo | A wheel hash to pin instead of asking PyPI. Repeatable. |
 
 `init github` writes `.github/workflows/codeveto.yml`; `init forgejo` writes `.forgejo/workflows/codeveto.yml`. Exit 0 when the file was written, 2 otherwise. See [Reviewing in CI](/docs/ci/).
@@ -191,15 +186,11 @@ Runs inside the CI job. It reads a JSON report, treats it as untrusted, and publ
 
 ## version
 
-```sh
+```text
 codeveto version
 ```
 
-```output
-codeveto 0.1.0
-```
-
-`codeveto --version` prints the same line.
+Prints `codeveto` and the installed version. `codeveto --version` prints the same line.
 
 ## Exit codes
 
