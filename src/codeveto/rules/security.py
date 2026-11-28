@@ -1,0 +1,3676 @@
+"""Security pack (SPEC 6.1): cross-language injection sinks and unsafe calls.
+
+Every rule here looks at whole logical statements (``ctx.statements()``) so a
+call split over several lines is seen as one, and matches code patterns on the
+masked view so text inside strings and comments never counts as code. Python
+calls and arguments are read from the AST where it matters for an ``error``
+rule (SQL, shell, eval, deserialization, TLS, JWT, permissions); without an
+AST (a syntax error) those rules fall back to the statement text and only
+report the shapes they can tell without it.
+
+Scope shared by all rules:
+
+- Languages: Python, JavaScript/TypeScript (Vue/Svelte script blocks
+  included), Go, Java and Kotlin; shell only for ``world-writable`` and
+  ``tls-verification-disabled``. Markdown, YAML and other data files are not
+  read (fenced examples are documentation). Workflow ``run:`` steps and
+  Dockerfile ``RUN`` commands belong to the ``ci`` and ``docker`` packs.
+- File classes: ``source`` and ``agent-config`` (hook scripts) only. Test,
+  docs, generated and vendored files are skipped: tests deserialize their own
+  fixtures, build throwaway SQL and disable TLS against local servers on
+  purpose, and docs show vulnerable code to explain it.
+- A finding is reported at the first changed line of its statement at or
+  after the construct; its evidence names the sink and the shape (never a
+  variable name), so a renamed variable does not report old debt again.
+"""
+
+from __future__ import annotations
+
+import ast
+import bisect
+import itertools
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, fields
+
+from codeveto.lexers import StringSpan
+from codeveto.rules.base import FileContext, Hit, PartialCoverage, rule
+from codeveto.statements import Statement
+
+_CLASSES = frozenset({"source", "agent-config"})
+_PY = frozenset({"python"})
+_JS = frozenset({"javascript", "typescript"})
+_GO = frozenset({"go"})
+_JVM = frozenset({"java", "kotlin"})
+_CODE = _PY | _JS | _GO | _JVM
+_SHELL = frozenset({"shell"})
+
+_HIT_HAS_SEVERITY = "severity" in {f.name for f in fields(Hit)}
+"""Whether ``Hit`` can carry a severity below its rule's (SPEC 5.3)."""
+
+_S, _I, _T = "\x01", "\x02", "\x03"
+"""Sentinels standing in for a literal string, an interpolated one and a tagged template."""
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split())[:200]
+
+
+# --- Changed lines, views and hits ---------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _View:
+    """One statement: masked code, text with comments blanked, top-level strings."""
+
+    stmt: Statement
+    code: str
+    text: str
+    strings: tuple[StringSpan, ...]
+
+
+class _File:
+    """Per-call helpers over one ``FileContext`` (nothing survives the call)."""
+
+    def __init__(self, ctx: FileContext) -> None:
+        self.ctx = ctx
+        self.lang = ctx.language
+        self.source = ctx.new_text or ""
+        self.changed = sorted(ctx.added_lines | ctx.deletion_points)
+        self._strings = ctx.strings()
+        self._string_starts = [s.start for s in self._strings]
+        self._comments = ctx.comments()
+        self._comment_starts = [c.start for c in self._comments]
+        self._views: dict[int, _View] = {}
+        self.incomplete = False
+
+    # Changed lines.
+
+    def first_changed(self, lo: int, hi: int) -> int | None:
+        i = bisect.bisect_left(self.changed, lo)
+        if i < len(self.changed) and self.changed[i] <= hi:
+            return self.changed[i]
+        return None
+
+    def touched(self, stmt: Statement) -> bool:
+        return self.first_changed(stmt.start_line, stmt.end_line) is not None
+
+    def statements(self) -> Iterator[Statement]:
+        for stmt in self.ctx.statements():
+            if self.touched(stmt):
+                yield stmt
+
+    # Views.
+
+    def view(self, stmt: Statement) -> _View:
+        cached = self._views.get(stmt.start)
+        if cached is not None and cached.stmt is stmt:
+            return cached
+        lo, hi = stmt.start, stmt.end
+        text = stmt.text
+        k = max(bisect.bisect_right(self._comment_starts, lo) - 1, 0)
+        while k < len(self._comments) and self._comments[k].start < hi:
+            c = self._comments[k]
+            a, b = max(c.start, lo) - lo, min(c.end, hi) - lo
+            if a < b:
+                text = text[:a] + re.sub(r"[^\r\n]", " ", text[a:b]) + text[b:]
+            k += 1
+        top: list[StringSpan] = []
+        last_end = lo
+        i = bisect.bisect_left(self._string_starts, lo)
+        while i < len(self._strings) and self._strings[i].start < hi:
+            s = self._strings[i]
+            if s.start >= last_end and s.end <= hi:
+                top.append(s)
+                last_end = s.end
+            i += 1
+        view = _View(stmt, stmt.masked, text, tuple(top))
+        self._views[stmt.start] = view
+        return view
+
+    def content(self, span: StringSpan) -> str:
+        """A string's literal content with its interpolations blanked."""
+        text = self.source[span.content_start : span.content_end]
+        if not span.interpolations:
+            return text
+        chars = list(text)
+        for interp in span.interpolations:
+            for i in range(
+                max(interp.start, span.content_start), min(interp.end, span.content_end)
+            ):
+                chars[i - span.content_start] = " "
+        return "".join(chars)
+
+    def interp_codes(self, span: StringSpan) -> list[str]:
+        return [self.source[i.start : i.end] for i in span.interpolations]
+
+    # Hits.
+
+    def anchor(self, line: int, ranges: list[tuple[int, int]]) -> int | None:
+        """First changed line at or after ``line`` in the first range, else anywhere."""
+        lo, hi = ranges[0]
+        at = self.first_changed(line, hi)
+        if at is None:
+            at = self.first_changed(lo, line - 1)
+        for lo2, hi2 in ranges[1:]:
+            if at is not None:
+                break
+            at = self.first_changed(lo2, hi2)
+        return at
+
+    def hit(
+        self,
+        offset: int,
+        ranges: list[tuple[int, int]],
+        message: str,
+        evidence: str,
+        *,
+        weak: bool = False,
+    ) -> Hit | None:
+        line, column = self.ctx.line_index.position(offset)
+        at = self.anchor(line, ranges)
+        if at is None:
+            return None
+        col = column if at == line else None
+        if weak:
+            if not _HIT_HAS_SEVERITY:
+                return None
+            return Hit(
+                at, column=col, message=message, evidence=_norm(evidence), severity="warning"
+            )  # type: ignore[call-arg]
+        return Hit(at, column=col, message=message, evidence=_norm(evidence))
+
+    def stmt_hit(
+        self, view: _View, rel: int, message: str, evidence: str, *, weak: bool = False
+    ) -> Hit | None:
+        stmt = view.stmt
+        return self.hit(
+            stmt.start + rel, [(stmt.start_line, stmt.end_line)], message, evidence, weak=weak
+        )
+
+
+def _code_start(view: _View, index: int) -> bool:
+    """Does a text-view match at ``index`` start in code (not inside a string)?"""
+    if index >= len(view.code):
+        return False
+    c = view.code[index]
+    return c == view.text[index] and not c.isspace()
+
+
+# --- Calls and argument shapes -------------------------------------------------------------------
+
+
+def _close(code: str, i: int) -> int | None:
+    """Index of the bracket closing ``code[i]``, or ``None`` within the text."""
+    depth = 0
+    for j in range(i, len(code)):
+        c = code[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+def _split(code: str, lo: int, hi: int) -> list[tuple[int, int]]:
+    """Top-level comma-separated ranges of ``code[lo:hi]`` (empty ones dropped)."""
+    out: list[tuple[int, int]] = []
+    depth = 0
+    start = lo
+    for j in range(lo, hi):
+        c = code[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            out.append((start, j))
+            start = j + 1
+    out.append((start, hi))
+    return [(a, b) for a, b in out if code[a:b].strip()]
+
+
+def _call_args(f: _File, view: _View, open_index: int) -> tuple[int, list[tuple[int, int]]] | None:
+    """``(close, args)`` of the call whose ``(`` is at ``open_index`` in the view."""
+    close = _close(view.code, open_index)
+    if close is None:
+        if view.stmt.truncated:
+            f.incomplete = True
+        return None
+    return close, _split(view.code, open_index + 1, close)
+
+
+@dataclass(slots=True)
+class _Expr:
+    rest: str
+    """The code with each top-level string replaced by a sentinel."""
+    literal: str
+    """Literal contents of the top-level strings, interpolations blanked."""
+    strings: list[StringSpan]
+    contexts: list[str]
+    """For each non-literal value, the literal text right before it (its SQL position)."""
+
+
+_CONST_PATH = re.compile(r"\A\s*(?:[A-Za-z_$][\w$]{0,63}\s*\.\s*){0,6}[A-Z][A-Z0-9_]{1,63}\s*\Z")
+_NUMERIC_EXPR = re.compile(
+    r"\A\s*(?:\d{1,20}|(?:int|float|len|bool|Number|parseInt|parseFloat|BigInt)\s*\(.{0,300}\))\s*\Z",
+    re.S,
+)
+_PLACEHOLDER_EXPR = re.compile(
+    r"placeholder|[\"'`]\s{0,2}(?:\?|%s|\$\d{1,3})\s{0,2},?\s{0,2}[\"'`]", re.I
+)
+
+
+def _safe_interp(code: str) -> bool:
+    """An interpolated value that cannot inject: a constant, a number, placeholders."""
+    return bool(
+        _CONST_PATH.match(code) or _NUMERIC_EXPR.match(code) or _PLACEHOLDER_EXPR.search(code)
+    )
+
+
+def _expr(f: _File, view: _View, a: int, b: int) -> _Expr:
+    """The shape of ``view.code[a:b]``."""
+    base = view.stmt.start
+    parts: list[str] = []
+    literal: list[str] = []
+    strings: list[StringSpan] = []
+    contexts: list[str] = []
+    seen = ""
+    pos = a
+    for span in view.strings:
+        rs, re_ = span.start - base, span.end - base
+        if rs < a or re_ > b:
+            continue
+        gap = view.code[pos:rs]
+        parts.append(gap)
+        if _value_names(gap):
+            contexts.append(_context(seen))
+        before = view.code[rs - 1] if rs > 0 else " "
+        if f.lang in _JS and span.kind == "template" and (before.isalnum() or before in "_$)]"):
+            parts.append(_T)
+        elif any(not _safe_interp(c) for c in f.interp_codes(span)):
+            parts.append(_I)
+            cursor = span.content_start
+            for interp in span.interpolations:
+                seen += f.source[cursor : interp.start]
+                cursor = interp.end
+                if not _safe_interp(f.source[interp.start : interp.end]):
+                    contexts.append(_context(seen))
+            seen += f.source[cursor : span.content_end]
+        else:
+            parts.append(_S)
+        if not span.interpolations or parts[-1] != _I:
+            seen += f.content(span)
+        literal.append(f.content(span))
+        strings.append(span)
+        pos = re_
+    tail = view.code[pos:b]
+    parts.append(tail)
+    if _value_names(tail) and strings:
+        contexts.append(_context(seen))
+    return _Expr("".join(parts), " ".join(literal), strings, contexts)
+
+
+_SQL_IDENTIFIER_POSITION = re.compile(
+    r"(?:\b(?:from|into|update|join|table|exists|index|view|schema|database|truncate)\s+"
+    r"(?:[\w\"`\[\]]{1,64}\.)?[\"`\[]?|\w[\"`\]]?\.[\"`\[]?|[`\[])\Z",
+    re.I,
+)
+_SQL_FIELD = re.compile(
+    r"%(?:\(\w{1,64}\))?[-#0 +]{0,4}\d{0,3}(?:\.\d{1,3})?[srvq]|\{[^{}]{0,64}\}"
+)
+
+
+def _identifier_only(contexts: list[str]) -> bool:
+    """Do all values sit where SQL expects a table or schema name (not a value)?"""
+    return bool(contexts) and all(_SQL_IDENTIFIER_POSITION.search(c) for c in contexts)
+
+
+def _context(seen: str) -> str:
+    """The last literal text before a value, without an interpolation's opening delimiter."""
+    return _OPEN_INTERP.sub("", seen[-84:])[-80:]
+
+
+_OPEN_INTERP = re.compile(r"(?:[$#]?\{|\$)\Z")
+
+
+def _format_contexts(literal: str) -> list[str]:
+    return [literal[: m.start()][-80:] for m in _SQL_FIELD.finditer(literal)]
+
+
+_NUMBER = re.compile(r"(?<![\w$])\d[\w.]{0,40}")
+_PATH = re.compile(
+    r"[A-Za-z_$][\w$]{0,63}(?:\s{0,4}(?:\?\.|\.|::|->)\s{0,4}[A-Za-z_$][\w$]{0,63}){0,8}"
+)
+_NOT_VALUES = frozenset(
+    {
+        "null",
+        "nil",
+        "None",
+        "True",
+        "False",
+        "true",
+        "false",
+        "undefined",
+        "new",
+        "this",
+        "self",
+        "it",
+        "await",
+        "and",
+        "or",
+        "not",
+        "in",
+        "is",
+        "if",
+        "else",
+        "lambda",
+        "for",
+        "typeof",
+        "as",
+        "String",
+        "fmt",
+        "format",
+        "formatted",
+        "Sprintf",
+        "sprintf",
+        "Sprint",
+        "join",
+        "str",
+        "strings",
+        "valueOf",
+        "trim",
+        "strip",
+        "concat",
+        "Join",
+    }
+)
+
+
+def _value_names(rest: str) -> list[str]:
+    """Paths in ``rest`` that stand for values that are not constants."""
+    rest = _NUMBER.sub("0", rest)
+    names: list[str] = []
+    for m in _PATH.finditer(rest):
+        path = m.group(0)
+        last = re.split(r"\s*(?:\?\.|\.|::|->)\s*", path)[-1]
+        if _CONST_PATH.match(path) or path in _NOT_VALUES or last in _NOT_VALUES:
+            continue
+        before = rest[: m.start()].rstrip()
+        if before.endswith(".") and before[:-1].rstrip()[-1:] in (_S, _I, _T, ")"):
+            continue  # a method on a literal or a call result: "x".format(...), f().trim()
+        names.append(path)
+    return names
+
+
+_SIMPLE_PATH = re.compile(
+    r"\A\s*[A-Za-z_$][\w$]{0,63}(?:\s{0,4}(?:\?\.|\.|->)\s{0,4}[A-Za-z_$][\w$]{0,63}){0,8}\s*\Z"
+)
+_FORMAT_CALL = re.compile(r"(?:\bString\.format|\bfmt\.Sprintf|\bsprintf|\bformat)\s*\(\s*\x01")
+_STR_VERB = re.compile(r"%(?:\(\w{1,64}\))?[-#0 +]{0,4}\d{0,3}(?:\.\d{1,3})?[srvq]")
+_BRACE_FIELD = re.compile(r"\{[\w.\[\]]{0,64}(?:![rsa])?(?::[^{}]{0,32})?\}")
+
+
+def _kind(e: _Expr) -> str | None:
+    """How a non-literal value enters ``e``, or ``None`` when it is literal or constant."""
+    rest = e.rest
+    if _I in rest:
+        return "interpolation"
+    if not _value_names(rest):
+        return None
+    if _S in rest:
+        if re.search(r"\x01\s*%", rest):
+            return "%-formatting" if _STR_VERB.search(e.literal) else None
+        if re.search(r"\x01\s*\.\s*format(?:ted)?\s*\(", rest):
+            return (
+                ".format()"
+                if (_BRACE_FIELD.search(e.literal) or _STR_VERB.search(e.literal))
+                else None
+            )
+        if _FORMAT_CALL.search(rest):
+            return "format call" if _STR_VERB.search(e.literal) else None
+        if "+" in rest:
+            return "concatenation"
+        return "expression"
+    if _SIMPLE_PATH.match(rest):
+        return "variable"
+    return "expression"
+
+
+_BUILT = frozenset({"interpolation", "concatenation", "%-formatting", ".format()", "format call"})
+
+
+# --- Statement walk with simple bindings ---------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Piece:
+    stmt: Statement
+    start: int
+    end: int
+
+
+_C_ASSIGN = re.compile(
+    r"\A\s*(?:(?:export|const|let|var|val|final|private|public|protected|static|readonly|"
+    r"String|string|CharSequence|auto)\s+){0,4}([A-Za-z_$][\w$]{0,63})\s*"
+    r"(?::\s*[\w$.<>\[\]?]{1,64}\s*)?(\+=|:=|=)(?![=>])"
+)
+_C_DECL = re.compile(r"\A\s*(?:let|var|String|string)\s+([A-Za-z_$][\w$]{0,63})\s*;?\s*\Z")
+_PY_ASSIGN = re.compile(r"\A\s*([A-Za-z_]\w{0,63})\s*(?::[^=\n]{1,80}?)?(\+=|=)(?!=)")
+_CONTROL = re.compile(
+    r"\A\s*(?:\}\s*)?(?:if|for|while|switch|catch|else|do|try|synchronized|with|return|when)\b"
+)
+_FUNC_HEAD = re.compile(
+    r"\b(?:function|func|fun)\b|=>\s*\{\s*\Z|\)\s*(?::\s*[\w$.<>\[\]?, ]{1,80})?\s*"
+    r"(?:throws\s+[\w$., ]{1,200})?\{\s*\Z"
+)
+_WORD = re.compile(r"[A-Za-z_$][\w$]{0,127}")
+
+
+class _Env:
+    """Bindings visible at one statement, and the enclosing function headers' names."""
+
+    def __init__(self) -> None:
+        self.scopes: list[dict[str, list[_Piece]]] = [{}]
+        self.funcs: list[tuple[int, tuple[str, ...]]] = []
+
+    def lookup(self, name: str) -> list[_Piece] | None:
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope[name]
+        return None
+
+    def bind(self, name: str, piece: _Piece | None, augment: bool, declare: bool) -> None:
+        if declare:
+            self.scopes[-1][name] = [piece] if piece else []
+            return
+        for scope in reversed(self.scopes):
+            if name in scope:
+                if augment and piece:
+                    scope[name] = [*scope[name], piece]
+                else:
+                    scope[name] = [piece] if piece else []
+                return
+        self.scopes[-1][name] = [piece] if piece else []
+
+    @property
+    def func_words(self) -> tuple[str, ...]:
+        return tuple(w for _, words in self.funcs for w in words)
+
+
+def _walk(f: _File) -> Iterator[tuple[Statement, _Env]]:
+    """Every statement in order with the bindings made before it.
+
+    C family: block scopes follow brace depth; a binding made inside a block
+    is forgotten when the block closes. Python: one scope per function (from
+    the AST when there is one). Branches are read in source order.
+    """
+    env = _Env()
+    if f.lang == "python":
+        yield from _walk_python(f, env)
+        return
+    depth = 0
+    for stmt in f.ctx.statements():
+        yield stmt, env
+        code = stmt.masked
+        m = _C_ASSIGN.match(code)
+        if m and not _CONTROL.match(code):
+            end = len(code.rstrip().rstrip(";"))
+            piece = _Piece(stmt, m.end(), max(end, m.end()))
+            declared = code.lstrip().split(None, 1)[0] in ("const", "let", "var", "val", "final")
+            env.bind(m.group(1), piece, m.group(2) == "+=", declared or m.group(2) == ":=")
+        else:
+            d = _C_DECL.match(code)
+            if d:
+                env.bind(d.group(1), None, False, True)
+        delta = code.count("{") - code.count("}")
+        new_depth = max(depth + delta, 0)
+        while len(env.scopes) - 1 > new_depth:
+            env.scopes.pop()
+        while len(env.scopes) - 1 < new_depth:
+            env.scopes.append({})
+        while env.funcs and env.funcs[-1][0] > new_depth:
+            env.funcs.pop()
+        if delta > 0 and _FUNC_HEAD.search(code) and not _CONTROL.match(code):
+            head = code.split("(", 1)[0]
+            env.funcs.append((new_depth, tuple(_WORD.findall(head))))
+        depth = new_depth
+
+
+def _python_functions(f: _File) -> list[tuple[int, int, str]]:
+    tree = _py_tree(f)
+    if tree is None:
+        return []
+    out = [
+        (n.lineno, n.end_lineno or n.lineno, n.name)
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    out.sort()
+    return out
+
+
+def _walk_python(f: _File, env: _Env) -> Iterator[tuple[Statement, _Env]]:
+    funcs = _python_functions(f)
+    scopes: dict[int, dict[str, list[_Piece]]] = {0: {}}
+    active: list[tuple[int, int, str]] = []
+    k = 0
+    for stmt in f.ctx.statements():
+        line = stmt.start_line
+        while active and active[-1][1] < line:
+            active.pop()
+        while k < len(funcs) and funcs[k][0] < line:
+            if funcs[k][1] >= line:
+                active.append(funcs[k])
+            k += 1
+        while active and active[-1][1] < line:
+            active.pop()
+        key = active[-1][0] if active else 0
+        env.scopes = [scopes.setdefault(key, {})]
+        env.funcs = [(0, (name,)) for _, _, name in active]
+        yield stmt, env
+        m = _PY_ASSIGN.match(stmt.masked)
+        if m:
+            piece = _Piece(stmt, m.end(), len(stmt.masked.rstrip()))
+            env.bind(m.group(1), piece, m.group(2) == "+=", False)
+
+
+def _binding_exprs(f: _File, pieces: list[_Piece]) -> list[_Expr]:
+    return [_expr(f, f.view(p.stmt), p.start, p.end) for p in pieces[:16]]
+
+
+# --- Python AST helpers --------------------------------------------------------------------------
+
+
+_LONE_CR = re.compile(r"\r(?!\n)")
+
+
+def _py_tree(f: _File) -> ast.Module | None:
+    """The new side's AST, or ``None`` when absent or its lines would not match Git's."""
+    tree = f.ctx.python_ast
+    if tree is None or _LONE_CR.search(f.source):
+        return None
+    return tree
+
+
+def _py_dotted(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    if isinstance(node, ast.Call):
+        inner = _py_dotted(node.func)
+        if inner is not None:
+            parts.append(inner + "()")
+            return ".".join(reversed(parts))
+    return None
+
+
+def _py_imports(tree: ast.Module) -> dict[str, str]:
+    """Local name to qualified name for every import in the module."""
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname:
+                    names[a.asname] = a.name
+                else:
+                    top = a.name.split(".", 1)[0]
+                    names.setdefault(top, top)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                names[a.asname or a.name] = f"{node.module}.{a.name}"
+    return names
+
+
+def _py_qual(func: ast.AST, imports: dict[str, str]) -> str | None:
+    dotted = _py_dotted(func)
+    if dotted is None:
+        return None
+    head, _, tail = dotted.partition(".")
+    resolved = imports.get(head, head)
+    return f"{resolved}.{tail}" if tail else resolved
+
+
+def _py_offset(f: _File, node: ast.AST) -> int:
+    line = getattr(node, "lineno", 1)
+    col = getattr(node, "col_offset", 0)
+    lines = f.ctx.lines
+    text = lines[line - 1] if 0 < line <= len(lines) else ""
+    chars = len(text.encode("utf-8", "surrogatepass")[:col].decode("utf-8", "ignore"))
+    if line == 1 and text.startswith("﻿"):
+        chars += 1
+    return f.ctx.line_index.line_start(line) + chars
+
+
+def _py_range(node: ast.AST) -> tuple[int, int]:
+    line = getattr(node, "lineno", 1)
+    return line, getattr(node, "end_lineno", None) or line
+
+
+def _py_hit(
+    f: _File, node: ast.AST, message: str, evidence: str, *also: ast.AST, weak: bool = False
+) -> Hit | None:
+    ranges = [_py_range(node), *(_py_range(n) for n in also)]
+    return f.hit(_py_offset(f, node), ranges, message, evidence, weak=weak)
+
+
+def _py_touches(f: _File, node: ast.AST) -> bool:
+    lo, hi = _py_range(node)
+    return f.first_changed(lo, hi) is not None
+
+
+def _py_str(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _py_arg(call: ast.Call, index: int, *names: str) -> ast.expr | None:
+    for kw in call.keywords:
+        if kw.arg in names:
+            return kw.value
+    if len(call.args) > index and not any(
+        isinstance(a, ast.Starred) for a in call.args[: index + 1]
+    ):
+        return call.args[index]
+    return None
+
+
+def _py_kw(call: ast.Call, name: str) -> ast.expr | None:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _py_is_const(node: ast.AST | None, value: object) -> bool:
+    return isinstance(node, ast.Constant) and node.value is value
+
+
+_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+_PyEnv = dict[str, list[ast.expr]]
+
+
+def _py_scoped_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _PyEnv]]:
+    """Every call with the simple-name bindings made before it in its scope.
+
+    A scope is the module, a function, a lambda or a class body. Assignments
+    are read in source order (branches are not told apart); ``x += y`` adds
+    ``y`` to ``x``'s values; any other binding of a name (loop targets,
+    ``with ... as``, tuple unpacking) forgets it.
+    """
+    pending: list[ast.AST] = [tree]
+    while pending:
+        scope = pending.pop()
+        events: list[tuple[tuple[int, int], int, ast.AST]] = []
+        targets: set[int] = set()
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, _SCOPE_NODES):
+                pending.append(node)
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                end = (node.end_lineno or node.lineno, node.end_col_offset or 0)
+                events.append((end, 1, node))
+                tgts = node.targets if isinstance(node, ast.Assign) else [node.target]
+                targets.update(id(t) for t in tgts if isinstance(t, ast.Name))
+            elif isinstance(node, ast.Call):
+                events.append(((node.lineno, node.col_offset), 0, node))
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                events.append(((node.lineno, node.col_offset), 2, node))
+        events.sort(key=lambda e: (e[0], e[1]))
+        env: _PyEnv = {}
+        for _, kind, node in events:
+            if kind == 0:
+                yield node, env  # type: ignore[misc]
+            elif kind == 2:
+                if id(node) not in targets:
+                    env.pop(node.id, None)  # type: ignore[attr-defined]
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        env[t.id] = [node.value]
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+                if isinstance(node.target, ast.Name) and node.value is not None:
+                    env[node.target.id] = [node.value]
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                name = node.target.id
+                if isinstance(node.op, ast.Add) and name in env:
+                    env[name] = [*env[name][:15], node.value]
+                else:
+                    env.pop(name, None)
+
+
+_PY_NUMERIC_CALLS = frozenset({"int", "float", "len", "bool", "abs", "round"})
+
+
+def _py_name_is_constant(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", name))
+
+
+def _py_literal(node: ast.AST, env: _PyEnv | None, depth: int = 0) -> bool:
+    """Is ``node`` built only from literals and constants?"""
+    if depth > 6:
+        return False
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.JoinedStr):
+        return all(
+            _py_safe_value(v.value, env, depth + 1)
+            for v in node.values
+            if isinstance(v, ast.FormattedValue)
+        )
+    if isinstance(node, ast.BinOp):
+        return _py_literal(node.left, env, depth + 1) and _py_literal(node.right, env, depth + 1)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return all(_py_literal(e, env, depth + 1) for e in node.elts)
+    if isinstance(node, ast.Name):
+        if _py_name_is_constant(node.id):
+            return True
+        values = env.get(node.id) if env is not None else None
+        return bool(values) and all(_py_literal(v, None, depth + 1) for v in values)
+    if isinstance(node, ast.Attribute):
+        return _py_name_is_constant(node.attr)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("format", "join")
+    ):
+        return _py_literal(node.func.value, env, depth + 1) and all(
+            _py_literal(a, env, depth + 1) for a in node.args
+        )
+    return False
+
+
+def _py_safe_value(node: ast.AST, env: _PyEnv | None, depth: int = 0) -> bool:
+    """A value that cannot inject: a literal, a constant, a number cast, placeholders."""
+    if _py_literal(node, env, depth):
+        return True
+    if isinstance(node, ast.Call):
+        name = _py_dotted(node.func) or ""
+        if name in _PY_NUMERIC_CALLS:
+            return True
+    if isinstance(node, ast.Name):
+        if "placeholder" in node.id.lower():
+            return True
+        values = env.get(node.id) if env is not None else None
+        if values and depth < 3 and all(_py_safe_value(v, None, depth + 1) for v in values):
+            return True
+    for sub in _bounded_walk(node, 200):
+        if (
+            isinstance(sub, ast.Constant)
+            and isinstance(sub.value, str)
+            and (sub.value.strip(" ,") in ("?", "%s") or re.fullmatch(r"\$\d{1,3}", sub.value))
+        ):
+            return True
+    return False
+
+
+def _bounded_walk(node: ast.AST, limit: int) -> Iterator[ast.AST]:
+    stack = [node]
+    seen = 0
+    while stack and seen < limit:
+        n = stack.pop()
+        seen += 1
+        yield n
+        stack.extend(ast.iter_child_nodes(n))
+
+
+def _py_add_parts(node: ast.AST, limit: int = 64) -> list[ast.expr]:
+    parts: list[ast.expr] = []
+    stack = [node]
+    while stack and len(parts) < limit:
+        n = stack.pop()
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            stack.append(n.right)
+            stack.append(n.left)
+        else:
+            parts.append(n)  # type: ignore[arg-type]
+    return parts
+
+
+def _py_text(node: ast.AST) -> str:
+    """Literal text of a string-ish expression (placeholders for values)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else " ? "
+            for v in node.values
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        if isinstance(node.op, ast.Mod):
+            return _py_text(node.left)
+        return " ".join(_py_text(p) for p in _py_add_parts(node))
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+    ):
+        return _py_text(node.func.value)
+    return ""
+
+
+def _py_built(node: ast.AST, env: _PyEnv | None, *, quote_safe: bool = False) -> str | None:
+    """How a non-literal value enters a string expression, or ``None``."""
+    if quote_safe and _py_quoted(node):
+        return None
+    if isinstance(node, ast.JoinedStr):
+        unsafe = [
+            v
+            for v in node.values
+            if isinstance(v, ast.FormattedValue) and not _py_safe_value(v.value, env)
+        ]
+        return "f-string" if unsafe else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = _py_add_parts(node)
+        if any(not _py_safe_value(p, env) for p in parts):
+            return "concatenation"
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        left = _py_str(node.left)
+        if left is not None and _STR_VERB.search(left) and not _py_safe_value(node.right, env):
+            return "%-formatting"
+        return None
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and _py_str(node.func.value) is not None
+    ):
+        values = [*node.args, *(k.value for k in node.keywords)]
+        return ".format()" if any(not _py_safe_value(v, env) for v in values) else None
+    return None
+
+
+def _py_quoted(node: ast.AST) -> bool:
+    """Does the expression quote its values for a shell (``shlex.quote``/``shlex.join``)?"""
+    for sub in _bounded_walk(node, 400):
+        if isinstance(sub, ast.Call):
+            name = _py_dotted(sub.func) or ""
+            if name.rsplit(".", 1)[-1] in ("quote", "join") and (
+                "shlex" in name or "pipes" in name or name in ("quote",)
+            ):
+                return True
+    return False
+
+
+def _py_value_kind(node: ast.AST, env: _PyEnv, *, quote_safe: bool) -> str | None:
+    """How a non-literal command or code value is built: shape, variable or call."""
+    if quote_safe and _py_quoted(node):
+        return None
+    built = _py_built(node, env, quote_safe=quote_safe)
+    if built is not None:
+        return built
+    if _py_literal(node, env):
+        return None
+    if isinstance(node, ast.Name):
+        values = env.get(node.id)
+        if values:
+            for v in values:
+                inner = _py_built(v, None, quote_safe=quote_safe)
+                if inner is not None:
+                    return f"{inner} via a variable"
+            if quote_safe and all(_py_quoted(v) for v in values):
+                return None
+        return "variable"
+    if isinstance(node, (ast.Attribute, ast.Subscript)):
+        return "variable"
+    if isinstance(node, ast.Call):
+        return "call result"
+    if isinstance(node, (ast.BinOp, ast.IfExp, ast.BoolOp)):
+        return "expression"
+    return None
+
+
+# --- Shared word lists ---------------------------------------------------------------------------
+
+
+_SECURITY_WORDS = frozenset(
+    {
+        "password",
+        "passwords",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "secret",
+        "secrets",
+        "token",
+        "tokens",
+        "nonce",
+        "salt",
+        "otp",
+        "totp",
+        "hotp",
+        "signature",
+        "sign",
+        "signing",
+        "signed",
+        "credential",
+        "credentials",
+        "apikey",
+        "session",
+        "sessionid",
+        "sid",
+        "csrf",
+        "xsrf",
+        "jwt",
+        "verifier",
+        "verification",
+        "reset",
+        "invite",
+        "magic",
+        "cookie",
+    }
+)
+_KEY_QUALIFIERS = frozenset(
+    {
+        "api",
+        "secret",
+        "private",
+        "encryption",
+        "encrypt",
+        "crypto",
+        "aes",
+        "hmac",
+        "signing",
+        "access",
+        "master",
+        "session",
+        "auth",
+    }
+)
+_CAMEL = re.compile(r"[A-Z]{2,}(?=[A-Z][a-z]|\b|_|\d)|[A-Z]?[a-z]{1,64}|[A-Z]{1,64}|\d{1,20}")
+
+
+def _words(identifier: str) -> list[str]:
+    return [w.lower() for w in _CAMEL.findall(identifier)]
+
+
+def _security_named(identifiers: list[str] | tuple[str, ...]) -> str | None:
+    """The secret word (token, password, key, nonce, session...) the first matching name holds."""
+    for ident in identifiers:
+        words = _words(ident)
+        for i, w in enumerate(words):
+            if w in _SECURITY_WORDS:
+                return w
+            if w == "key" and i > 0 and words[i - 1] in _KEY_QUALIFIERS:
+                return f"{words[i - 1]} key"
+    return None
+
+
+def _statement_names(f: _File, view: _View) -> list[str]:
+    """Identifiers in the statement's code plus short identifier-like string contents."""
+    names = _WORD.findall(view.code)
+    for span in view.strings:
+        content = f.content(span).strip()
+        if 0 < len(content) <= 40 and re.fullmatch(r"[\w.-]{1,40}", content):
+            names.append(content)
+    return names
+
+
+# --- Pattern tables ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Pat:
+    langs: frozenset[str]
+    regex: re.Pattern[str]
+    message: str
+    view: str = "code"
+    """``code`` (strings blanked) or ``text`` (comments blanked, strings kept)."""
+    requires: re.Pattern[str] | None = None
+    """Must also match the statement's text view."""
+    unless: re.Pattern[str] | None = None
+    """Must not match the statement's text view."""
+    file_has: tuple[str, ...] = ()
+    """The file must contain one of these substrings."""
+    file_lacks: tuple[str, ...] = ()
+    """The file must contain none of these substrings."""
+    extend: int = 0
+    """Characters of following code the match may reach into (block bodies)."""
+    check: Callable[[_File, _View, re.Match[str]], bool] | None = None
+    weak: bool = False
+    """Report at warning severity under an error rule."""
+
+
+def _scan(f: _File, pats: tuple[_Pat, ...]) -> Iterator[Hit]:
+    pats = tuple(p for p in pats if f.lang in p.langs)
+    if not pats:
+        return
+    pats = tuple(
+        p
+        for p in pats
+        if (not p.file_has or any(s in f.source for s in p.file_has))
+        and not any(s in f.source for s in p.file_lacks)
+    )
+    if not pats:
+        return
+    for stmt in f.statements():
+        candidates = [
+            p
+            for p in pats
+            if p.regex.search(
+                (stmt.masked + f.ctx.masked_code[stmt.end : stmt.end + p.extend])
+                if p.view == "code"
+                else stmt.text
+            )
+        ]
+        if not candidates:
+            continue
+        view = f.view(stmt)
+        for p in candidates:
+            subject = view.code if p.view == "code" else view.text
+            if p.extend:
+                subject = subject + f.ctx.masked_code[stmt.end : stmt.end + p.extend]
+            if p.requires is not None and not p.requires.search(view.text):
+                continue
+            if p.unless is not None and p.unless.search(view.text):
+                continue
+            for m in p.regex.finditer(subject):
+                if m.start() >= len(view.code):
+                    break
+                if p.view == "text" and not _code_start(view, m.start()):
+                    continue
+                if p.check is not None and not p.check(f, view, m):
+                    continue
+                hit = f.stmt_hit(view, m.start(), p.message, m.group(0), weak=p.weak)
+                if hit is not None:
+                    yield hit
+                break
+
+
+def _not_import(_f: _File, view: _View, _m: re.Match[str]) -> bool:
+    return not re.match(r"\s*import\b", view.code)
+
+
+# --- security/sql-interpolation ------------------------------------------------------------------
+
+
+_SQL_START = re.compile(
+    r"\A[\s(]{0,20}(?:select|insert|update|delete|replace|merge|with|upsert)\b", re.I
+)
+_SQL_STRUCT = re.compile(
+    r"\b(?:select\b.{0,2000}?\bfrom|insert\s+(?:or\s+\w{1,16}\s+|ignore\s+)?into|"
+    r"update\s+\S{1,128}\s+set|delete\s+from|replace\s+into|merge\s+into|with\s+\w{1,64}\s+as\s*\()\b",
+    re.I | re.S,
+)
+_SQL_UPPER = re.compile(
+    r"\b(?:SELECT\b.{0,2000}?\bFROM|INSERT\s+INTO|UPDATE\s+\S{1,128}\s+SET|DELETE\s+FROM|WHERE|"
+    r"ORDER\s+BY|GROUP\s+BY|HAVING|VALUES|LIMIT|OFFSET|JOIN|AND|OR|IN)\b",
+    re.S,
+)
+
+
+def _sql_shaped(text: str) -> bool:
+    """Does literal text read as SQL: a statement, or upper-case clause keywords?"""
+    if _SQL_START.search(text) and _SQL_STRUCT.search(text):
+        return True
+    return (
+        bool(_SQL_UPPER.search(text))
+        and not text.isupper()
+        and bool(re.search(r"[=<>(?:]|\bFROM\b", text))
+    )
+
+
+_SQL_SINKS = {
+    "python": re.compile(
+        r"(?:\.\s*(execute|executemany|executescript|raw|read_sql|read_sql_query|exec_driver_sql)"
+        r"|(?<![\w.])(text|RawSQL|read_sql|read_sql_query))\s*\("
+    ),
+    "javascript": re.compile(
+        r"\.\s*(query|execute|exec|raw|prepare|run|all|get|each|unsafe|\$queryRawUnsafe|"
+        r"\$executeRawUnsafe|queryRawUnsafe|executeRawUnsafe|whereRaw|orderByRaw|havingRaw|"
+        r"joinRaw|fromRaw|selectRaw)\s*\("
+    ),
+    "go": re.compile(
+        r"\.\s*(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext|Prepare|"
+        r"PrepareContext|Raw|Select|Get|MustExec|Queryx|QueryRowx|NamedExec|NamedQuery)\s*\("
+    ),
+    "java": re.compile(
+        r"\.\s*(executeQuery|executeUpdate|executeLargeUpdate|execute|addBatch|prepareStatement|"
+        r"prepareCall|createQuery|createNativeQuery|createSQLQuery|query|queryForObject|"
+        r"queryForList|queryForMap|queryForRowSet|queryForStream|update|batchUpdate|rawQuery|"
+        r"execSQL)\s*\("
+    ),
+}
+_SQL_SINKS["typescript"] = _SQL_SINKS["javascript"]
+_SQL_SINKS["kotlin"] = _SQL_SINKS["java"]
+
+
+def _sql_expr_kind(e: _Expr) -> tuple[str, bool] | None:
+    """``(kind, identifier_only)`` when ``e`` is SQL built from non-literal values."""
+    kind = _kind(e)
+    if kind not in _BUILT or not _sql_shaped(e.literal):
+        return None
+    if kind in ("%-formatting", ".format()", "format call"):
+        contexts = _format_contexts(e.literal)
+    else:
+        contexts = e.contexts
+    return kind, _identifier_only(contexts)
+
+
+def _sql_text(f: _File) -> Iterator[Hit]:
+    sink = _SQL_SINKS[f.lang]
+    for stmt, env in _walk(f):
+        for m in sink.finditer(stmt.masked):
+            name = m.group(1) or m.group(2)
+            view = f.view(stmt)
+            parsed = _call_args(f, view, m.end() - 1)
+            if parsed is None:
+                continue
+            for a, b in parsed[1]:
+                e = _expr(f, view, a, b)
+                found = _sql_expr_kind(e)
+                extra: list[tuple[int, int]] = []
+                if found is None and _SIMPLE_PATH.match(e.rest) and f.lang != "python":
+                    pieces = env.lookup(e.rest.strip())
+                    if pieces:
+                        found = _sql_binding_kind(f, pieces)
+                        extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
+                if found is None:
+                    continue
+                hit = _sql_hit(
+                    f,
+                    stmt.start + m.start(1 if m.group(1) else 2),
+                    [(stmt.start_line, stmt.end_line), *extra],
+                    name,
+                    *found,
+                )
+                if hit is not None:
+                    yield hit
+                break
+
+
+def _sql_hit(
+    f: _File, offset: int, ranges: list[tuple[int, int]], name: str, kind: str, identifier: bool
+) -> Hit | None:
+    if identifier:
+        return f.hit(
+            offset,
+            ranges,
+            f"Table or schema name built by {kind} reaches {name}()",
+            f"{name}({kind}, identifier)",
+            weak=True,
+        )
+    return f.hit(offset, ranges, f"SQL built by {kind} reaches {name}()", f"{name}({kind})")
+
+
+def _sql_binding_kind(f: _File, pieces: list[_Piece]) -> tuple[str, bool] | None:
+    exprs = _binding_exprs(f, pieces)
+    found = [k for k in map(_sql_expr_kind, exprs) if k is not None]
+    if found:
+        return f"{found[0][0]} via a variable", all(ident for _, ident in found)
+    if any(_sql_shaped(e.literal) for e in exprs):
+        added = [e for e in exprs[1:] if _kind(e) in _BUILT]
+        if added:
+            contexts = [c for e in added for c in e.contexts]
+            return "concatenation via a variable", _identifier_only(contexts)
+    return None
+
+
+_PY_SQL_ATTRS = frozenset(
+    {
+        "execute",
+        "executemany",
+        "executescript",
+        "raw",
+        "read_sql",
+        "read_sql_query",
+        "exec_driver_sql",
+        "text",
+    }
+)
+_PY_SQL_FUNCS = frozenset({"text", "RawSQL", "read_sql", "read_sql_query"})
+
+
+def _py_sql_kind(node: ast.AST, env: _PyEnv, depth: int = 0) -> tuple[str, bool] | None:
+    """``(kind, identifier_only)`` when ``node`` is SQL built from non-literal values."""
+    built = _py_built(node, env)
+    if built is not None:
+        if not _sql_shaped(_py_text(node)):
+            return None
+        return built, _identifier_only(_py_contexts(node, env))
+    if isinstance(node, ast.Name) and depth < 2:
+        values = env.get(node.id) or []
+        for v in values:
+            inner = _py_sql_kind(v, env, depth + 1)
+            if inner is not None:
+                kind = (
+                    inner[0]
+                    if inner[0].endswith("via a variable")
+                    else f"{inner[0]} via a variable"
+                )
+                return kind, inner[1]
+        if len(values) > 1 and _sql_shaped(_py_text(values[0])):
+            added = [v for v in values[1:] if not _py_safe_value(v, env)]
+            if added:
+                contexts = [
+                    c for v in added for c in _py_contexts(v, env, prefix=_py_text(values[0]))
+                ]
+                return "concatenation via a variable", _identifier_only(contexts)
+    return None
+
+
+def _py_contexts(node: ast.AST, env: _PyEnv, prefix: str = "") -> list[str]:
+    """The literal text right before each non-literal value of a string expression."""
+    contexts: list[str] = []
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        return _format_contexts(_py_text(node.left))
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+    ):
+        return _format_contexts(_py_text(node.func.value))
+    seen = prefix
+    parts = _py_add_parts(node) if isinstance(node, ast.BinOp) else [node]
+    for part in parts:
+        if isinstance(part, ast.Constant) and isinstance(part.value, str):
+            seen += part.value
+        elif isinstance(part, ast.JoinedStr):
+            for v in part.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    seen += v.value
+                elif isinstance(v, ast.FormattedValue) and not _py_safe_value(v.value, env):
+                    contexts.append(_context(seen))
+        elif not _py_safe_value(part, env):
+            contexts.append(_context(seen))
+    return contexts
+
+
+def _sql_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    for call, env in _py_scoped_calls(tree):
+        func = call.func
+        if isinstance(func, ast.Attribute) and func.attr in _PY_SQL_ATTRS:
+            name = func.attr
+        elif isinstance(func, ast.Name) and func.id in _PY_SQL_FUNCS:
+            name = func.id
+        else:
+            continue
+        arg = _py_arg(call, 0, "sql", "query", "statement", "stmt", "operation")
+        if arg is None:
+            continue
+        found = _py_sql_kind(arg, env)
+        if found is None:
+            continue
+        also: list[ast.AST] = []
+        if isinstance(arg, ast.Name):
+            also = list(env.get(arg.id, ()))
+        ranges = [_py_range(call), *(_py_range(n) for n in also)]
+        hit = _sql_hit(f, _py_offset(f, call), ranges, name, *found)
+        if hit is not None:
+            yield hit
+
+
+@rule(
+    id="security/sql-interpolation",
+    severity="error",
+    title="SQL built by string interpolation",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "Values interpolated or concatenated into SQL text become part of the statement, so a "
+        "crafted value can change what the query does (SQL injection)."
+    ),
+    hint="Pass values as query parameters (placeholders) or use the query builder.",
+    tags={"security", "cwe-89"},
+)
+def sql_interpolation(ctx: FileContext) -> Iterator[Hit]:
+    """SQL-shaped text built from non-literal values reaches an execute or query call.
+
+    Shapes: f-strings, template literals and Kotlin templates with a value,
+    ``+`` with a non-literal operand, ``%`` / ``.format()`` / ``String.format``
+    / ``fmt.Sprintf`` with a ``%s``-style verb or ``{}`` field, either as the
+    call's argument or through a variable assigned (or ``+=``-extended) earlier
+    in the same scope. Sinks: ``execute``/``executemany``/``raw``/``text()``/
+    ``read_sql`` (Python), ``query``/``execute``/``raw``/``prepare``/``*RawUnsafe``
+    (JS/TS), ``Exec``/``Query``/``QueryRow``/``Prepare`` and their ``Context``
+    forms (Go), ``executeQuery``/``prepareStatement``/``createQuery``/
+    ``createNativeQuery``/JdbcTemplate methods (Java/Kotlin).
+
+    Ignores: parameterised calls (the SQL itself constant), tagged templates
+    (``sql`...```, Prisma ``$queryRaw``), query builders, constant strings,
+    upper-case constants and numeric casts (``int(x)``) as values, generated
+    placeholder lists (``",".join("?" * n)``, names containing
+    ``placeholder``), ``%d``-only formatting, text that does not read as SQL,
+    and ``StringBuilder`` chains.
+    """
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _sql_python(f, tree)
+            return
+    yield from _sql_text(f)
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/shell-injection --------------------------------------------------------------------
+
+
+_SHELLS = frozenset(
+    {
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "/bin/sh",
+        "/bin/bash",
+        "/usr/bin/bash",
+        "/bin/zsh",
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "pwsh",
+    }
+)
+_SHELL_FLAG = re.compile(r"\A(?:-[a-z]{0,4}c|/c|-Command)\Z")
+_PY_SHELL_ALWAYS = frozenset(
+    {
+        "os.system",
+        "os.popen",
+        "commands.getoutput",
+        "commands.getstatusoutput",
+        "subprocess.getoutput",
+        "subprocess.getstatusoutput",
+        "asyncio.create_subprocess_shell",
+        "platform.popen",
+    }
+)
+_PY_SUBPROCESS = frozenset(
+    {
+        "subprocess.run",
+        "subprocess.call",
+        "subprocess.check_call",
+        "subprocess.check_output",
+        "subprocess.Popen",
+    }
+)
+_QUOTED_TEXT = re.compile(
+    r"\b(?:shlex\.(?:quote|join)|pipes\.quote|escapeshellarg|shellescape|shell-quote|shellQuote|quote)\s*\("
+)
+
+
+def _py_shell_list(node: ast.AST, env: _PyEnv) -> str | None:
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return None
+    elts = node.elts
+    for i in range(len(elts) - 2):
+        shell, flag = _py_str(elts[i]), _py_str(elts[i + 1])
+        if shell in _SHELLS and flag is not None and _SHELL_FLAG.match(flag):
+            kind = _py_value_kind(elts[i + 2], env, quote_safe=True)
+            if kind is not None:
+                return kind
+    return None
+
+
+def _shell_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    for call, env in _py_scoped_calls(tree):
+        qual = _py_qual(call.func, imports) or ""
+        if qual in _PY_SHELL_ALWAYS:
+            cmd = _py_arg(call, 0, "cmd", "command")
+            kind = None if cmd is None else _py_value_kind(cmd, env, quote_safe=True)
+        elif qual in _PY_SUBPROCESS:
+            cmd = _py_arg(call, 0, "args")
+            if cmd is None:
+                continue
+            shell = _py_kw(call, "shell")
+            if (
+                isinstance(shell, ast.Constant)
+                and shell.value is True
+                and not isinstance(cmd, (ast.List, ast.Tuple))
+            ):
+                kind = _py_value_kind(cmd, env, quote_safe=True)
+            else:
+                kind = _py_shell_list(cmd, env)
+        else:
+            continue
+        if kind is None:
+            continue
+        name = qual.rsplit(".", 1)[-1]
+        hit = _py_hit(f, call, f"Shell command built by {kind} reaches {name}()", f"{name}({kind})")
+        if hit is not None:
+            yield hit
+
+
+_SHELL_TEXT: dict[str, re.Pattern[str]] = {
+    "python": re.compile(
+        r"\b(?:(os\.system|os\.popen|subprocess\.getoutput|subprocess\.getstatusoutput|"
+        r"commands\.getoutput|asyncio\.create_subprocess_shell)|"
+        r"(subprocess\.(?:run|call|check_call|check_output|Popen)))\s*\("
+    ),
+    "javascript": re.compile(
+        r"(?:\b(?:child_process|childProcess|cp|shell)\s*\.\s*(exec|execSync)|(?<![\w$.])(exec|execSync)"
+        r"|(?<![\w$])(spawn|spawnSync|execFile|execFileSync))\s*\("
+    ),
+    "go": re.compile(r"\bexec\.(Command|CommandContext)\s*\("),
+    "java": re.compile(
+        r"(?:Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*(exec)|(?<![\w.])(?:new\s+)?(ProcessBuilder))\s*\("
+    ),
+}
+_SHELL_TEXT["typescript"] = _SHELL_TEXT["javascript"]
+_SHELL_TEXT["kotlin"] = _SHELL_TEXT["java"]
+_SHELL_KINDS = _BUILT | {"variable"}
+
+
+def _shell_c_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | None:
+    """Kind of a non-literal command value at ``view.code[a:b]`` (C family, Python text)."""
+    if _QUOTED_TEXT.search(view.code[a:b]):
+        return None
+    e = _expr(f, view, a, b)
+    kind = _kind(e)
+    if kind == "variable":
+        if f.lang == "python":
+            return None  # no AST: a variable's value is unknown
+        pieces = env.lookup(e.rest.strip())
+        if pieces:
+            exprs = _binding_exprs(f, pieces)
+            built = [k for k in map(_kind, exprs) if k is not None]
+            if not built:
+                return None
+            quoted = all(_QUOTED_TEXT.search(f.view(p.stmt).code[p.start : p.end]) for p in pieces)
+            return None if quoted else f"{built[0]} via a variable"
+        return "variable"
+    return kind if kind in _SHELL_KINDS else None
+
+
+def _shell_flag_arg(f: _File, view: _View, lo: int, hi: int) -> tuple[int, int] | None:
+    """The element after a literal ``sh``/``bash`` and ``-c`` inside ``view.code[lo:hi]``."""
+    base = view.stmt.start
+    spans = [s for s in view.strings if lo <= s.start - base and s.end - base <= hi]
+    for first, second in itertools.pairwise(spans):
+        if f.content(first) in _SHELLS and _SHELL_FLAG.match(f.content(second)):
+            between = view.code[first.end - base : second.start - base]
+            if between.strip() != ",":
+                continue
+            j = second.end - base
+            rest = view.code[j:hi]
+            k = len(rest) - len(rest.lstrip())
+            if rest[k : k + 1] != ",":
+                continue
+            start = j + k + 1
+            depth = 0
+            for i in range(start, hi):
+                c = view.code[i]
+                if c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    if depth == 0:
+                        return start, i
+                    depth -= 1
+                elif c == "," and depth == 0:
+                    return start, i
+            return start, hi
+    return None
+
+
+_CP_IMPORT = re.compile(
+    r"\{([^{}]{0,400})\}\s*(?:=\s*require\s*\(\s*[\"'`](?:node:)?child_process[\"'`]|"
+    r"from\s+[\"'`](?:node:)?child_process[\"'`])"
+)
+_CP_ALIAS = re.compile(
+    r"\b(exec|execSync)\s*=\s*(?:\w{1,32}\.)?(?:promisify\s*\(\s*)?(?:require\s*\(\s*[\"'`]"
+    r"(?:node:)?child_process[\"'`]\s*\)|child_process|childProcess|cp)\s*\.\s*(?:exec|execSync)\b"
+)
+
+_CP_PROMISIFY = re.compile(
+    r"\b(exec|execSync)\s*=\s*(?:\w{1,32}\.)?promisify\s*\(\s*\w{1,32}\s*\.\s*exec\b"
+)
+
+
+def _child_process_names(f: _File) -> frozenset[str]:
+    """``exec``/``execSync`` imported from ``child_process`` under their own names."""
+    if "child_process" not in f.source:
+        return frozenset()
+    names: set[str] = set()
+    src = f.source
+    pos = src.find("child_process")
+    windows = 0
+    while pos >= 0 and windows < 200:
+        window = src[max(0, pos - 600) : pos + 40]
+        for m in _CP_IMPORT.finditer(window):
+            for part in m.group(1).split(","):
+                name = part.strip().split(":")[0].strip()
+                if name in ("exec", "execSync"):
+                    names.add(name)
+        names.update(m.group(1) for m in _CP_ALIAS.finditer(window))
+        pos = src.find("child_process", pos + 1)
+        windows += 1
+    pos = src.find("promisify")
+    while pos >= 0 and windows < 400:
+        window = src[max(0, pos - 80) : pos + 80]
+        names.update(m.group(1) for m in _CP_PROMISIFY.finditer(window))
+        pos = src.find("promisify", pos + 1)
+        windows += 1
+    return frozenset(names)
+
+
+def _shell_text(f: _File) -> Iterator[Hit]:
+    sink = _SHELL_TEXT[f.lang]
+    bare = _child_process_names(f) if f.lang in _JS else frozenset()
+    for stmt, env in _walk(f):
+        if not f.touched(stmt):
+            continue
+        view = f.view(stmt)
+        for m in sink.finditer(stmt.masked):
+            group = next(i for i in range(1, (m.lastindex or 1) + 1) if m.group(i))
+            name = m.group(group)
+            parsed = _call_args(f, view, m.end() - 1)
+            if parsed is None:
+                continue
+            close, args = parsed
+            if not args:
+                continue
+            kind: str | None = None
+            target = args[0]
+            if f.lang in _JS:
+                if group == 2 and (
+                    name not in bare or re.match(r"\s*[{:]", view.code[close + 1 :])
+                ):
+                    continue  # not child_process, or a method definition
+                if group == 3:
+                    inner = _shell_flag_arg(f, view, m.end(), close)
+                    if inner is not None:
+                        kind = _shell_c_kind(f, view, env, *inner)
+                    elif re.search(r"\bshell\s*:\s*true\b", view.code[m.end() : close]):
+                        kind = _shell_c_kind(f, view, env, *target)
+                else:
+                    kind = _shell_c_kind(f, view, env, *target)
+            elif f.lang == "python":
+                if group != 2:
+                    kind = _shell_c_kind(f, view, env, *target)
+                elif re.search(r"\bshell\s*=\s*True\b", view.code[m.end() : close]):
+                    if view.code[target[0] : target[1]].lstrip()[:1] not in "[(":
+                        kind = _shell_c_kind(f, view, env, *target)
+                else:
+                    inner = _shell_flag_arg(f, view, m.end(), close)
+                    if inner is not None:
+                        kind = _shell_c_kind(f, view, env, *inner)
+            else:
+                inner = _shell_flag_arg(f, view, m.end(), close)
+                if inner is not None:
+                    kind = _shell_c_kind(f, view, env, *inner)
+                elif name == "exec" and not view.code[target[0] : target[1]].lstrip().startswith(
+                    "new"
+                ):
+                    kind = _shell_c_kind(f, view, env, *target)
+            if kind is None:
+                continue
+            hit = f.stmt_hit(
+                view,
+                m.start(group),
+                f"Shell command built by {kind} reaches {name}()",
+                f"{name}({kind})",
+            )
+            if hit is not None:
+                yield hit
+            break
+
+
+@rule(
+    id="security/shell-injection",
+    severity="error",
+    title="Shell command built from non-literal values",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "A command line handed to a shell is parsed again, so a value inserted into it can add "
+        "arguments or whole commands (command injection)."
+    ),
+    hint="Pass an argument list without a shell, or quote every value (shlex.quote).",
+    tags={"security", "cwe-78"},
+)
+def shell_injection(ctx: FileContext) -> Iterator[Hit]:
+    """A non-literal command line reaches a shell.
+
+    Sinks: ``os.system``, ``os.popen``, ``subprocess.getoutput``,
+    ``asyncio.create_subprocess_shell`` and ``subprocess.*(..., shell=True)``
+    (Python); ``child_process.exec``/``execSync`` and ``spawn``/``execFile``
+    with ``shell: true`` (JS/TS); ``Runtime.getRuntime().exec(String)``
+    (Java/Kotlin); and in every language an argument list that runs
+    ``sh``/``bash``/``cmd`` with ``-c`` followed by a non-literal command.
+    Non-literal: an f-string or template with a value, concatenation, ``%`` or
+    ``.format()`` with a string field, or a variable (with the AST, a variable
+    or call result whose value is not a literal).
+
+    Ignores: literal commands and upper-case constants, argument lists
+    without a shell (``subprocess.run(["git", ref])``, ``exec.Command(name,
+    arg)``, ``execFile``), values passed through ``shlex.quote``/``shlex.join``,
+    ``%d``-only formatting, ``RegExp.prototype.exec``, bare ``exec`` in files
+    that do not use ``child_process``, and (without a Python AST) variables.
+    """
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _shell_python(f, tree)
+            return
+    yield from _shell_text(f)
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/eval -------------------------------------------------------------------------------
+
+
+def _py_shadowed(tree: ast.Module, names: frozenset[str]) -> frozenset[str]:
+    """Builtin names the module rebinds (defines, imports or assigns at top level)."""
+    found: set[str] = set()
+    for node in tree.body:
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name in names
+        ):
+            found.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            found.update(a.asname or a.name for a in node.names if (a.asname or a.name) in names)
+        elif isinstance(node, ast.Assign):
+            found.update(t.id for t in node.targets if isinstance(t, ast.Name) and t.id in names)
+    return frozenset(found)
+
+
+_PY_EVAL = frozenset({"eval", "exec"})
+
+
+def _eval_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    live = _PY_EVAL - _py_shadowed(tree, _PY_EVAL)
+    for call, env in _py_scoped_calls(tree):
+        if not isinstance(call.func, ast.Name) or call.func.id not in live:
+            continue
+        arg = _py_arg(call, 0, "source")
+        if arg is None:
+            continue
+        kind = _py_value_kind(arg, env, quote_safe=False)
+        if kind is None:
+            continue
+        name = call.func.id
+        hit = _py_hit(f, call, f"{name}() runs code built by {kind}", f"{name}({kind})")
+        if hit is not None:
+            yield hit
+
+
+_EVAL_TEXT = {
+    "python": re.compile(r"(?<![\w.])(eval|exec)\s*\("),
+    "javascript": re.compile(r"(?<![\w$.])(eval|(?:new\s+)?Function)\s*\("),
+}
+_EVAL_TEXT["typescript"] = _EVAL_TEXT["javascript"]
+
+
+def _eval_text(f: _File) -> Iterator[Hit]:
+    sink = _EVAL_TEXT.get(f.lang)
+    if sink is None:
+        return
+    for stmt, env in _walk(f):
+        if not f.touched(stmt):
+            continue
+        view = f.view(stmt)
+        for m in sink.finditer(stmt.masked):
+            before = stmt.masked[: m.start()].rstrip()
+            if re.search(r"\b(?:def|function|fun|func|async|get|set|static)\Z", before):
+                continue
+            parsed = _call_args(f, view, m.end() - 1)
+            if parsed is None:
+                continue
+            close, args = parsed
+            if not args or re.match(r"\s*[{:]", view.code[close + 1 :]):
+                continue  # a method definition (JS/TS)
+            name = m.group(1).replace("new", "").strip()
+            a, b = args[-1] if name == "Function" else args[0]
+            e = _expr(f, view, a, b)
+            kind = _kind(e)
+            if kind == "variable":
+                if f.lang == "python":
+                    continue
+                pieces = env.lookup(e.rest.strip())
+                if (
+                    pieces is not None
+                    and pieces
+                    and all(_kind(x) is None for x in _binding_exprs(f, pieces))
+                ):
+                    continue
+            elif kind not in _BUILT:
+                continue
+            hit = f.stmt_hit(
+                view, m.start(), f"{name}() runs code built by {kind}", f"{name}({kind})"
+            )
+            if hit is not None:
+                yield hit
+            break
+
+
+@rule(
+    id="security/eval",
+    severity="error",
+    title="eval of a non-literal value",
+    languages=_PY | _JS,
+    classes=_CLASSES,
+    rationale="Code built from data and then evaluated runs whatever that data says.",
+    hint="Parse the data instead (json.loads, ast.literal_eval, a lookup table).",
+    tags={"security", "cwe-95"},
+)
+def eval_(ctx: FileContext) -> Iterator[Hit]:
+    """The builtin ``eval``/``exec`` (Python) or ``eval``/``Function`` (JS/TS) gets a non-literal.
+
+    Only bare calls of the builtins count. Ignores: ``ast.literal_eval``,
+    attribute calls (``model.eval()``, ``vm.runInContext``, ``engine.eval``,
+    ``window.eval``), literal and upper-case constant arguments, variables
+    whose every assignment in scope is a literal, method definitions named
+    ``eval``, and modules that define or import their own ``eval``/``exec``.
+    Without a Python AST, variables are not reported.
+    """
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _eval_python(f, tree)
+            return
+    yield from _eval_text(f)
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/unsafe-deserialization -------------------------------------------------------------
+
+_PY_UNPICKLE = frozenset(
+    {
+        "pickle.load",
+        "pickle.loads",
+        "pickle.Unpickler",
+        "cPickle.load",
+        "cPickle.loads",
+        "cPickle.Unpickler",
+        "_pickle.load",
+        "_pickle.loads",
+        "_pickle.Unpickler",
+        "marshal.load",
+        "marshal.loads",
+        "yaml.unsafe_load",
+        "yaml.unsafe_load_all",
+    }
+)
+_PY_WEAK_DESER = frozenset(
+    {
+        "dill.load",
+        "dill.loads",
+        "cloudpickle.load",
+        "cloudpickle.loads",
+        "joblib.load",
+        "pandas.read_pickle",
+        "torch.load",
+        "shelve.open",
+        "jsonpickle.decode",
+        "jsonpickle.loads",
+    }
+)
+_YAML_SAFE = frozenset({"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"})
+_YAML_UNSAFE = frozenset({"Loader", "UnsafeLoader", "CLoader", "CUnsafeLoader"})
+
+
+def _py_roundtrip(arg: ast.AST | None) -> bool:
+    if isinstance(arg, ast.Constant):
+        return True
+    if isinstance(arg, ast.Call):
+        name = _py_dotted(arg.func) or ""
+        return name.endswith(("dumps", "dump"))
+    return False
+
+
+def _deser_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+            continue
+        qual = _py_qual(node.func, imports) or ""
+        if qual in _PY_UNPICKLE:
+            if _py_roundtrip(_py_arg(node, 0, "file", "data", "stream")):
+                continue
+            hit = _py_hit(f, node, f"{qual}() can run code while it reads untrusted data", qual)
+        elif qual in ("yaml.load", "yaml.load_all"):
+            loader = _py_arg(node, 1, "Loader")
+            loader_name = None if loader is None else (_py_dotted(loader) or "").rsplit(".", 1)[-1]
+            if loader_name is None or loader_name in _YAML_UNSAFE:
+                hit = _py_hit(
+                    f, node, f"{qual}() without a safe loader can construct any object", qual
+                )
+            elif loader_name == "FullLoader":
+                hit = _py_hit(
+                    f, node, f"{qual}() with FullLoader constructs Python objects", qual, weak=True
+                )
+            else:
+                continue
+        elif qual in _PY_WEAK_DESER or (
+            qual == "numpy.load" and _py_is_const(_py_kw(node, "allow_pickle"), True)
+        ):
+            if qual == "torch.load" and _py_is_const(_py_kw(node, "weights_only"), True):
+                continue
+            hit = _py_hit(f, node, f"{qual}() unpickles its input", qual, weak=True)
+        else:
+            continue
+        if hit is not None:
+            yield hit
+
+
+_DESER_PATS = (
+    _Pat(
+        _PY,
+        re.compile(
+            r"\b(?:c?[Pp]ickle|_pickle|marshal)\.(?:loads?|Unpickler)\s*\(|\byaml\.unsafe_load(?:_all)?\s*\("
+        ),
+        "Deserializer that can run code while it reads untrusted data",
+        unless=re.compile(r"\bdumps?\s*\("),
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\byaml\.load(?:_all)?\s*\("),
+        "yaml.load() without a safe loader can construct any object",
+        unless=re.compile(
+            r"Loader\s*=\s*(?:yaml\.)?(?!(?:C?Unsafe)?C?Loader\b)\w|SafeLoader|BaseLoader"
+        ),
+    ),
+    _Pat(
+        frozenset({"java"}),
+        re.compile(r"\bnew\s+ObjectInputStream\s*\("),
+        "ObjectInputStream deserializes any class on the classpath",
+        unless=re.compile(r"\bnew\s+ObjectInputStream\s*\([^;]{0,400}\)\s*\{"),
+        file_lacks=("ObjectInputFilter", "setObjectInputFilter"),
+    ),
+    _Pat(
+        frozenset({"kotlin"}),
+        re.compile(r"(?<![\w.:])(?<!:\s)ObjectInputStream\s*\("),
+        "ObjectInputStream deserializes any class on the classpath",
+        unless=re.compile(r"\bclass\b|:\s*ObjectInputStream\s*\(|\bobject\s*:"),
+        file_lacks=("ObjectInputFilter", "setObjectInputFilter"),
+        check=_not_import,
+    ),
+)
+
+_WEAK_DESER_PATS = (
+    _Pat(
+        _JVM,
+        re.compile(r"\bnew\s+XMLDecoder\s*\(|(?<![\w.])XMLDecoder\s*\(|\.fromXML\s*\("),
+        "XMLDecoder and XStream build arbitrary objects",
+        check=_not_import,
+        weak=True,
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"(?<![\w$.])unserialize\s*\(|\bserialize\s*\.\s*unserialize\s*\("),
+        "node-serialize unserialize() evaluates functions in its input",
+        file_has=("node-serialize",),
+        weak=True,
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\b(?:dill|cloudpickle|jsonpickle)\.(?:loads?|decode)\s*\(|\b(?:joblib|torch)\.load\s*\(|\bpd\.read_pickle\s*\(|\bshelve\.open\s*\("
+        ),
+        "Loader that unpickles its input",
+        weak=True,
+    ),
+)
+
+
+@rule(
+    id="security/unsafe-deserialization",
+    severity="error",
+    title="Unsafe deserialization",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "Formats that rebuild arbitrary objects (pickle, marshal, full YAML tags, Java "
+        "serialization) run code chosen by whoever wrote the data."
+    ),
+    hint="Use a data-only format (JSON, yaml.safe_load) or restrict the classes that may load.",
+    tags={"security", "cwe-502"},
+)
+def unsafe_deserialization(ctx: FileContext) -> Iterator[Hit]:
+    """Deserializers that can construct arbitrary objects.
+
+    Error: ``pickle``/``cPickle``/``_pickle``/``marshal`` ``load``/``loads``/
+    ``Unpickler``, ``yaml.unsafe_load`` and ``yaml.load``/``load_all`` with no
+    loader or an unsafe one (``Loader``, ``UnsafeLoader``, ``CLoader``), Java
+    ``new ObjectInputStream`` and Kotlin ``ObjectInputStream(...)``.
+    Warning: ``yaml.load`` with ``FullLoader``, ``dill``/``cloudpickle``/
+    ``joblib``/``torch.load`` (without ``weights_only=True``)/
+    ``pandas.read_pickle``/``shelve``/``jsonpickle``, ``numpy.load`` with
+    ``allow_pickle=True``, ``XMLDecoder``/XStream ``fromXML`` and
+    ``node-serialize``.
+
+    Ignores: safe YAML loaders (``SafeLoader``, ``CSafeLoader``,
+    ``BaseLoader``) and custom loader names, pickle round trips
+    (``loads(dumps(x))``) and literal bytes, ``ObjectInputStream`` subclasses
+    and anonymous subclasses (they override ``resolveClass``), and Java files
+    that install an ``ObjectInputFilter``.
+    """
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _deser_python(f, tree)
+            return
+    yield from _scan(f, _DESER_PATS + _WEAK_DESER_PATS)
+
+
+# --- security/tls-verification-disabled ----------------------------------------------------------
+
+_HTTP_ATTRS = frozenset(
+    {
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "request",
+        "send",
+        "stream",
+        "Client",
+        "AsyncClient",
+        "Session",
+        "ClientSession",
+        "TCPConnector",
+        "urlopen",
+        "PoolManager",
+        "ProxyManager",
+        "client",
+        "resource",
+        "ws_connect",
+        "HTTPAdapter",
+        "fetch",
+    }
+)
+_HTTP_ROOTS = (
+    "requests",
+    "httpx",
+    "aiohttp",
+    "urllib3",
+    "boto3",
+    "botocore",
+    "grequests",
+    "niquests",
+)
+
+
+def _py_http_call(call: ast.Call, imports: dict[str, str]) -> bool:
+    qual = _py_qual(call.func, imports) or ""
+    if qual.split(".", 1)[0] in ("jwt", "jose", "jws"):
+        return False
+    if qual.split(".", 1)[0] in _HTTP_ROOTS:
+        return True
+    return isinstance(call.func, ast.Attribute) and call.func.attr in _HTTP_ATTRS
+
+
+def _tls_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    http_module = any(v.split(".", 1)[0] in _HTTP_ROOTS for v in imports.values())
+    for node in ast.walk(tree):
+        if not _py_touches(f, node):
+            continue
+        found: tuple[ast.AST, str] | None = None
+        weak = False
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg in ("verify", "verify_ssl") and _py_is_const(kw.value, False):
+                    if _py_http_call(node, imports):
+                        found = (kw, f"{kw.arg}=False")
+                elif kw.arg == "ssl" and _py_is_const(kw.value, False):
+                    qual = _py_qual(node.func, imports) or ""
+                    if qual.startswith("aiohttp") or (
+                        isinstance(node.func, ast.Attribute) and node.func.attr in _HTTP_ATTRS
+                    ):
+                        found = (kw, "ssl=False")
+                elif kw.arg == "cert_reqs":
+                    v = kw.value
+                    if (isinstance(v, ast.Attribute) and v.attr == "CERT_NONE") or _py_str(v) in (
+                        "CERT_NONE",
+                        "none",
+                    ):
+                        found = (kw, "cert_reqs=CERT_NONE")
+        elif isinstance(node, ast.Attribute) and node.attr == "_create_unverified_context":
+            found = (node, "ssl._create_unverified_context")
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            t = node.targets[0]
+            if isinstance(t, ast.Attribute):
+                if t.attr == "check_hostname" and _py_is_const(node.value, False):
+                    found = (node, "check_hostname = False")
+                    weak = True
+                elif (
+                    t.attr == "verify_mode"
+                    and isinstance(node.value, ast.Attribute)
+                    and node.value.attr == "CERT_NONE"
+                ):
+                    found = (node, "verify_mode = CERT_NONE")
+                elif t.attr == "verify" and _py_is_const(node.value, False):
+                    receiver = (_py_dotted(t.value) or "").lower()
+                    if http_module or any(w in receiver for w in ("session", "client", "http")):
+                        found = (node, "verify = False")
+        if found is None:
+            continue
+        at, evidence = found
+        what = "Host name verification" if weak else "TLS certificate verification"
+        hit = _py_hit(f, at, f"{what} is disabled ({evidence})", evidence, weak=weak)
+        if hit is not None:
+            yield hit
+
+
+_GO_OWN_VERIFY = ("VerifyPeerCertificate", "VerifyConnection")
+_TLS_PATS = (
+    _Pat(
+        _PY,
+        re.compile(r"\bverify(?:_ssl)?\s*=\s*False\b"),
+        "TLS certificate verification is disabled",
+        requires=re.compile(r"\b(?:requests|httpx|aiohttp|urllib3|boto3|[Ss]ession|[Cc]lient)\b"),
+        unless=re.compile(r"\bjwt\b|\bjose\b"),
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bssl\._create_unverified_context\b|\bverify_mode\s*=\s*ssl\.CERT_NONE\b|\bcert_reqs\s*=\s*ssl\.CERT_NONE\b"
+        ),
+        "TLS certificate verification is disabled",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bcheck_hostname\s*=\s*False\b"),
+        "Host name verification is disabled",
+        weak=True,
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\brejectUnauthorized\s*:\s*false\b|\bstrictSSL\s*:\s*false\b"),
+        "TLS certificate verification is disabled",
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bprocess\.env(?:\.NODE_TLS_REJECT_UNAUTHORIZED|\[\s*[\"'`]NODE_TLS_REJECT_UNAUTHORIZED[\"'`]\s*\])\s*=\s*(?:[\"'`]0[\"'`]|0\b)"
+        ),
+        "TLS certificate verification is disabled for the whole process",
+        view="text",
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\bInsecureSkipVerify\s*(?::|=)\s*true\b"),
+        "TLS certificate verification is disabled",
+        file_lacks=_GO_OWN_VERIFY,
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\bInsecureSkipVerify\s*(?::|=)\s*true\b"),
+        "Default certificate verification is replaced; check the custom verifier",
+        file_has=_GO_OWN_VERIFY,
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bNoopHostnameVerifier\b|\bALLOW_ALL_HOSTNAME_VERIFIER\b|\bTrustAllStrategy\b|\bInsecureTrustManagerFactory\s*\.\s*INSTANCE\b"
+        ),
+        "TLS certificate or host name verification is disabled",
+        check=_not_import,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\b(?:setHostnameVerifier|setDefaultHostnameVerifier|hostnameVerifier)\s*(?:\(\s*)?(?:\(\s*\w+\s*,\s*\w+\s*\)\s*->|\{\s*_?\w*\s*,\s*_?\w*\s*->)\s*(?:\{\s*return\s+)?true\b"
+        ),
+        "Host name verification accepts every host",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bcheckServerTrusted\s*\([^)]{0,300}\)\s*(?::\s*Unit\s*)?(?:throws\s+[\w.,\s]{1,200})?\{[\s/*]{0,300}\}"
+        ),
+        "Trust manager accepts every certificate",
+        extend=400,
+    ),
+)
+
+_SHELL_TLS = re.compile(
+    r"\bhttp\.sslVerify(?:=|\s+)false\b|\bGIT_SSL_NO_VERIFY=[\"']?(?:1|true)\b|"
+    r"\bNODE_TLS_REJECT_UNAUTHORIZED=[\"']?0\b|\bPYTHONHTTPSVERIFY=[\"']?0\b|"
+    r"--insecure-skip-tls-verify(?:=true)?(?![=\w-])|\bstrict-ssl\s+false\b|--no-check-certificate\b",
+    re.I,
+)
+_SHELL_LOCAL = re.compile(r"\blocalhost\b|\b127\.0\.0\.1\b|\[::1\]")
+_SHELL_COMMAND = re.compile(r"(?<![\w./-])(curl|chmod|mkdir|install)(?=[ \t])")
+_SHELL_END = re.compile(r"[;&|\n)`]")
+
+
+def _shell_tokens(code: str, start: int) -> list[tuple[int, str]]:
+    end = _SHELL_END.search(code, start)
+    stop = end.start() if end else len(code)
+    stop = min(stop, start + 1000)
+    return [
+        (m.start(), m.group(0))
+        for m in re.finditer(r"\S{1,400}", code[:stop])
+        if m.start() >= start
+    ]
+
+
+def _tls_shell(f: _File) -> Iterator[Hit]:
+    for stmt in f.statements():
+        view = f.view(stmt)
+        if _SHELL_LOCAL.search(view.text):
+            continue
+        m = _SHELL_TLS.search(view.text)
+        if m and _code_start(view, m.start()):
+            hit = f.stmt_hit(
+                view, m.start(), "TLS certificate verification is disabled", m.group(0)
+            )
+            if hit is not None:
+                yield hit
+            continue
+        for c in _SHELL_COMMAND.finditer(view.code):
+            if c.group(1) != "curl":
+                continue
+            for pos, tok in _shell_tokens(view.code, c.end()):
+                if tok == "--insecure" or re.fullmatch(r"-[A-Za-z]{0,12}k[A-Za-z]{0,12}", tok):
+                    hit = f.stmt_hit(
+                        view, pos, "curl skips TLS certificate verification", "curl --insecure"
+                    )
+                    if hit is not None:
+                        yield hit
+                    break
+
+
+@rule(
+    id="security/tls-verification-disabled",
+    severity="error",
+    title="TLS certificate verification disabled",
+    languages=_CODE | _SHELL,
+    classes=_CLASSES,
+    rationale=(
+        "Without certificate and host name checks anyone on the network path can impersonate "
+        "the server and read or change the traffic."
+    ),
+    hint="Keep verification on; trust a private CA by passing its bundle instead.",
+    tags={"security", "cwe-295"},
+)
+def tls_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
+    """Code or commands that turn off TLS certificate or host name verification.
+
+    Python: ``verify=False``/``verify_ssl=False`` on HTTP clients (requests,
+    httpx, aiohttp, urllib3, boto3, any ``.get``/``.post``/``Session``-like
+    call), aiohttp ``ssl=False``, ``cert_reqs=CERT_NONE``,
+    ``ssl._create_unverified_context``, ``check_hostname = False``,
+    ``verify_mode = CERT_NONE``, ``session.verify = False``. JS/TS:
+    ``rejectUnauthorized: false``, ``strictSSL: false``,
+    ``NODE_TLS_REJECT_UNAUTHORIZED = "0"``. Go: ``InsecureSkipVerify: true``.
+    Java/Kotlin: ``NoopHostnameVerifier``, ``ALLOW_ALL_HOSTNAME_VERIFIER``,
+    ``TrustAllStrategy``, ``InsecureTrustManagerFactory``, host name
+    verifiers returning ``true``, empty ``checkServerTrusted``. Shell: ``curl
+    -k``/``--insecure``, ``wget --no-check-certificate``, ``http.sslVerify
+    false``, ``GIT_SSL_NO_VERIFY``, ``--insecure-skip-tls-verify``, npm
+    ``strict-ssl false``.
+
+    Ignores: ``verify=False`` on non-HTTP calls (``jwt.decode`` is the JWT
+    rule's), ``ssl=False`` on database drivers (that disables TLS, not
+    verification), shell commands aimed at ``localhost``/``127.0.0.1``,
+    ``import`` lines, and ``urllib3.disable_warnings``.
+    """
+    f = _File(ctx)
+    if f.lang == "shell":
+        yield from _tls_shell(f)
+        return
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _tls_python(f, tree)
+            return
+    yield from _scan(f, _TLS_PATS)
+
+
+# --- security/jwt-verification-disabled ----------------------------------------------------------
+
+
+def _jwt_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr != "decode" or not _py_touches(f, node):
+            continue
+        receiver = (_py_dotted(node.func.value) or "").lower()
+        if "jwt" not in receiver and "jws" not in receiver and "jose" not in receiver:
+            continue
+        evidence = None
+        verify = _py_kw(node, "verify")
+        options = _py_kw(node, "options")
+        algorithms = _py_kw(node, "algorithms")
+        if _py_is_const(verify, False):
+            evidence = "verify=False"
+        elif isinstance(options, ast.Dict):
+            for k, v in zip(options.keys, options.values, strict=False):
+                if k is not None and _py_str(k) == "verify_signature" and _py_is_const(v, False):
+                    evidence = "verify_signature: False"
+        if (
+            evidence is None
+            and isinstance(algorithms, (ast.List, ast.Tuple, ast.Set))
+            and any((_py_str(e) or "").lower() == "none" for e in algorithms.elts)
+        ):
+            evidence = 'algorithms=["none"]'
+        if evidence is None:
+            continue
+        hit = _py_hit(
+            f, node, f"JWT accepted without verifying its signature ({evidence})", evidence
+        )
+        if hit is not None:
+            yield hit
+
+
+_ALG_NONE = re.compile(r"algorithms?\s*[:=]\s*\[?[^\]\n]{0,100}?[\"'`]none[\"'`]", re.I)
+
+_JWT_PATS = (
+    _Pat(
+        _PY,
+        re.compile(r"[\"']verify_signature[\"']\s*:\s*False\b"),
+        "JWT accepted without verifying its signature",
+        view="text",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bjwt\.decode\s*\("),
+        "JWT accepted without verifying its signature",
+        requires=re.compile(
+            r"\bverify\s*=\s*False\b|algorithms\s*=\s*\[[^\]]{0,100}[\"']none[\"']", re.I
+        ),
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\b(?:jwt|jsonwebtoken|jws)\s*\.\s*verify\s*\("),
+        "JWT verification allows the 'none' algorithm",
+        requires=_ALG_NONE,
+    ),
+    _Pat(
+        _JS, re.compile(r"\bUnsecuredJWT\s*\.\s*decode\s*\("), "Unsecured (unsigned) JWT accepted"
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\bjwt\.UnsafeAllowNoneSignatureType\b"),
+        "JWT verification allows the 'none' algorithm",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*(?:parseClaimsJwt|parsePlaintextJwt|parseUnsecuredClaims|parseUnsecuredContent)\s*\(|\.\s*unsecured\s*\(\s*\)|\bAlgorithm\s*\.\s*none\s*\(\s*\)"
+        ),
+        "Unsigned JWT accepted",
+    ),
+)
+
+
+@rule(
+    id="security/jwt-verification-disabled",
+    severity="error",
+    title="JWT signature verification disabled",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale="A token whose signature is not checked can be forged by anyone.",
+    hint="Verify the signature with the expected key and a fixed list of real algorithms.",
+    tags={"security", "cwe-347"},
+)
+def jwt_verification_disabled(ctx: FileContext) -> Iterator[Hit]:
+    """JWTs decoded or parsed without signature verification.
+
+    Python: ``jwt.decode`` (PyJWT, python-jose) with ``verify=False``,
+    ``options={"verify_signature": False}`` or ``"none"`` in ``algorithms``.
+    JS/TS: ``jwt.verify`` allowing ``"none"``, jose ``UnsecuredJWT.decode``.
+    Go: ``jwt.UnsafeAllowNoneSignatureType``. Java/Kotlin: jjwt
+    ``parseClaimsJwt``/``parsePlaintextJwt``/``unsecured()``, auth0
+    ``Algorithm.none()``.
+
+    Ignores: reading headers or claims on purpose before verifying
+    (``jwt.get_unverified_header``, jsonwebtoken ``jwt.decode``,
+    ``ParseUnverified``, auth0 ``JWT.decode``), expiry options such as
+    ``ignoreExpiration``, and issuing tokens.
+    """
+    f = _File(ctx)
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _jwt_python(f, tree)
+            return
+    yield from _scan(f, _JWT_PATS)
+
+
+# --- security/world-writable ---------------------------------------------------------------------
+
+_STAT_BITS = {
+    "S_ISUID": 0o4000,
+    "S_ISGID": 0o2000,
+    "S_ISVTX": 0o1000,
+    "S_IRWXU": 0o700,
+    "S_IRUSR": 0o400,
+    "S_IWUSR": 0o200,
+    "S_IXUSR": 0o100,
+    "S_IREAD": 0o400,
+    "S_IWRITE": 0o200,
+    "S_IEXEC": 0o100,
+    "S_IRWXG": 0o70,
+    "S_IRGRP": 0o40,
+    "S_IWGRP": 0o20,
+    "S_IXGRP": 0o10,
+    "S_IRWXO": 0o7,
+    "S_IROTH": 0o4,
+    "S_IWOTH": 0o2,
+    "S_IXOTH": 0o1,
+    "ModePerm": 0o777,
+    "ModeSticky": 0o1000,
+}
+
+
+def _world_writable(mode: int) -> bool:
+    """Others may write and the sticky bit is not set (a shared ``/tmp``-style directory)."""
+    return bool(mode & 0o002) and not mode & 0o1000
+
+
+def _py_mode(node: ast.AST | None, depth: int = 0) -> int | None:
+    if node is None or depth > 8:
+        return None
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    ):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitOr, ast.Add)):
+        left, right = _py_mode(node.left, depth + 1), _py_mode(node.right, depth + 1)
+        if left is None or right is None:
+            return None
+        return left | right
+    name = (
+        node.attr
+        if isinstance(node, ast.Attribute)
+        else node.id
+        if isinstance(node, ast.Name)
+        else None
+    )
+    return _STAT_BITS.get(name) if name else None
+
+
+def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    imports = _py_imports(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+            continue
+        qual = _py_qual(node.func, imports) or ""
+        if qual in ("os.chmod", "os.lchmod", "os.fchmod"):
+            mode_node = _py_arg(node, 1, "mode")
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in ("chmod", "lchmod"):
+            mode_node = _py_arg(node, 0, "mode")
+        else:
+            continue
+        mode = _py_mode(mode_node)
+        if mode is None or not _world_writable(mode):
+            continue
+        hit = _py_hit(
+            f, node, f"chmod to {mode:o} lets every user write the file", f"chmod {mode:o}"
+        )
+        if hit is not None:
+            yield hit
+
+
+_WW_SINKS = {
+    "python": re.compile(r"\b(?:os\.(?:l|f)?chmod|\.\s*l?chmod)\s*\("),
+    "javascript": re.compile(
+        r"(?:\bfs(?:\.promises)?\s*\.\s*|(?<![\w$.])|\.\s*)(?:l|f)?chmod(?:Sync)?\s*\("
+    ),
+    "go": re.compile(r"\bos\.Chmod\s*\(|\.\s*Chmod\s*\("),
+}
+_WW_SINKS["typescript"] = _WW_SINKS["javascript"]
+_MODE_NUMBER = re.compile(r"\A\s*(?:0[oO]([0-7]{1,6})|0([0-7]{1,6})|([1-9]\d{0,5}))\s*\Z")
+
+
+def _text_mode(f: _File, view: _View, a: int, b: int) -> int | None:
+    code = view.code[a:b]
+    e = _expr(f, view, a, b)
+    if e.strings:
+        if e.rest.strip() == _S and re.fullmatch(r"0?[0-7]{3,4}", e.literal.strip()):
+            return int(e.literal.strip(), 8)
+        return None
+    total = 0
+    for part in code.split("|"):
+        part = part.strip()
+        m = _MODE_NUMBER.match(part)
+        if m:
+            if m.group(1) or m.group(2):
+                total |= int(m.group(1) or m.group(2), 8)
+            else:
+                total |= int(m.group(3))
+            continue
+        name = re.split(r"[.\s]", part)[-1] if part else ""
+        if name in _STAT_BITS and re.fullmatch(r"[\w.]{1,64}", part):
+            total |= _STAT_BITS[name]
+            continue
+        return None
+    return total
+
+
+_WW_JVM = (
+    _Pat(
+        _JVM,
+        re.compile(r"\.\s*setWritable\s*\(\s*true\s*,\s*false\s*\)"),
+        "File made writable by every user",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bPosixFilePermissions\s*\.\s*fromString\s*\(\s*\"[r-][w-][xsS-][r-][w-][xsS-][r-]w[x-]\"\s*\)"
+        ),
+        "Permissions let every user write the file",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\b(?:PosixFilePermission\s*\.\s*)?OTHERS_WRITE\b"),
+        "Permissions let every user write the file",
+        requires=re.compile(
+            r"\b(?:add|addAll|of|asList|setOf|mutableSetOf|setPosixFilePermissions)\s*\("
+        ),
+        unless=re.compile(r"\b(?:remove|removeAll|contains|minus)\s*\(|-=|\bimport\b"),
+    ),
+)
+
+
+def _shell_mode_ww(tok: str) -> bool:
+    if re.fullmatch(r"[0-7]{1,4}", tok):
+        return _world_writable(int(tok, 8))
+    sticky = False
+    writable = False
+    for clause in tok.split(","):
+        m = re.fullmatch(r"([ugoa]{0,4})((?:[-+=][rwxXstugo]{0,8}){1,4})", clause)
+        if not m:
+            return False
+        who = m.group(1)
+        for op in re.findall(r"[-+=][rwxXstugo]{0,8}", m.group(2)):
+            if op[0] in "+=" and "t" in op:
+                sticky = True
+            if op[0] in "+=" and "w" in op and ("o" in who or "a" in who):
+                writable = True
+    return writable and not sticky
+
+
+def _ww_shell(f: _File) -> Iterator[Hit]:
+    for stmt in f.statements():
+        view = f.view(stmt)
+        for c in _SHELL_COMMAND.finditer(view.code):
+            command = c.group(1)
+            if command == "curl":
+                continue
+            tokens = _shell_tokens(view.code, c.end())
+            found: tuple[int, str] | None = None
+            if command == "chmod":
+                for pos, tok in tokens:
+                    if tok.startswith("--") or re.fullmatch(r"-[Rvfch]{1,5}", tok):
+                        continue
+                    if _shell_mode_ww(tok):
+                        found = (pos, tok)
+                    break
+            else:
+                for i, (pos, tok) in enumerate(tokens):
+                    value = None
+                    if tok in ("-m", "-pm", "-mp", "-Dm") and i + 1 < len(tokens):
+                        pos, value = tokens[i + 1]
+                    elif tok.startswith("--mode="):
+                        value = tok[7:]
+                    elif re.fullmatch(r"-m[0-7]{3,4}", tok):
+                        value = tok[2:]
+                    if value is not None:
+                        if _shell_mode_ww(value):
+                            found = (pos, value)
+                        break
+            if found is not None:
+                hit = f.stmt_hit(
+                    view,
+                    found[0],
+                    f"{command} mode {found[1]} lets every user write",
+                    f"{command} {found[1]}",
+                )
+                if hit is not None:
+                    yield hit
+                break
+
+
+def _ww_text(f: _File) -> Iterator[Hit]:
+    sink = _WW_SINKS.get(f.lang)
+    if sink is None:
+        return
+    for stmt in f.statements():
+        view = f.view(stmt)
+        for m in sink.finditer(view.code):
+            parsed = _call_args(f, view, m.end() - 1)
+            if parsed is None:
+                continue
+            for a, b in reversed(parsed[1]):
+                mode = _text_mode(f, view, a, b)
+                if mode is None:
+                    continue
+                if _world_writable(mode):
+                    hit = f.stmt_hit(
+                        view,
+                        m.start(),
+                        f"chmod to {mode:o} lets every user write the file",
+                        f"chmod {mode:o}",
+                    )
+                    if hit is not None:
+                        yield hit
+                break
+
+
+@rule(
+    id="security/world-writable",
+    severity="error",
+    title="File or directory made world-writable",
+    languages=_CODE | _SHELL,
+    classes=_CLASSES,
+    rationale=(
+        "Any local user or process can replace or change a world-writable file, which turns a "
+        "config, script or binary into a way to run code as its owner."
+    ),
+    hint="Grant write access to the owner (and group) only, e.g. 0o755 or 0o644.",
+    tags={"security", "cwe-732"},
+)
+def world_writable(ctx: FileContext) -> Iterator[Hit]:
+    """Explicit permission changes that give others write access.
+
+    ``os.chmod``/``Path.chmod`` (Python), ``fs.chmod*`` (JS/TS), ``os.Chmod``
+    and ``File.Chmod`` (Go) with a mode whose others-write bit is set (octal,
+    decimal, ``stat`` constants combined with ``|``, ``os.ModePerm``, string
+    modes); ``setWritable(true, false)``, ``PosixFilePermissions.fromString``
+    with others-write and ``OTHERS_WRITE`` added to a set (Java/Kotlin); shell
+    ``chmod`` with an octal or symbolic mode (``o+w``, ``a+w``, ``a=rwx``) and
+    ``mkdir -m``/``install -m``.
+
+    Ignores: modes with the sticky bit (``1777``: a shared ``/tmp``-style
+    directory), creation modes the umask still applies to (``os.makedirs``,
+    ``os.open``, ``os.WriteFile``, ``fs.mkdir``), ``chmod +w`` without a
+    who-part (umask applies), quoted or variable modes, ``OTHERS_WRITE`` being
+    removed or checked, and chmod inside workflow or Dockerfile scripts (the
+    ``ci`` and ``docker`` packs).
+    """
+    f = _File(ctx)
+    if f.lang == "shell":
+        yield from _ww_shell(f)
+        return
+    if f.lang == "python":
+        tree = _py_tree(f)
+        if tree is not None:
+            yield from _ww_python(f, tree)
+            return
+    yield from _ww_text(f)
+    yield from _scan(f, _WW_JVM)
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/archive-extraction -----------------------------------------------------------------
+
+
+def _archive_unguarded(f: _File, _view: _View, _m: re.Match[str]) -> bool:
+    src = f.source
+    if f.lang == "go":
+        return not any(s in src for s in ("HasPrefix(", "IsLocal(", "filepath.Rel(", "securejoin"))
+    if f.lang in _JVM:
+        return not (
+            "startsWith(" in src
+            and any(
+                s in src
+                for s in ("normalize()", "canonicalPath", "getCanonicalPath(", "toRealPath(")
+            )
+        )
+    if f.lang in _JS:
+        return not (
+            "startsWith(" in src
+            and any(s in src for s in ("path.resolve(", "path.normalize(", "resolve("))
+        )
+    return True
+
+
+def _tar_receiver(_f: _File, view: _View, m: re.Match[str]) -> bool:
+    receiver = view.code[max(0, m.start() - 64) : m.start()]
+    return "zip" not in receiver.lower().rsplit(None, 1)[-1] if receiver.strip() else True
+
+
+_ARCHIVE_PATS = (
+    _Pat(
+        _PY,
+        re.compile(r"\.\s*extract(?:all)?\s*\("),
+        "tar extraction without a filter can write outside the target directory",
+        unless=re.compile(r"\bfilter\s*="),
+        file_has=("tarfile",),
+        check=_tar_receiver,
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bshutil\.unpack_archive\s*\("),
+        "unpack_archive without a filter can write outside the target directory",
+        unless=re.compile(r"\bfilter\s*="),
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\.\s*extractAllTo\s*\("),
+        "Archive extracted without checking entry paths (zip slip)",
+        file_has=("adm-zip",),
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bpath\s*\.\s*(?:join|resolve)\s*\([^;]{0,300}?\b\w{1,32}\s*\.\s*(?:entryName|fileName|path)\b"
+        ),
+        "Archive entry name used as a path without a containment check (zip slip)",
+        file_has=(
+            "adm-zip",
+            "unzipper",
+            "yauzl",
+            "tar-stream",
+            "jszip",
+            "decompress",
+            "node-stream-zip",
+        ),
+        check=_archive_unguarded,
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\b(?:filepath|path)\.Join\s*\([^;]{0,300}?\b\w{1,32}\.Name\b(?!\s*\()"),
+        "Archive entry name used as a path without a containment check (zip slip)",
+        file_has=('"archive/zip"', '"archive/tar"'),
+        check=_archive_unguarded,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"(?:\bnew\s+File(?:OutputStream)?\s*\(|(?<![\w.])File\s*\(|\bPaths\s*\.\s*get\s*\(|\bPath\s*\.\s*of\s*\(|\.\s*resolve\s*\()[^;]{0,300}?(?:\.\s*getName\s*\(\s*\)|\b\w{0,24}[eE]ntry\s*\.\s*name\b)"
+        ),
+        "Archive entry name used as a path without a containment check (zip slip)",
+        file_has=("ZipEntry", "ArchiveEntry", "JarEntry", "ZipInputStream", "ZipFile"),
+        check=_archive_unguarded,
+    ),
+)
+
+
+@rule(
+    id="security/archive-extraction",
+    severity="warning",
+    title="Archive extracted without path checks",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "Archive entries may be named ../../something or be absolute paths or links, so "
+        "extracting them unchecked can overwrite files outside the target (zip slip)."
+    ),
+    hint=(
+        "Use a safe extraction filter (tarfile filter='data') or check each resolved "
+        "path stays inside the target."
+    ),
+    tags={"security", "cwe-22"},
+)
+def archive_extraction(ctx: FileContext) -> Iterator[Hit]:
+    """Extraction or entry-name joins with no path containment.
+
+    Python: ``tarfile`` ``extractall``/``extract`` and ``shutil.unpack_archive``
+    without ``filter=``. JS/TS: adm-zip ``extractAllTo``, ``path.join`` with an
+    entry's ``entryName``/``fileName``/``path``. Go: ``filepath.Join`` with an
+    archive header's ``Name``. Java/Kotlin: ``new File``/``Paths.get``/
+    ``resolve`` with an entry's ``getName()``.
+
+    Ignores: ``zipfile`` (it strips ``..`` and absolute paths), receivers
+    named like zip files in tar-using modules, and files that check the
+    result (``HasPrefix``/``IsLocal``/``filepath.Rel`` in Go, ``normalize``
+    or ``getCanonicalPath`` plus ``startsWith`` in Java, ``resolve`` plus
+    ``startsWith`` in JS).
+    """
+    yield from _scan(_File(ctx), _ARCHIVE_PATS)
+
+
+# --- security/xss-sink ---------------------------------------------------------------------------
+
+_SANITIZED = re.compile(
+    r"\b(?:DOMPurify|sanitize\w{0,20}|escape\w{0,20}|purify|xss|encodeHTML|htmlEscape|textContent)\b",
+    re.I,
+)
+
+
+def _xss_rhs(f: _File, view: _View, m: re.Match[str]) -> bool:
+    rest = view.code[m.end() :]
+    end = len(rest.rstrip().rstrip(";"))
+    if _SANITIZED.search(view.text[m.end() : m.end() + end]):
+        return False
+    e = _expr(f, view, m.end(), m.end() + end)
+    return _kind(e) is not None
+
+
+def _xss_arg(index: int) -> Callable[[_File, _View, re.Match[str]], bool]:
+    def check(f: _File, view: _View, m: re.Match[str]) -> bool:
+        parsed = _call_args(f, view, m.end() - 1)
+        if parsed is None or len(parsed[1]) <= index:
+            return False
+        a, b = parsed[1][index]
+        if _SANITIZED.search(view.text[a:b]):
+            return False
+        return _kind(_expr(f, view, a, b)) is not None
+
+    return check
+
+
+def _xss_html_prop(f: _File, view: _View, m: re.Match[str]) -> bool:
+    rest = view.code[m.end() : m.end() + 400]
+    close = re.search(r"\}", rest)
+    end = m.end() + (close.start() if close else len(rest))
+    if _SANITIZED.search(view.text[m.end() : end]):
+        return False
+    return _kind(_expr(f, view, m.end(), end)) is not None
+
+
+_XSS_PATS = (
+    _Pat(
+        _JS,
+        re.compile(r"\.\s*(?:innerHTML|outerHTML)\s*\+?=(?!=)"),
+        "HTML built from a value is written to the DOM",
+        check=_xss_rhs,
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\.\s*insertAdjacentHTML\s*\("),
+        "HTML built from a value is written to the DOM",
+        check=_xss_arg(1),
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bdocument\s*\.\s*write(?:ln)?\s*\("),
+        "HTML built from a value is written to the document",
+        check=_xss_arg(0),
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bdangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:"),
+        "Raw HTML rendered from a value",
+        check=_xss_html_prop,
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"(?:\$|\bjQuery)\s*\([^;]{0,200}?\)\s*\.\s*html\s*\("),
+        "HTML built from a value is written to the DOM",
+        check=_xss_arg(0),
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"(?<![\w.])(?:mark_safe|Markup|SafeString|SafeText)\s*\(|\bmarkupsafe\.Markup\s*\("
+        ),
+        "Value marked safe HTML skips escaping",
+        check=_xss_arg(0),
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\btemplate\.(?:HTML|JS|HTMLAttr|JSStr|CSS|URL|Srcset)\s*\("),
+        "Value converted to trusted template content skips escaping",
+        check=_xss_arg(0),
+    ),
+)
+_TEMPLATE_RAW = re.compile(r"\bv-html\s*=|\{@html\s")
+
+
+@rule(
+    id="security/xss-sink",
+    severity="warning",
+    title="Value written as raw HTML",
+    languages=_PY | _JS | _GO,
+    classes=_CLASSES,
+    rationale=(
+        "HTML built from data and inserted without escaping lets that data run script "
+        "in the page (XSS)."
+    ),
+    hint="Insert text (textContent, template escaping) or sanitize the HTML first.",
+    tags={"security", "cwe-79"},
+)
+def xss_sink(ctx: FileContext) -> Iterator[Hit]:
+    """Raw-HTML sinks that receive a non-literal value.
+
+    JS/TS: ``innerHTML``/``outerHTML`` assignments, ``insertAdjacentHTML``,
+    ``document.write``, React ``dangerouslySetInnerHTML``, jQuery ``.html(x)``,
+    Vue ``v-html`` and Svelte ``{@html}`` in single-file components. Python:
+    ``mark_safe``, ``Markup``, ``SafeString``. Go: ``template.HTML``/``JS``/
+    ``URL`` conversions.
+
+    Ignores: literal markup and constants, values passed through a
+    sanitizer or escaper (DOMPurify, ``sanitize*``, ``escape*``),
+    ``format_html``, and Java/Kotlin (server templates are not read).
+    """
+    f = _File(ctx)
+    yield from _scan(f, _XSS_PATS)
+    if ctx.path.endswith((".vue", ".svelte")):
+        for number, text in ctx.changed_lines():
+            m = _TEMPLATE_RAW.search(text)
+            if m:
+                yield Hit(
+                    number,
+                    column=text.column(m.start()),
+                    message="Raw HTML rendered from a value",
+                    evidence=_norm(m.group(0)),
+                )
+
+
+# --- security/autoescape-disabled ----------------------------------------------------------------
+
+
+def _jinja_env_unescaped(f: _File, view: _View, m: re.Match[str]) -> bool:
+    parsed = _call_args(f, view, m.end() - 1)
+    if parsed is None:
+        return False
+    inside = view.code[m.end() : parsed[0]]
+    return "autoescape" not in inside and "**" not in inside
+
+
+_AUTOESCAPE_PATS = (
+    _Pat(_PY, re.compile(r"\bautoescape\s*=\s*False\b"), "Template autoescaping is turned off"),
+    _Pat(
+        _PY,
+        re.compile(r"[\"']autoescape[\"']\s*:\s*False\b"),
+        "Template autoescaping is turned off",
+        view="text",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"(?<![\w.])(?:jinja2\s*\.\s*)?Environment\s*\("),
+        "Jinja Environment without autoescape renders HTML unescaped",
+        file_has=("jinja2",),
+        check=lambda f, v, m: (
+            (".html" in f.source or '.htm"' in f.source) and _jinja_env_unescaped(f, v, m)
+        ),
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bautoescape\s*:\s*false\b|\bnoEscape\s*:\s*true\b"),
+        "Template autoescaping is turned off",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\bDISABLE_AUTO_ESCAPING_POLICY\b"),
+        "Template autoescaping is turned off",
+        check=_not_import,
+    ),
+)
+
+
+@rule(
+    id="security/autoescape-disabled",
+    severity="warning",
+    title="Template autoescaping disabled",
+    languages=_PY | _JS | _JVM,
+    classes=_CLASSES,
+    rationale=(
+        "With autoescaping off every value a template prints is raw HTML, so any "
+        "unescaped value is an XSS."
+    ),
+    hint="Keep autoescaping on (select_autoescape) and mark trusted markup explicitly.",
+    tags={"security", "cwe-79"},
+)
+def autoescape_disabled(ctx: FileContext) -> Iterator[Hit]:
+    """Template engines configured not to escape.
+
+    Python: ``autoescape=False``, ``"autoescape": False`` (Django
+    ``TEMPLATES`` options), and a ``jinja2.Environment`` without
+    ``autoescape`` in a module that loads ``.html`` templates. JS/TS:
+    Nunjucks ``autoescape: false``, Handlebars ``noEscape: true``.
+    Java/Kotlin: FreeMarker ``DISABLE_AUTO_ESCAPING_POLICY``.
+
+    Ignores: Jinja environments for non-HTML output (no ``.html`` in the
+    module), environments built from ``**options``, and template files
+    themselves (``{% autoescape off %}``).
+    """
+    yield from _scan(_File(ctx), _AUTOESCAPE_PATS)
+
+
+# --- security/csrf-disabled ----------------------------------------------------------------------
+
+_CSRF_PATS = (
+    _Pat(
+        _PY,
+        re.compile(r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\("),
+        "CSRF protection is turned off for this view",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bWTF_CSRF_(?:ENABLED|CHECK_DEFAULT)\s*=\s*False\b"),
+        "CSRF protection is turned off",
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bconfig\s*\[\s*[\"']WTF_CSRF_(?:ENABLED|CHECK_DEFAULT)[\"']\s*\]\s*=\s*False\b"
+        ),
+        "CSRF protection is turned off",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*csrf\s*\(\s*\)\s*\.\s*disable\s*\(\s*\)|\bcsrf\s*\(\s*(?:\w{1,40}\s*::\s*disable|\w{1,20}\s*->\s*\w{1,20}\s*\.\s*disable\s*\(\s*\))\s*\)"
+        ),
+        "CSRF protection is turned off",
+    ),
+    _Pat(
+        frozenset({"kotlin"}),
+        re.compile(r"\bcsrf\s*\{[\s/*]{0,200}(?:it\s*\.\s*)?disable\s*(?:\(\s*\)|=\s*true)"),
+        "CSRF protection is turned off",
+        extend=240,
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bcheckOrigin\s*:\s*false\b|\bcsrf\s*:\s*false\b"),
+        "CSRF protection is turned off",
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\bcsrf\.UnsafeSkipCheck\s*\("),
+        "CSRF protection is skipped for this request",
+    ),
+)
+
+
+@rule(
+    id="security/csrf-disabled",
+    severity="warning",
+    title="CSRF protection disabled",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "Without CSRF checks another site can make a logged-in user's browser send "
+        "state-changing requests."
+    ),
+    hint=(
+        "Keep CSRF checks on for cookie-authenticated endpoints; disable them only for "
+        "token-authenticated APIs."
+    ),
+    tags={"security", "cwe-352"},
+)
+def csrf_disabled(ctx: FileContext) -> Iterator[Hit]:
+    """CSRF protection switched off.
+
+    Django ``@csrf_exempt``, Flask-WTF ``@csrf.exempt`` and
+    ``WTF_CSRF_ENABLED = False``; Spring Security ``csrf().disable()``,
+    ``csrf(AbstractHttpConfigurer::disable)``, ``csrf { disable() }``;
+    SvelteKit ``checkOrigin: false`` and ``csrf: false`` options; gorilla
+    ``csrf.UnsafeSkipCheck``.
+
+    Ignores: removed middleware (removals are not read), framework defaults,
+    and ``CSRF_COOKIE_*`` settings (``insecure-cookie``).
+    """
+    yield from _scan(_File(ctx), _CSRF_PATS)
+
+
+# --- security/insecure-cookie --------------------------------------------------------------------
+
+_COOKIE_CONTEXT = re.compile(r"ookie", re.I)
+
+_COOKIE_PATS = (
+    _Pat(
+        _PY,
+        re.compile(r"\bset_cookie\s*\([^;]{0,600}?\b(?:secure|httponly)\s*=\s*False\b"),
+        "Cookie set without Secure or HttpOnly",
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\b(?:SESSION|CSRF|REMEMBER|LANGUAGE)_COOKIE_(?:SECURE|HTTPONLY)\s*=\s*False\b"
+        ),
+        "Session cookie sent without Secure or HttpOnly",
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bconfig\s*\[\s*[\"'](?:SESSION|REMEMBER)_COOKIE_(?:SECURE|HTTPONLY)[\"']\s*\]\s*=\s*False\b"
+        ),
+        "Session cookie sent without Secure or HttpOnly",
+        view="text",
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\b(?:secure|httpOnly|httponly)\s*:\s*false\b"),
+        "Cookie set without Secure or HttpOnly",
+        requires=_COOKIE_CONTEXT,
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\b(?:Secure|HttpOnly)\s*(?::|=)\s*false\b"),
+        "Cookie set without Secure or HttpOnly",
+        requires=_COOKIE_CONTEXT,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*(?:setSecure|setHttpOnly|secure|httpOnly)\s*\(\s*false\s*\)|\b(?:isSecure|isHttpOnly)\s*=\s*false\b"
+        ),
+        "Cookie set without Secure or HttpOnly",
+        requires=_COOKIE_CONTEXT,
+    ),
+)
+
+
+@rule(
+    id="security/insecure-cookie",
+    severity="warning",
+    title="Cookie without Secure or HttpOnly",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "A cookie without Secure travels over plain HTTP, and one without HttpOnly can be read "
+        "by any script on the page, so session cookies leak."
+    ),
+    hint="Set Secure and HttpOnly (and SameSite) on session and authentication cookies.",
+    tags={"security", "cwe-614", "cwe-1004"},
+)
+def insecure_cookie(ctx: FileContext) -> Iterator[Hit]:
+    """Cookies or cookie settings that explicitly turn Secure or HttpOnly off.
+
+    ``set_cookie(..., secure=False)``, Django/Flask ``SESSION_COOKIE_SECURE``/
+    ``HTTPONLY``, ``CSRF_COOKIE_SECURE`` and ``REMEMBER_COOKIE_*`` set to
+    ``False``; ``secure: false``/``httpOnly: false`` in cookie options
+    (JS/TS); ``Secure: false``/``HttpOnly: false`` on Go cookies;
+    ``setSecure(false)``/``setHttpOnly(false)`` and Spring
+    ``ResponseCookie.secure(false)`` (Java/Kotlin).
+
+    Ignores: cookies that merely omit the flags (framework defaults differ),
+    ``secure: false`` outside a cookie context (SMTP, database options) and
+    values read from configuration.
+    """
+    yield from _scan(_File(ctx), _COOKIE_PATS)
+
+
+# --- security/permissive-cors --------------------------------------------------------------------
+
+_CREDENTIALS = re.compile(
+    r"\b(?:credentials\s*:\s*true|supports_credentials\s*=\s*True|allow_credentials\s*=\s*True|AllowCredentials\s*:\s*true|allowCredentials\s*\(\s*true\s*\)|allowCredentials\s*=\s*\"true\"|allowCredentials\s*=\s*true)\b"
+)
+_REFLECT = re.compile(r"(?i:origin)")
+
+_CORS_PATS = (
+    _Pat(
+        _PY,
+        re.compile(r"\bCORS_(?:ORIGIN_ALLOW_ALL|ALLOW_ALL_ORIGINS)\s*=\s*True\b"),
+        "CORS allows every origin",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"(?<![\w.])CORS\s*\("),
+        "CORS allows every origin with credentials",
+        requires=re.compile(r"\bsupports_credentials\s*=\s*True\b"),
+        unless=re.compile(r"\b(?:origins|resources)\s*=\s*(?![\[\"' ]{0,3}\*)"),
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\ballow_origins\s*=\s*\[\s*[\"']\*[\"']\s*\]"),
+        "CORS allows every origin with credentials",
+        view="text",
+        requires=_CREDENTIALS,
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bheaders\s*\[\s*[\"']Access-Control-Allow-Origin[\"']\s*\]\s*=\s*request\.headers(?:\.get\s*\(|\s*\[)\s*[\"']origin[\"']",
+            re.I,
+        ),
+        "CORS reflects the request's Origin",
+        view="text",
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\b(?:cors|enableCors)\s*\("),
+        "CORS reflects any origin with credentials",
+        requires=re.compile(
+            r"\borigin\s*:\s*(?:true|[\"'`]\*[\"'`]|\(\s*\w{0,32}\s*,\s*(\w{1,32})\s*\)\s*=>\s*\1\s*\(\s*null\s*,\s*true\s*\))"
+        ),
+        unless=re.compile(r"\bcredentials\s*:\s*false\b"),
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\.\s*(?:set|setHeader|header|append)\s*\(\s*[\"'`]Access-Control-Allow-Origin[\"'`]\s*,\s*(?:req|request|ctx\.request)\s*\.\s*(?:headers\s*(?:\.\s*origin|\[\s*[\"'`]origin[\"'`]\s*\])|get\s*\(\s*[\"'`]origin[\"'`]\s*\)|header\s*\(\s*[\"'`]origin[\"'`]\s*\))",
+            re.I,
+        ),
+        "CORS reflects the request's Origin",
+        view="text",
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\bAllowAllOrigins\s*:\s*true\b|\bAllowOriginFunc\s*:\s*func\s*\([^)]{0,80}\)\s*bool\s*\{\s*return\s+true\b"
+        ),
+        "CORS allows every origin",
+    ),
+    _Pat(
+        _GO,
+        re.compile(r"\bAllowedOrigins\s*:\s*\[\]string\s*\{\s*\"\*\"\s*\}"),
+        "CORS allows every origin with credentials",
+        view="text",
+        requires=_CREDENTIALS,
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\.\s*(?:Set|Add)\s*\(\s*\"Access-Control-Allow-Origin\"\s*,\s*r\s*\.\s*Header\s*\.\s*Get\s*\(\s*\"Origin\"\s*\)",
+            re.I,
+        ),
+        "CORS reflects the request's Origin",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\ballowedOrigin(?:Pattern)?s\s*\(\s*\"\*\"\s*\)"),
+        "CORS allows every origin with credentials",
+        view="text",
+        requires=_CREDENTIALS,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"@\s*CrossOrigin\b"),
+        "CORS allows every origin with credentials",
+        requires=re.compile(r"allowCredentials\s*=\s*\"true\""),
+        unless=re.compile(r"\b(?:origins|value|originPatterns)\s*=\s*(?:\{\s*)?\"(?!\*)"),
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*(?:setHeader|addHeader)\s*\(\s*\"Access-Control-Allow-Origin\"\s*,\s*\w{1,32}\s*\.\s*getHeader\s*\(\s*\"Origin\"\s*\)",
+            re.I,
+        ),
+        "CORS reflects the request's Origin",
+        view="text",
+    ),
+)
+
+
+@rule(
+    id="security/permissive-cors",
+    severity="warning",
+    title="CORS open to every origin",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "A CORS policy that reflects any Origin or allows every origin with credentials lets "
+        "any website read authenticated responses."
+    ),
+    hint="List the allowed origins explicitly.",
+    tags={"security", "cwe-942"},
+)
+def permissive_cors(ctx: FileContext) -> Iterator[Hit]:
+    """CORS that reflects the request's Origin, or allows any origin with credentials.
+
+    Reflection: ``Access-Control-Allow-Origin`` set from the request's
+    ``Origin`` header (Python, JS/TS, Go, Java/Kotlin), cors() with
+    ``origin: true`` or a callback that accepts everything. Any origin plus
+    credentials in one call: flask-cors ``supports_credentials=True`` without
+    ``origins``, FastAPI ``allow_origins=["*"]`` with
+    ``allow_credentials=True``, rs/cors, Spring ``allowedOrigins("*")`` and
+    ``@CrossOrigin(allowCredentials = "true")``. Global switches: Django
+    ``CORS_ALLOW_ALL_ORIGINS = True``, gin ``AllowAllOrigins: true``.
+
+    Ignores: a plain ``*`` without credentials (public APIs and assets),
+    explicit origin lists, and header pairs set in separate statements.
+    """
+    yield from _scan(_File(ctx), _CORS_PATS)
+
+
+# --- security/debug-enabled ----------------------------------------------------------------------
+
+_DEV_PATH = re.compile(
+    r"(?:^|[/_.-])(?:dev|devel|development|local|debug|test|tests|testing|example|examples|sample)(?:[/_.-]|$)",
+    re.I,
+)
+
+
+def _module_level(f: _File, view: _View, _m: re.Match[str]) -> bool:
+    return f.ctx.line_index.position(view.stmt.start)[1] == 1 and not _DEV_PATH.search(f.ctx.path)
+
+
+_DEBUG_PATS = (
+    _Pat(
+        _PY,
+        re.compile(r"\A\s*DEBUG\s*=\s*True\b"),
+        "DEBUG = True in settings exposes tracebacks and internals",
+        check=_module_level,
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\b(?!asyncio\b)\w{1,40}\s*\.\s*run\s*\([^;]{0,600}?\bdebug\s*=\s*True\b"),
+        "App runs with the debugger enabled",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\b(?:app|application|server)\s*\.\s*debug\s*=\s*True\b"),
+        "App runs with debug mode enabled",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bconfig\s*\[\s*[\"']DEBUG[\"']\s*\]\s*=\s*True\b"),
+        "App runs with debug mode enabled",
+        view="text",
+    ),
+    _Pat(_GO, re.compile(r"\bgin\.SetMode\s*\(\s*gin\.DebugMode\s*\)"), "gin runs in debug mode"),
+    _Pat(
+        _GO,
+        re.compile(r"(?<![\w.])_\s+\"net/http/pprof\""),
+        "net/http/pprof registers debug handlers on the default mux",
+        view="text",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"@\s*EnableWebSecurity\s*\(\s*debug\s*=\s*true\s*\)"),
+        "Spring Security debug mode logs requests and security details",
+    ),
+)
+
+
+@rule(
+    id="security/debug-enabled",
+    severity="warning",
+    title="Debug mode enabled",
+    languages=_PY | _GO | _JVM,
+    classes=_CLASSES,
+    rationale=(
+        "Debug modes show stack traces, settings and sometimes an interactive console to anyone "
+        "who can reach the app."
+    ),
+    hint="Read debug settings from the environment and keep them off in production.",
+    tags={"security", "cwe-489"},
+)
+def debug_enabled(ctx: FileContext) -> Iterator[Hit]:
+    """Debug switches hard-coded on.
+
+    Python: module-level ``DEBUG = True`` (Django settings),
+    ``app.run(debug=True)``, ``app.debug = True``, ``app.config["DEBUG"] =
+    True``. Go: ``gin.SetMode(gin.DebugMode)`` and the ``net/http/pprof``
+    side-effect import. Java/Kotlin: ``@EnableWebSecurity(debug = true)``.
+
+    Ignores: paths for development, local, test or example settings,
+    ``asyncio.run(..., debug=True)``, debug flags read from the environment,
+    ``DEBUG`` inside functions or classes, and JS/TS (no common
+    framework-level switch).
+    """
+    yield from _scan(_File(ctx), _DEBUG_PATS)
+
+
+# --- security/weak-hash --------------------------------------------------------------------------
+
+_WEAK_HASH = {
+    "python": re.compile(
+        r"\bhashlib\s*\.\s*(md5|sha1)\s*\(|\bhashlib\s*\.\s*new\s*\(\s*[\"'](md5|sha1)[\"']|\b(MD5|SHA)\s*\.\s*new\s*\("
+    ),
+    "javascript": re.compile(
+        r"\bcreateHash\s*\(\s*[\"'`](md5|sha1)[\"'`]|\bCryptoJS\s*\.\s*(MD5|SHA1)\s*\(|(?<![\w$.])(md5|sha1)\s*\("
+    ),
+    "go": re.compile(r"\b(md5|sha1)\s*\.\s*(?:New|Sum)\s*\("),
+    "java": re.compile(
+        r"\bMessageDigest\s*\.\s*getInstance\s*\(\s*\"(MD5|SHA-?1)\"|\bDigestUtils\s*\.\s*(md5|sha1)(?:Hex)?\s*\(|\bHashing\s*\.\s*(md5|sha1)\s*\("
+    ),
+}
+_WEAK_HASH["typescript"] = _WEAK_HASH["javascript"]
+_WEAK_HASH["kotlin"] = _WEAK_HASH["java"]
+
+
+@rule(
+    id="security/weak-hash",
+    severity="warning",
+    title="MD5 or SHA-1 used for a secret",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "MD5 and SHA-1 are broken for collision resistance and far too fast for passwords, so "
+        "they must not protect passwords, tokens or signatures."
+    ),
+    hint=(
+        "Use a password hash (argon2, bcrypt, scrypt) for passwords and SHA-256 or HMAC "
+        "for tokens and signatures."
+    ),
+    tags={"security", "cwe-328"},
+)
+def weak_hash(ctx: FileContext) -> Iterator[Hit]:
+    """MD5/SHA-1 whose statement or enclosing function names a secret.
+
+    A secret name contains password, passwd, passphrase, secret, token,
+    nonce, salt, otp, signature/sign, credential, session, csrf, jwt, or an
+    api/secret/private/signing key (camelCase and snake_case split into
+    words).
+
+    Ignores: ``usedforsecurity=False``, checksums, ETags, cache keys and
+    other non-secret uses (no secret name in sight), HMAC constructions
+    (``hmac.new(key, msg, hashlib.sha1)``), and SHA-2 or better.
+    """
+    f = _File(ctx)
+    sink = _WEAK_HASH[f.lang]
+    for stmt, env in _walk(f):
+        if not f.touched(stmt) or not sink.search(stmt.text):
+            continue
+        view = f.view(stmt)
+        m = None
+        for cand in sink.finditer(view.text):
+            if _code_start(view, cand.start()):
+                m = cand
+                break
+        if m is None or re.search(
+            r"\busedforsecurity\s*=\s*False\b|\bhmac\b|\bHmac\b|\bHMAC\b", view.code
+        ):
+            continue
+        named = _security_named(_statement_names(f, view)) or _security_named(env.func_words)
+        if named is None:
+            continue
+        algo = next(g for g in m.groups() if g).lower().replace("-", "")
+        algo = "sha1" if algo in ("sha", "sha1") else algo
+        hit = f.stmt_hit(
+            view,
+            m.start(),
+            f"{algo.upper()} used for a {named}",
+            f"{algo} for a secret",
+        )
+        if hit is not None:
+            yield hit
+
+
+# --- security/insecure-random --------------------------------------------------------------------
+
+_RANDOM = {
+    "python": re.compile(
+        r"\brandom\s*\.\s*(?:random|randint|randrange|choice|choices|sample|getrandbits|randbytes|uniform|shuffle)\s*\("
+    ),
+    "javascript": re.compile(r"\bMath\s*\.\s*random\s*\("),
+    "java": re.compile(
+        r"\bnew\s+Random\s*\(|\bMath\s*\.\s*random\s*\(|\bThreadLocalRandom\s*\.\s*current\s*\(|\bRandomStringUtils\s*\.\s*random\w{0,24}\s*\("
+    ),
+    "kotlin": re.compile(
+        r"(?<![\w.])Random\s*\.\s*next\w{1,16}\s*\(|(?<![\w.])Random\s*\(|\bMath\s*\.\s*random\s*\(|\bThreadLocalRandom\s*\.\s*current\s*\(|\.\s*random\s*\(\s*\)|\bRandomStringUtils\s*\.\s*random\w{0,24}\s*\("
+    ),
+}
+_RANDOM["typescript"] = _RANDOM["javascript"]
+_GO_RAND_IMPORT = re.compile(r"(?:^|[\s(])(?:(\w{1,32})\s+)?\"math/rand(?:/v2)?\"")
+
+
+def _go_random(f: _File) -> re.Pattern[str] | None:
+    aliases: set[str] = set()
+    for line in f.ctx.lines[:400]:
+        m = _GO_RAND_IMPORT.search(line)
+        if m:
+            aliases.add(m.group(1) or "rand")
+    aliases.discard("_")
+    if not aliases:
+        return None
+    names = "|".join(sorted(re.escape(a) for a in aliases))
+    return re.compile(
+        rf"(?<![\w.])(?:{names})\s*\.\s*(?:Int\w{{0,8}}|Uint\w{{0,8}}|Read|Float\w{{0,4}}|Perm|Shuffle|N)\s*\("
+    )
+
+
+@rule(
+    id="security/insecure-random",
+    severity="warning",
+    title="Non-cryptographic random value for a secret",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "General-purpose generators (random, Math.random, math/rand, java.util.Random) are "
+        "predictable, so tokens, passwords, keys or nonces made from them can be guessed."
+    ),
+    hint=(
+        "Use the platform's CSPRNG: secrets, crypto.randomBytes/getRandomValues, "
+        "crypto/rand, SecureRandom."
+    ),
+    tags={"security", "cwe-338"},
+)
+def insecure_random(ctx: FileContext) -> Iterator[Hit]:
+    """A predictable generator whose statement or enclosing function names a secret.
+
+    Generators: Python ``random.*`` module functions, ``Math.random``, Go
+    ``math/rand`` (by its import name), ``java.util.Random``,
+    ``ThreadLocalRandom``, ``RandomStringUtils``, Kotlin ``Random`` and
+    ``.random()``. Secret names as in ``weak-hash`` (token, password, key,
+    nonce, session, otp, salt, ...).
+
+    Ignores: ``secrets``, ``random.SystemRandom``, ``crypto.randomUUID``,
+    ``crypto/rand``, ``SecureRandom``, seeded generators held in variables,
+    and random values used for anything not named like a secret (jitter,
+    sampling, shuffling, test data).
+    """
+    f = _File(ctx)
+    sink = _go_random(f) if f.lang == "go" else _RANDOM[f.lang]
+    if sink is None:
+        return
+    for stmt, env in _walk(f):
+        if not f.touched(stmt) or not sink.search(stmt.masked):
+            continue
+        view = f.view(stmt)
+        m = sink.search(view.code)
+        if m is None or "SystemRandom" in view.code or "SecureRandom" in view.code:
+            continue
+        named = _security_named(_statement_names(f, view)) or _security_named(env.func_words)
+        if named is None:
+            continue
+        hit = f.stmt_hit(
+            view,
+            m.start(),
+            f"Predictable random value used for a {named}",
+            "random for a secret",
+        )
+        if hit is not None:
+            yield hit
+
+
+# --- security/insecure-tempfile ------------------------------------------------------------------
+
+_TMP_SINKS = {
+    "python": re.compile(
+        r"(?<![\w.])(?:open|io\.open|codecs\.open|os\.open|Path|os\.path\.join|os\.makedirs|os\.mkdir|shutil\.\w{1,16})\s*\("
+    ),
+    "javascript": re.compile(
+        r"\bfs(?:\.promises)?\s*\.\s*(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|open|openSync|mkdir|mkdirSync)\s*\(|\bpath\s*\.\s*join\s*\("
+    ),
+    "go": re.compile(
+        r"\b(?:os\.(?:Create|WriteFile|OpenFile|Mkdir|MkdirAll)|ioutil\.WriteFile|filepath\.Join)\s*\("
+    ),
+    "java": re.compile(
+        r"\bnew\s+(?:File|FileOutputStream|FileWriter|PrintWriter)\s*\(|\bPaths\s*\.\s*get\s*\(|\bPath\s*\.\s*of\s*\(|\bFiles\s*\.\s*(?:write|writeString|newOutputStream|newBufferedWriter|createFile|createDirectory|createDirectories)\s*\(|(?<![\w.])File\s*\("
+    ),
+}
+_TMP_SINKS["typescript"] = _TMP_SINKS["javascript"]
+_TMP_SINKS["kotlin"] = _TMP_SINKS["java"]
+_TMP_PATH = re.compile(r"\A(?:/var)?/tmp(?:/|\Z)")
+_MKTEMP = re.compile(r"\btempfile\s*\.\s*mktemp\s*\(|(?<![\w.])(?<!def )mktemp\s*\(")
+
+
+@rule(
+    id="security/insecure-tempfile",
+    severity="warning",
+    title="Predictable temporary file",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "A fixed or merely unique-looking name in a shared temporary directory can be created "
+        "first by another user, who then reads or redirects what is written there."
+    ),
+    hint=(
+        "Create temporary files atomically: tempfile.mkstemp/NamedTemporaryFile, "
+        "fs.mkdtemp, os.CreateTemp, Files.createTempFile."
+    ),
+    tags={"security", "cwe-377"},
+)
+def insecure_tempfile(ctx: FileContext) -> Iterator[Hit]:
+    """``tempfile.mktemp`` and file APIs handed a literal ``/tmp/...`` path.
+
+    File APIs: ``open``/``Path``/``os.path.join`` (Python), ``fs.writeFile``/
+    ``createWriteStream``/``open``/``path.join`` (JS/TS), ``os.Create``/
+    ``WriteFile``/``OpenFile``/``filepath.Join`` (Go), ``new File``/
+    ``Paths.get``/``Files.write`` (Java/Kotlin), with a string argument that
+    starts with ``/tmp`` or ``/var/tmp``.
+
+    Ignores: ``mkstemp``, ``NamedTemporaryFile``, ``mkdtemp``,
+    ``os.CreateTemp``, ``createTempFile``, paths built from
+    ``tempfile.gettempdir()``/``os.tmpdir()``, ``/tmp`` in strings that are
+    not file arguments, and shell scripts.
+    """
+    f = _File(ctx)
+    sink = _TMP_SINKS[f.lang]
+    for stmt in f.statements():
+        view = f.view(stmt)
+        if f.lang == "python":
+            mk = _MKTEMP.search(view.code)
+            if mk and ("tempfile" in f.source):
+                hit = f.stmt_hit(
+                    view,
+                    mk.start(),
+                    "tempfile.mktemp() returns a name another process can claim first",
+                    "mktemp",
+                )
+                if hit is not None:
+                    yield hit
+                continue
+        for m in sink.finditer(view.code):
+            parsed = _call_args(f, view, m.end() - 1)
+            if parsed is None:
+                continue
+            close = parsed[0]
+            base = stmt.start
+            tmp = next(
+                (
+                    s
+                    for s in view.strings
+                    if m.end() <= s.start - base < close and _TMP_PATH.match(f.content(s))
+                ),
+                None,
+            )
+            if tmp is None:
+                continue
+            hit = f.stmt_hit(
+                view,
+                tmp.start - base,
+                "File in a shared temporary directory at a predictable path",
+                "fixed /tmp path",
+            )
+            if hit is not None:
+                yield hit
+            break
+
+
+# --- security/request-path-traversal -------------------------------------------------------------
+
+_PATH_SINKS = {
+    "python": re.compile(
+        r"(?<![\w.])(?:open|io\.open|send_file|FileResponse|Path|os\.path\.join|os\.remove|os\.unlink|os\.listdir|os\.rmdir|shutil\.rmtree|shutil\.copy\w{0,8})\s*\("
+    ),
+    "javascript": re.compile(
+        r"\b(?:res\s*\.\s*(?:sendFile|download)|fs(?:\.promises)?\s*\.\s*(?:readFile|readFileSync|createReadStream|writeFile|writeFileSync|unlink|unlinkSync|rm|rmSync|readdir|readdirSync|open|openSync)|path\s*\.\s*(?:join|resolve))\s*\("
+    ),
+    "go": re.compile(
+        r"\b(?:os\.(?:Open|OpenFile|ReadFile|Create|WriteFile|Remove|RemoveAll|ReadDir)|ioutil\.ReadFile|http\.ServeFile|filepath\.Join|c\.(?:File|FileAttachment))\s*\("
+    ),
+    "java": re.compile(
+        r"\bnew\s+(?:File|FileInputStream|FileOutputStream|FileReader|FileWriter)\s*\(|\bPaths\s*\.\s*get\s*\(|\bPath\s*\.\s*of\s*\(|\bFiles\s*\.\s*\w{2,24}\s*\(|(?<![\w.])File\s*\("
+    ),
+}
+_PATH_SINKS["typescript"] = _PATH_SINKS["javascript"]
+_PATH_SINKS["kotlin"] = _PATH_SINKS["java"]
+_REQUEST_SOURCES = {
+    "python": re.compile(
+        r"\brequest\s*\.\s*(?:args|form|values|GET|POST|query_params|path_params|files|json|cookies|data|match_info)\b"
+    ),
+    "javascript": re.compile(
+        r"\breq(?:uest)?\s*\.\s*(?:params|query|body|files?|cookies)\b|\bctx\s*\.\s*(?:params|query|request\s*\.\s*body)\b"
+    ),
+    "go": re.compile(
+        r"\br\s*\.\s*(?:URL\s*\.\s*Query\s*\(\s*\)\s*\.\s*Get|FormValue|PostFormValue|PathValue)\s*\(|\bmux\s*\.\s*Vars\s*\(|\bc\s*\.\s*(?:Param|Query|PostForm|DefaultQuery|Params\s*\.\s*ByName)\s*\(|\bchi\s*\.\s*URLParam\s*\("
+    ),
+    "java": re.compile(
+        r"\b\w{1,32}\s*\.\s*(?:getParameter|getHeader|getPathInfo|getQueryString)\s*\(|\bcall\s*\.\s*(?:parameters|request\s*\.\s*queryParameters)\s*\["
+    ),
+}
+_REQUEST_SOURCES["typescript"] = _REQUEST_SOURCES["javascript"]
+_REQUEST_SOURCES["kotlin"] = _REQUEST_SOURCES["java"]
+_PATH_SAFE = re.compile(
+    r"\b(?:secure_filename|basename|safe_join|send_from_directory|filepath\s*\.\s*Base|path\s*\.\s*Base|getFileName|FilenameUtils\s*\.\s*getName|sanitize\w{0,16})\b|\broot\s*:"
+)
+
+
+@rule(
+    id="security/request-path-traversal",
+    severity="warning",
+    title="Request value used as a file path",
+    languages=_CODE,
+    classes=_CLASSES,
+    rationale=(
+        "A path taken from the request can contain ../ or be absolute and reach files "
+        "outside the intended directory."
+    ),
+    hint=(
+        "Reduce the value to a base name or resolve it and check it stays inside the "
+        "intended directory."
+    ),
+    tags={"security", "cwe-22"},
+)
+def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
+    """A request parameter reaches a file API, directly or through a variable.
+
+    Sources: Flask/Django/Starlette ``request.args``/``form``/``GET``/
+    ``files``..., Express/Koa ``req.params``/``query``/``body``, Go
+    ``r.URL.Query().Get``/``FormValue``/``PathValue``/``mux.Vars``/gin
+    ``c.Param``, servlet ``getParameter``/``getPathInfo`` and Ktor
+    ``call.parameters``. Sinks: ``open``/``send_file``/``Path``/
+    ``os.path.join``, ``res.sendFile``/``fs.*``/``path.join``, ``os.Open``/
+    ``ReadFile``/``http.ServeFile``/``filepath.Join``, ``new File``/
+    ``Paths.get``/``Files.*``.
+
+    Ignores: values reduced with ``secure_filename``/``basename``/
+    ``filepath.Base``/``getFileName``, ``send_from_directory`` and
+    ``safe_join``, ``res.sendFile`` with a ``root`` option, framework path
+    parameters passed as function arguments (not traceable here), and
+    ``http.ServeFile`` with ``r.URL.Path`` (it rejects ``..``).
+    """
+    f = _File(ctx)
+    sink, source = _PATH_SINKS[f.lang], _REQUEST_SOURCES[f.lang]
+    for stmt, env in _walk(f):
+        if not f.touched(stmt):
+            continue
+        view = f.view(stmt)
+        for m in sink.finditer(view.code):
+            parsed = _call_args(f, view, m.end() - 1)
+            if parsed is None:
+                continue
+            close = parsed[0]
+            inside = view.code[m.end() : close]
+            if _PATH_SAFE.search(inside):
+                continue
+            extra: list[tuple[int, int]] = []
+            via = source.search(inside)
+            if via is None:
+                for name in set(_WORD.findall(inside)):
+                    pieces = env.lookup(name)
+                    if not pieces:
+                        continue
+                    texts = [f.view(p.stmt).code[p.start : p.end] for p in pieces]
+                    if any(source.search(t) for t in texts) and not any(
+                        _PATH_SAFE.search(t) for t in texts
+                    ):
+                        via = True  # type: ignore[assignment]
+                        extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
+                        break
+            if via is None:
+                continue
+            ranges = [(stmt.start_line, stmt.end_line), *extra]
+            hit = f.hit(
+                stmt.start + m.start(),
+                ranges,
+                "Request value used as a file path",
+                m.group(0).rstrip("( "),
+            )
+            if hit is not None:
+                yield hit
+            break
