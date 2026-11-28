@@ -1718,7 +1718,7 @@ _MCP_FILES = _globs(
 )
 _CODEX_CONFIG = _globs("**/.codex/*.toml", "**/.codex/**/*.toml")
 
-_CLAUDE_ALL_BASH = re.compile(r"Bash(?:\(\s*(?::?\*|\*:\*|\*\*)?\s*\))?")
+_CLAUDE_ALL_BASH = re.compile(r"Bash(?:\(\s*(?:(?::?\*|\*:\*|\*\*)\s*)?\))?")
 _CURSOR_ALL = re.compile(r"Shell\(\s*\*{1,2}(?:\s*:\s*\*)?\s*\)|Mcp\(\s*\*\s*(?::\s*\*\s*)?\)")
 _CATCH_ALL_PATTERN = frozenset(
     {"", "*", "**", ".*", ".+", "^.*$", "^.*", ".*$", "^.+$", "[\\s\\S]*"}
@@ -1906,7 +1906,7 @@ _FLAG_FULL_ACCESS = re.compile(
 _FLAG_ALLOWED_TOOLS = re.compile(
     r"(?<![\w-])--allowed-?[tT]ools(?:=|[ \t]+)(?P<value>[^\n]{0,200})"
 )
-_BARE_BASH = re.compile(r"(?<![\w(])Bash(?:\(\s*\*?\s*\))?(?=[\s,\"'\]]|$)")
+_BARE_BASH = re.compile(r"(?<![\w(])Bash(?:\(\s*(?:\*\s*)?\))?(?=[\s,\"'\]]|$)")
 _FLAG_FORCE = re.compile(r"(?<![\w-])(?:--force|-f)(?![\w-])")
 _AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent)(?![\w-])")
 _CURSOR_COMMAND = re.compile(r"(?<![\w-])cursor-agent(?![\w-])")
