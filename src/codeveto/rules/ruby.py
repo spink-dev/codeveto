@@ -305,7 +305,9 @@ def dynamic_send(ctx: FileContext) -> Iterator[Hit]:
 
 # --- ruby/kernel-open --------------------------------------------------------------
 
-_OPEN = re.compile(r"(?:(?<![\w@$:.])|(?<=Kernel\.))(?<!::)open\b(?![?!:]|[ \t]{0,20}=[^=~>])")
+_OPEN = re.compile(
+    r"(?:(?<![\w@$:.])|(?<=Kernel\.)|(?<=URI\.))(?<!::)open\b(?![?!:]|[ \t]{0,20}=[^=~>])"
+)
 _OWN_OPEN = re.compile(
     r"^[ \t]{0,200}(?:def[ \t]{1,50}(?:self[ \t]{0,20}\.[ \t]{0,20})?open\b"
     r"|class[ \t]{1,50}(?:::)?File\b|class[ \t]{0,20}<<[ \t]{0,20}File\b)",
@@ -348,13 +350,16 @@ def _literal_only(arg: str) -> bool:
         "(error). With any other variable it is still one path-check away from it and "
         "also reads URLs when open-uri is loaded (warning). A path built only from "
         "literals, constants, `__dir__` and `File.join`/`Rails.root` is not reported, nor "
-        "are `File.open`, `URI.open` or a file that defines its own `open`."
+        "are `File.open` or a file that defines its own `open`. open-uri's `URI.open` "
+        "hands any string that is not an absolute URL to `Kernel#open`, so it is an "
+        "error with `params` or a `|` literal too; with any other variable it is an "
+        "ordinary download and is not reported."
     ),
     hint="Use File.open or File.read for files, URI.open for URLs, Open3 for commands.",
     tags={"ruby", "security", "cwe-78"},
 )
 def kernel_open(ctx: FileContext) -> Iterator[Hit]:
-    """``open``/``Kernel.open`` whose first argument is not a fixed path."""
+    """``open``/``Kernel.open``/``URI.open`` whose first argument is not a fixed path."""
     masked = ctx.masked_code
     text_all = ctx.new_text or ""
     own: bool | None = None
@@ -363,12 +368,14 @@ def kernel_open(ctx: FileContext) -> Iterator[Hit]:
         for m in _OPEN.finditer(text):
             if _declared(text[: m.start()]):
                 continue
-            explicit = text[: m.start()].endswith("Kernel.")
-            if not explicit:
+            before = text[: m.start()]
+            uri = before.endswith("URI.")
+            if not uri and not before.endswith("Kernel."):
                 if own is None:
                     own = _defines_open(ctx)
                 if own:
-                    break
+                    continue
+            name = "URI.open" if uri else "open"
             lo, hi = _args(masked, base + m.end())
             if lo >= hi:
                 continue
@@ -382,11 +389,11 @@ def kernel_open(ctx: FileContext) -> Iterator[Hit]:
             if span is not None:
                 content = text_all[span.content_start : span.content_end]
                 if content.startswith("|"):
-                    evidence = "open: |"
+                    evidence = f"{name}: |"
             if evidence is None and _PARAMS.search(arg):
-                evidence = "open: params"
+                evidence = f"{name}: params"
             if evidence is None:
-                if _literal_only(arg):
+                if uri or _literal_only(arg):
                     continue
                 evidence = "open: variable"
                 severity = "warning"

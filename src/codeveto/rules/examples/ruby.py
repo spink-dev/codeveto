@@ -140,6 +140,29 @@ EXAMPLES = {
             "end\n",
             note="A literal starting with | is a command (error); a variable path is a warning.",
         ),
+        bad(
+            "app/controllers/feeds_controller.rb",
+            "require 'open-uri'\n"
+            "\n"
+            "class FeedsController < ApplicationController\n"
+            "  def preview\n"
+            "    @xml = URI.open(params[:url]).read  # expect\n"
+            "  end\n"
+            "end\n",
+            note="URI.open passes a string that is not an absolute URL (|cmd) to Kernel#open.",
+        ),
+        good(
+            "app/jobs/feed_refresh_job.rb",
+            "require 'open-uri'\n"
+            "\n"
+            "class FeedRefreshJob < ApplicationJob\n"
+            "  def perform(feed_url)\n"
+            "    xml = URI.open(feed_url).read\n"
+            "    Feed.find_by!(url: feed_url).update!(xml: xml)\n"
+            "  end\n"
+            "end\n",
+            note="URI.open of a stored URL is an ordinary download.",
+        ),
         good(
             "lib/tasks/report.rake",
             "task :report do\n"

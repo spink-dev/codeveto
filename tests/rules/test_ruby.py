@@ -135,7 +135,6 @@ def test_kernel_open_severity_levels() -> None:
     "line",
     [
         "File.open(path)\n",
-        "URI.open(url)\n",
         "Tempfile.open('x')\n",
         "x = :open\n",
         "state = { open: true }\n",
@@ -211,3 +210,21 @@ def test_rescue_exception_body_ends_at_the_dedent() -> None:
 def test_rescue_exception_quiet_in_tests() -> None:
     text = "begin\n  x\nrescue Exception\n  nil\nend\n"
     assert _lines(text, "ruby/rescue-exception", path="test/a_test.rb") == []
+
+
+def test_kernel_open_uri_open_is_an_error_on_params_or_a_pipe_only() -> None:
+    text = (
+        "URI.open(params[:feed])\n"
+        "URI.open('| id')\n"
+        "URI.open(feed_url)\n"
+        'URI.open("https://#{host}/feed.xml")\n'
+        "::URI.open params.fetch(:u) do |io| io.read end\n"
+        "OpenURI.open_uri(params[:u])\n"
+    )
+    got = [(f.line, f.severity.value) for f in _findings(text, "ruby/kernel-open")]
+    assert got == [(1, "error"), (2, "error"), (5, "error")]
+
+
+def test_kernel_open_uri_open_ignores_an_own_open_definition() -> None:
+    text = "class Feed\n  def open(x); end\n  def load\n    URI.open(params[:u])\n  end\nend\n"
+    assert _lines(text, "ruby/kernel-open") == [4]
