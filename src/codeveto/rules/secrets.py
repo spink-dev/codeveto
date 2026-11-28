@@ -15,9 +15,9 @@ Placeholders (``<your-token>``, ``xxxx``, ``changeme``, ``${VAR}``,
 ``$(cmd)``, ``os.environ[...]``, ``process.env.X``, template syntax) and
 obviously fake values (long runs of one character, ``0123456789``-style
 sequences, too few distinct characters) never fire. Known documentation dummy
-values (canaries) are reported by ``secrets/canary`` as notes instead of by
-the provider rule: findings have one severity per rule, so the downgrade is a
-rule of its own.
+values (canaries: the AWS ``EXAMPLE`` key ID and secret, GitHub's and Stripe's
+documentation tokens, the jwt.io sample) are reported by their provider rule
+as notes.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-from codeveto.languages import FILE_CLASSES
 from codeveto.rules.base import FileContext, Hit, rule
 
 # --- Shared value checks ----------------------------------------------------------
@@ -301,13 +300,15 @@ class Token:
     value: str
     full_line: str
 
-    def hit(self, label: str) -> Hit:
+    def hit(self, label: str, *, canary: bool = False) -> Hit:
+        """The hit for this token; a known documentation dummy value is only a note."""
         return Hit(
             self.line,
             column=self.start + 1,
-            message=f"{label} in the change",
+            message=f"Documentation dummy {label}" if canary else f"{label} in the change",
             evidence=f"{label} {fingerprint(self.value)}",
             redact=((self.line, self.start + 1, self.end + 1),),
+            severity="note" if canary else None,
         )
 
 
@@ -569,12 +570,11 @@ PROVIDERS: dict[str, tuple[Provider, ...]] = {
 def _provider_hits(ctx: FileContext, rule_id: str) -> Iterator[Hit]:
     for provider in PROVIDERS[rule_id]:
         for token, canary in provider.tokens(ctx):
-            if not canary:
-                yield token.hit(provider.label)
+            yield token.hit(provider.label, canary=canary)
 
 
 def _provider_spans(ctx: FileContext) -> dict[int, list[tuple[int, int]]]:
-    """Changed-line spans that a provider rule or the canary rule already reports."""
+    """Changed-line spans that a provider rule already reports (canaries included)."""
     spans: dict[int, list[tuple[int, int]]] = {}
     for providers in PROVIDERS.values():
         for provider in providers:
@@ -589,7 +589,7 @@ _PEM_BEGIN = re.compile(
     r"-----BEGIN (?P<label>(?:[A-Z0-9]{2,12} ){0,3}PRIVATE KEY(?: BLOCK)?)-----"
 )
 _PEM_HEADER = re.compile(r"[A-Za-z][A-Za-z-]{1,30}: ")
-_BASE64_LINE = re.compile(r"=?[A-Za-z0-9+/]{1,4096}={0,3}")  # PGP checksums start with =
+_BASE64_LINE = re.compile(r"=?[A-Za-z0-9+/]{1,16384}={0,3}")  # PGP checksums start with =
 _BASE64_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
 _PEM_MAX_LINES = 400
 _PEM_MIN_BODY = 64
@@ -763,8 +763,8 @@ def _local_or_example(host: str) -> bool:
 def real_url_password(match: re.Match[str], strict_hosts: bool = True) -> bool:
     """Is the password of a ``scheme://user:password@host`` match a real literal?"""
     user, password, host = match.group("user"), match.group("password"), match.group("host")
-    if is_placeholder(password) or password == user or "%s" in password:
-        return False
+    if is_placeholder(password) or password == user or user.lower() == "anonymous":
+        return False  # anonymous FTP-style logins take an e-mail address, not a secret
     if password.isdigit() and len(password) <= 5:
         return False  # host:port, not a password
     if not strict_hosts:
@@ -883,9 +883,8 @@ def _value_span(line: str, start: int) -> tuple[int, int] | None:
         return None
     if rest[0] in "\"'":
         close = rest.find(rest[0], 1)
-        if close < 0:
-            return start + 1, len(line.rstrip("\r"))
-        return start + 1, start + close
+        end = len(line.rstrip("\r")) if close < 0 else start + close
+        return (start + 1, end) if end > start + 1 else None
     hi = len(line.rstrip("\r\n"))
     for marker in (" #", "\t#", " ;"):
         cut = line.find(marker, start)
@@ -985,20 +984,21 @@ _provider_rule(
     "secrets/aws-access-key",
     "AWS access key ID",
     "An AKIA/ASIA access key ID names a live AWS credential and is usually committed next to "
-    "its secret. The documentation IDs ending in EXAMPLE are canaries, not keys.",
+    "its secret. The documentation IDs ending in EXAMPLE are canaries and only a note.",
 )
 _provider_rule(
     "secrets/aws-secret-key",
     "AWS secret access key",
     "A 40-character secret assigned to an AWS secret access key name grants the key's AWS "
-    "permissions. The documentation secret ending in EXAMPLEKEY is a canary.",
+    "permissions. The documentation secret ending in EXAMPLEKEY is a canary and only a note.",
 )
 _provider_rule(
     "secrets/github-token",
     "GitHub token",
     "A GitHub personal access, OAuth, app or refresh token gives repository and API access. "
     "Classic tokens (ghp_, gho_, ghu_, ghs_, ghr_) must carry a valid CRC32 checksum, so "
-    "hand-typed fakes are not reported; fine-grained github_pat_ tokens are checked by shape.",
+    "hand-typed fakes are not reported; fine-grained github_pat_ tokens are checked by shape. "
+    "GitHub's documentation token is a canary and only a note.",
 )
 _provider_rule(
     "secrets/gitlab-token",
@@ -1020,7 +1020,8 @@ _provider_rule(
     "secrets/stripe-live-key",
     "Stripe live secret key",
     "A live secret or restricted Stripe key moves real money. Test keys (sk_test_) and "
-    "publishable keys (pk_) are not reported; Stripe's documentation sample bodies are canaries.",
+    "publishable keys (pk_) are not reported; Stripe's documentation sample bodies are "
+    "canaries and only a note.",
 )
 _provider_rule(
     "secrets/google-api-key",
@@ -1055,30 +1056,13 @@ _provider_rule(
     "JSON Web Token",
     "A signed JWT is a bearer credential until it expires, and expiry is often far away or "
     "absent. It may also be a harmless fixture, so this is a warning; the jwt.io sample is a "
-    "canary.",
+    "canary and only a note.",
     severity="warning",
 )
 
 
-@rule(
-    id="secrets/canary",
-    severity="note",
-    title="Known dummy credential",
-    rationale=(
-        "Documentation dummy values (the AWS EXAMPLE key ID and secret, GitHub's and Stripe's "
-        "documentation tokens, the jwt.io sample) are not secrets, but they look like one to "
-        "every scanner; they are listed so a reviewer can confirm nothing real sits next to them."
-    ),
-    hint="Nothing to rotate; keep real credentials out of the repository.",
-    tags={"secrets"},
-)
-def canary(ctx: FileContext) -> Iterator[Hit]:
-    """A provider token format matched a known documentation dummy value."""
-    for providers in PROVIDERS.values():
-        for provider in providers:
-            for token, is_canary in provider.tokens(ctx):
-                if is_canary:
-                    yield token.hit(f"Documentation dummy {provider.label}")
+_NOTE_CLASSES = frozenset({"test", "docs"})
+"""Classes where fixtures and samples are common: heuristic rules report less there."""
 
 
 @rule(
@@ -1088,8 +1072,10 @@ def canary(ctx: FileContext) -> Iterator[Hit]:
     rationale=(
         "A password or token in a URL's user-info part travels into logs, shell history and "
         "error reports. Placeholders, references (${VAR}, $VAR, {password}, %s), a password equal "
-        "to the user name, documentation defaults and loopback or example hosts are not reported; "
-        "on a single-label service host (a compose or cluster name) only a strong password is."
+        "to the user name, anonymous logins, documentation defaults and loopback or example hosts "
+        "are not reported; on a single-label service host (a compose or cluster name) only a "
+        "strong password is. In test and documentation files, where URL fixtures and samples are "
+        "common, a hit is a warning."
     ),
     hint="Pass the password separately (an environment variable, a secret store, a .netrc).",
     tags={"secrets", "cwe-798"},
@@ -1112,23 +1098,21 @@ def url_credentials(ctx: FileContext) -> Iterator[Hit]:
             message=f"Password in a {match.group('scheme')} URL",
             evidence=f"url-password {fingerprint(value)}",
             redact=((number, match.start("password") + 1, match.end("password") + 1),),
+            severity="warning" if ctx.file_class in _NOTE_CLASSES else None,
         )
-
-
-_GENERIC_CLASSES = frozenset(FILE_CLASSES) - {"test", "docs"}
 
 
 @rule(
     id="secrets/generic-assignment",
     severity="warning",
     title="Secret-looking value assigned to a secret name",
-    classes=_GENERIC_CLASSES,
     rationale=(
         "A literal with the length and entropy of generated key material, assigned to a name "
         "like password, secret, token or api_key, is most likely a real credential. Empty "
         "strings, placeholders, references, password hashes, words and identifiers are not "
-        "reported, nor are test and documentation files, in-file test regions, or values a "
-        "provider rule, .env or credential-file rule already reports."
+        "reported, nor are values a provider rule, .env or credential-file rule already "
+        "reports. In test and documentation files and in-file test regions, where fixtures are "
+        "common, a hit is only a note."
     ),
     hint="Load the value from the environment or a secret store, and rotate it if it was real.",
     tags={"secrets", "cwe-798"},
@@ -1147,18 +1131,18 @@ def generic_assignment(ctx: FileContext) -> Iterator[Hit]:
         value, start, end = found
         if is_placeholder(value) or not looks_random(value):
             continue
-        if ctx.in_test_region(number):
-            continue
         if covered is None:
             covered = _provider_spans(ctx)
         if any(lo < end and start < hi for lo, hi in covered.get(number, ())):
             continue
+        fixture = ctx.file_class in _NOTE_CLASSES or ctx.in_test_region(number)
         yield Hit(
             number,
             column=start + 1,
             message="Secret-looking literal assigned to a secret name",
             evidence=f"assignment {fingerprint(value)}",
             redact=((number, start + 1, end + 1),),
+            severity="note" if fixture else None,
         )
 
 

@@ -129,6 +129,9 @@ JWT_HS = jwt(
     {"sub": "svc-billing", "iat": 1767225600, "scope": "invoices:write"},
 )
 JWT_RS = jwt("jwt-rs", {"alg": "RS256", "kid": "k2"}, {"iss": "https://auth.acme.io", "sub": "42"})
+NOT_JWT = ".".join(
+    ("eyJ" + material("hdr", 20, URLSAFE), "eyJ" + material("pl", 20), material("sig", 43, URLSAFE))
+)
 JWT_CANARY = jwt(
     "jwt-io",
     {"alg": "HS256", "typ": "JWT"},
@@ -152,7 +155,7 @@ EXAMPLES = {
         bad(
             "src/billing/signing.py",
             f'SIGNING_KEY = """{BEGIN_RSA}  # expect\n' + "\n".join(KEY_LINES[1:]) + '\n"""\n',
-            note="A PEM key pasted into a module; the hit spans the block and redacts each body line.",
+            note="A PEM key pasted into a module: the hit spans the block, each body line redacted.",
         ),
         bad(
             "deploy/service-account.json",
@@ -210,10 +213,10 @@ EXAMPLES = {
             "}\n",
             note="Temporary (ASIA) key IDs are credentials too.",
         ),
-        good(
+        bad(
             "docs/aws.md",
-            f"Set `AWS_ACCESS_KEY_ID`, for example `{AWS_ID_CANARY}`.\n",
-            note="AWS's documentation key ID is a canary: secrets/canary reports it as a note.",
+            f"Set `AWS_ACCESS_KEY_ID`, for example `{AWS_ID_CANARY}`.  <!-- expect -->\n",
+            note="AWS's documentation key ID is a canary: reported as a note only.",
         ),
         good(
             "src/storage/settings.py",
@@ -232,10 +235,15 @@ EXAMPLES = {
             "deploy/backup.yaml",
             f"s3:\n  accessKeyId: !ref backup-id\n  secretAccessKey: {AWS_SECRET_2}  # expect\n",
         ),
-        good(
+        bad(
             "docs/aws.md",
-            f"aws_secret_access_key = {AWS_SECRET_CANARY}\n",
-            note="The documentation secret is a canary (a note from secrets/canary).",
+            f"aws_secret_access_key = {AWS_SECRET_CANARY}  <!-- expect -->\n",
+            note="AWS's documentation secret is a canary: reported as a note only.",
+        ),
+        good(
+            "src/storage/manifest.py",
+            f'BACKUP_ETAG = "{AWS_SECRET}"\n',
+            note="Without an AWS secret key name, 40 base64 characters are just data.",
         ),
         good(
             "src/storage/settings.py",
@@ -265,10 +273,11 @@ EXAMPLES = {
             "README.md",
             "Create a token (`ghp_" + "x" * 36 + "`) and export it as `GITHUB_TOKEN`.\n",
         ),
-        good(
+        bad(
             "docs/api.md",
-            f"curl -H 'Authorization: Bearer {GHP_CANARY}' https://api.github.com/user\n",
-            note="GitHub's documentation token is a canary.",
+            f"curl -H 'Authorization: Bearer {GHP_CANARY}' https://api.github.com/user"
+            "  <!-- expect -->\n",
+            note="GitHub's documentation token is a canary: reported as a note only.",
         ),
     ],
     "secrets/gitlab-token": [
@@ -312,11 +321,12 @@ EXAMPLES = {
             f'TEST_KEY = "{STRIPE_TEST}"\nPUBLISHABLE_KEY = "{STRIPE_PK}"\n',
             note="Test keys and publishable keys are not live secrets.",
         ),
-        good(
+        bad(
             "docs/payments.md",
-            f"stripe.api_key = '{STRIPE_CANARY}'\n",
-            note="Stripe's documentation key body is a canary.",
+            f"stripe.api_key = '{STRIPE_CANARY}'  <!-- expect -->\n",
+            note="Stripe's documentation key body is a canary: reported as a note only.",
         ),
+        good("payments/client.py", 'stripe.api_key = os.environ["STRIPE_SECRET_KEY"]\n'),
     ],
     "secrets/google-api-key": [
         bad("services/geocode.py", f'MAPS_KEY = "{GOOGLE}"  # expect\n'),
@@ -374,33 +384,26 @@ EXAMPLES = {
             "deploy/gateway.yaml",
             f"upstream:\n  authorization: Bearer {JWT_RS}  # expect\n",
         ),
+        bad(
+            "tests/test_auth.py",
+            f'SAMPLE = "{JWT_CANARY}"  # expect\n',
+            note="The jwt.io sample is a canary: reported as a note only.",
+        ),
         good(
-            "docs/auth.md",
-            f"Decode `{JWT_CANARY}` on jwt.io to see the claims.\n",
-            note="The jwt.io sample is a canary.",
+            "src/auth/fixtures.py",
+            f'NOT_A_JWT = "{NOT_JWT}"\n',
+            note="A header that does not decode to JSON with an algorithm is not a JWT.",
         ),
         good(
             "src/auth/tokens.py",
             'JWT_PREFIX = "eyJ"\ntoken = jwt.encode(claims, key, algorithm="RS256")\n',
         ),
     ],
-    "secrets/canary": [
-        bad("docs/aws.md", f"export AWS_ACCESS_KEY_ID={AWS_ID_CANARY}  <!-- expect -->\n"),
-        bad("tests/test_auth.py", f'SAMPLE = "{JWT_CANARY}"  # expect\n'),
-        bad(
-            "docs/payments.md",
-            f"stripe.api_key = '{STRIPE_CANARY}'  <!-- expect -->\n",
-        ),
-        good(
-            "src/storage/settings.py",
-            f'AWS_ACCESS_KEY_ID = "{AWS_ID}"\n'.replace(AWS_ID, "AKIA" + "X" * 16),
-        ),
-        good("docs/aws.md", "AWS documentation key IDs end in `EXAMPLE`.\n"),
-    ],
     "secrets/url-credentials": [
         bad(
             "src/db.py",
-            f'MONGO_URL = "mongodb+srv://app:{PASSWORD}@cluster0.x7k2q.mongodb.net/shop"  # expect\n',
+            f'MONGO_URL = "mongodb+srv://app:{PASSWORD}@cluster0.x7k2q.mongodb.net/shop"'
+            "  # expect\n",
         ),
         bad(
             "scripts/mirror.sh",
@@ -408,8 +411,14 @@ EXAMPLES = {
         ),
         bad(
             "deploy/compose.yml",
-            f"    environment:\n      DATABASE_URL: postgres://app:{PASSWORD}@db:5432/app  # expect\n",
+            "    environment:\n"
+            f"      DATABASE_URL: postgres://app:{PASSWORD}@db:5432/app  # expect\n",
             note="On a service name only a strong password is reported.",
+        ),
+        bad(
+            "tests/test_clone.py",
+            f'REMOTE = "https://ci:{PASSWORD_2}@git.acme.io/platform/api.git"  # expect\n',
+            note="In test files a hit is only a warning.",
         ),
         good(
             "docker-compose.yml",
@@ -434,7 +443,9 @@ EXAMPLES = {
         bad("src/app/settings.py", f'SECRET_KEY = "{DJANGO_KEY}"  # expect\n'),
         bad(
             "config/oauth.yaml",
-            f"google:\n  client_id: 1234.apps.googleusercontent.com\n  client_secret: {CLIENT_SECRET}  # expect\n",
+            "google:\n"
+            "  client_id: 1234.apps.googleusercontent.com\n"
+            f"  client_secret: {CLIENT_SECRET}  # expect\n",
         ),
         bad("web/src/api.js", f"const apiKey = '{API_KEY}';  // expect\n"),
         good(
@@ -451,10 +462,15 @@ EXAMPLES = {
             'api_key = "your-api-key-here"\n'
             "max_tokens = 4096\n",
         ),
-        good(
+        bad(
             "tests/test_auth.py",
-            f'password = "{PASSWORD}"\n',
-            note="Test files are not checked by this rule.",
+            f'password = "{PASSWORD}"  # expect\n',
+            note="In test files a hit is only a note.",
+        ),
+        good(
+            ".github/workflows/deploy.yml",
+            "env:\n  CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}\n",
+            note="A reference to a CI secret.",
         ),
     ],
     "secrets/env-file": [
@@ -494,7 +510,8 @@ EXAMPLES = {
         good(".npmrc", "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\nalways-auth=true\n"),
         good(
             ".pypirc",
-            "[distutils]\nindex-servers = pypi\n\n[pypi]\nusername = __token__\npassword = <your-token>\n",
+            "[distutils]\nindex-servers = pypi\n\n"
+            "[pypi]\nusername = __token__\npassword = <your-token>\n",
         ),
         good(
             "credentials.json.template",
