@@ -11,11 +11,12 @@ is enforced, and what it does not protect against.
 
 | Version | Supported |
 | --- | --- |
-| 0.1.x | yes |
+| 0.3.x | yes |
 | older | no |
 
-Fixes are released as a new patch version. The GitHub Action follows the movable `v0.1`
-tag; workflows pinned to a commit SHA need to move the pin to the fixed release.
+Only the latest minor version is supported. Fixes are released as a new patch version of
+it. The GitHub Action follows the movable `v0.3` tag; workflows pinned to a commit SHA need
+to move the pin to the fixed release.
 
 ## Reporting a vulnerability
 
