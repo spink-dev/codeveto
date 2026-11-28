@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, fields
 
 from codeveto.lexers import StringSpan
-from codeveto.rules.base import FileContext, Hit, PartialCoverage, rule
+from codeveto.rules.base import FileContext, Hit, PartialCoverage, Severity, rule
 from codeveto.statements import Statement
 
 _CLASSES = frozenset({"source", "agent-config"})
@@ -176,7 +176,7 @@ class _File:
             if not _HIT_HAS_SEVERITY:
                 return None
             return Hit(
-                at, column=col, message=message, evidence=_norm(evidence), severity="warning"
+                at, column=col, message=message, evidence=_norm(evidence), severity=Severity.WARNING
             )  # type: ignore[call-arg]
         return Hit(at, column=col, message=message, evidence=_norm(evidence))
 
@@ -2154,11 +2154,10 @@ def _shell_tokens(code: str, start: int) -> list[tuple[int, str]]:
     end = _SHELL_END.search(code, start)
     stop = end.start() if end else len(code)
     stop = min(stop, start + 1000)
-    return [
-        (m.start(), m.group(0))
-        for m in re.finditer(r"\S{1,400}", code[:stop])
-        if m.start() >= start
-    ]
+    return [(m.start(), m.group(0)) for m in _SHELL_TOKEN.finditer(code, start, stop)]
+
+
+_SHELL_TOKEN = re.compile(r"\S{1,400}")
 
 
 def _tls_shell(f: _File) -> Iterator[Hit]:
@@ -2410,7 +2409,7 @@ def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
         if qual in ("os.chmod", "os.lchmod", "os.fchmod"):
             mode_node = _py_arg(node, 1, "mode")
         elif isinstance(node.func, ast.Attribute) and node.func.attr in ("chmod", "lchmod"):
-            mode_node = _py_arg(node, 0, "mode")
+            mode_node = _py_kw(node, "mode") or (node.args[-1] if node.args else None)
         else:
             continue
         mode = _py_mode(mode_node)
