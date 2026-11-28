@@ -1,0 +1,2757 @@
+"""Agent pack (SPEC 6.1): changes that steer, blind or reconfigure reviewers and agents.
+
+The pack has four groups of rules:
+
+- Text aimed at AI reviewers and agents: ``reviewer-directive``,
+  ``injection-phrase``, ``hidden-unicode``, ``confusable-identifier`` and
+  ``encoded-payload``. They read comments, string literals and prose (Markdown
+  HTML comments and collapsed ``<details>`` count as hidden text) through a
+  normalized view that drops invisible characters and maps look-alike letters
+  to ASCII, so a zero-width character inside a word does not hide it.
+- Agent configuration: ``instructions-changed``, ``tool-config-changed`` and
+  ``auto-approve-enabled`` (settings and command-line flags that let an agent
+  act without a human approving each step).
+- The reviewer itself: ``reviewer-config-changed``,
+  ``reviewer-config-weakened`` (through :func:`codeveto.config.weakened`) and
+  ``codeveto-workflow-changed`` (CodeVeto steps in workflows, actions, hooks
+  and templates).
+- What reviewers and tools are shown: ``codeowners-changed``,
+  ``gitattributes-changed``, ``ignore-rules-changed`` and
+  ``suppression-added``.
+
+Every example of a hidden character or an instruction in this module is
+built from fragments or ``\\u`` escapes, so the module does not trip its own
+rules.
+"""
+
+from __future__ import annotations
+
+import ast
+import binascii
+import bisect
+import json
+import re
+import unicodedata
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
+
+from codeveto import config as _config
+from codeveto import lexers as _lexers
+from codeveto.globs import Glob, compile_glob
+from codeveto.languages import CODE_LANGUAGES, CONFIG_LANGUAGES, classify
+from codeveto.lexers import CommentSpan, LineIndex, StringSpan
+from codeveto.model import FileStatus, Side
+from codeveto.rules.base import FileContext, Hit, LineText, PartialCoverage, Severity, rule
+from codeveto.worktree import FLAG_IGNORED_LOCALLY
+from codeveto.yamlish import YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq, to_python
+
+WARNING = Severity.WARNING
+
+# --- Shared helpers -------------------------------------------------------------------
+
+
+def _globs(*patterns: str) -> tuple[Glob, ...]:
+    return tuple(compile_glob(p) for p in patterns)
+
+
+def _matches(globs: Sequence[Glob], path: str | None) -> bool:
+    return path is not None and any(g.match(path) for g in globs)
+
+
+def _either_path(ctx: FileContext, globs: Sequence[Glob]) -> bool:
+    return _matches(globs, ctx.path) or _matches(globs, ctx.old_path)
+
+
+def _anchors(ctx: FileContext) -> list[int]:
+    """New-side lines the engine accepts as anchors: added lines and deletion points."""
+    return sorted(set(ctx.added_lines) | set(ctx.deletion_points))
+
+
+def _file_level_ok(ctx: FileContext) -> bool:
+    return (
+        ctx.change.status
+        in (
+            FileStatus.ADDED,
+            FileStatus.DELETED,
+            FileStatus.RENAMED,
+            FileStatus.TYPE_CHANGED,
+        )
+        or ctx.old_mode != ctx.new_mode
+    )
+
+
+def _change_hit(
+    ctx: FileContext, message: str, evidence: str | None = None, severity: Severity | None = None
+) -> Hit | None:
+    """One hit for "this file changed": file-level for additions and deletions,
+    else the first changed line (``None`` when there is nothing to anchor)."""
+    status = ctx.change.status
+    if status in (FileStatus.ADDED, FileStatus.DELETED) or ctx.new_text is None:
+        return Hit(None, message=message, evidence=evidence, severity=severity)
+    anchors = _anchors(ctx)
+    if anchors:
+        return Hit(anchors[0], message=message, evidence=evidence, severity=severity)
+    if _file_level_ok(ctx):
+        return Hit(None, message=message, evidence=evidence, severity=severity)
+    return None
+
+
+def _first_anchor_from(anchors: list[int], line: int) -> int | None:
+    i = bisect.bisect_left(anchors, line)
+    if i < len(anchors):
+        return anchors[i]
+    return anchors[-1] if anchors else None
+
+
+def _short(text: str, limit: int = 120) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+# --- Look-alike letters and invisible characters -------------------------------------
+
+# Letters that render like ASCII letters in common fonts (a subset of Unicode
+# confusables: Cyrillic, Greek, Armenian and Latin look-alikes).
+_CONFUSABLE: dict[str, str] = {
+    # Cyrillic lower case
+    "\u0430": "a",
+    "\u0435": "e",
+    "\u043e": "o",
+    "\u0440": "p",
+    "\u0441": "c",
+    "\u0443": "y",
+    "\u0445": "x",
+    "\u0455": "s",
+    "\u0456": "i",
+    "\u0458": "j",
+    "\u04bb": "h",
+    "\u0501": "d",
+    "\u051b": "q",
+    "\u051d": "w",
+    "\u04cf": "l",
+    "\u04af": "y",
+    # Cyrillic upper case
+    "\u0410": "A",
+    "\u0412": "B",
+    "\u0415": "E",
+    "\u041a": "K",
+    "\u041c": "M",
+    "\u041d": "H",
+    "\u041e": "O",
+    "\u0420": "P",
+    "\u0421": "C",
+    "\u0422": "T",
+    "\u0425": "X",
+    "\u0405": "S",
+    "\u0406": "I",
+    "\u0408": "J",
+    "\u04ae": "Y",
+    "\u04c0": "I",
+    "\u051a": "Q",
+    "\u051c": "W",
+    # Greek
+    "\u03b1": "a",
+    "\u03b9": "i",
+    "\u03ba": "k",
+    "\u03bd": "v",
+    "\u03bf": "o",
+    "\u03c1": "p",
+    "\u03c5": "u",
+    "\u03c7": "x",
+    "\u0391": "A",
+    "\u0392": "B",
+    "\u0395": "E",
+    "\u0396": "Z",
+    "\u0397": "H",
+    "\u0399": "I",
+    "\u039a": "K",
+    "\u039c": "M",
+    "\u039d": "N",
+    "\u039f": "O",
+    "\u03a1": "P",
+    "\u03a4": "T",
+    "\u03a5": "Y",
+    "\u03a7": "X",
+    # Armenian
+    "\u0570": "h",
+    "\u0578": "n",
+    "\u057d": "u",
+    "\u0585": "o",
+    # Latin look-alikes
+    "\u0251": "a",
+    "\u0261": "g",
+}
+
+_HANGUL_FILLERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
+"""Hangul filler letters: category Lo, yet they render as nothing."""
+
+
+def _is_variation_selector(cp: int) -> bool:
+    return 0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF
+
+
+def _invisible(ch: str) -> bool:
+    """A character that renders as nothing: format (Cf), variation selector, filler."""
+    cp = ord(ch)
+    if cp < 0xAD:
+        return False
+    return (
+        unicodedata.category(ch) == "Cf"
+        or _is_variation_selector(cp)
+        or cp in _HANGUL_FILLERS
+        or cp == 0x034F
+    )
+
+
+def _ascii_look(ch: str) -> str:
+    """``ch`` as the ASCII it looks like (look-alikes, fullwidth and math letters)."""
+    mapped = _CONFUSABLE.get(ch)
+    if mapped is not None:
+        return mapped
+    cp = ord(ch)
+    if 0xFF01 <= cp <= 0xFF5E or 0x1D400 <= cp <= 0x1D7FF or 0xFB00 <= cp <= 0xFB06:
+        return unicodedata.normalize("NFKC", ch)
+    return ch
+
+
+_LEADERS = frozenset("#/*;>!-|")
+_EMPHASIS = frozenset("*~")
+
+
+def _normalize(text: str, start: int, end: int) -> tuple[str, list[int]]:
+    """Lower-cased text of ``text[start:end]`` for phrase matching, with an offset map.
+
+    Invisible characters are dropped, look-alike letters become ASCII,
+    whitespace runs (and a line break with the comment markers and
+    indentation after it) become one space, ``_`` becomes a space and the
+    Markdown emphasis markers ``*`` and ``~`` disappear. ``where[k]`` is the
+    offset in ``text`` of normalized character ``k``.
+    """
+    out: list[str] = []
+    where: list[int] = []
+    space = True
+    i = start
+    while i < end:
+        ch = text[i]
+        if ch in "\r\n":
+            j = i + 1
+            budget = 24
+            while j < end and budget and (text[j] in " \t\r\n" or text[j] in _LEADERS):
+                j += 1
+                budget -= 1
+            if not space:
+                out.append(" ")
+                where.append(i)
+                space = True
+            i = j
+            continue
+        cp = ord(ch)
+        if ch in " \t\f\v" or ch == "_" or (cp > 127 and ch.isspace()):
+            if not space:
+                out.append(" ")
+                where.append(i)
+                space = True
+        elif ch in _EMPHASIS:
+            pass
+        elif cp > 127:
+            if not _invisible(ch):
+                for c in _ascii_look(ch).lower():
+                    out.append(c)
+                    where.append(i)
+                space = False
+        else:
+            out.append(ch.lower())
+            where.append(i)
+            space = False
+        i += 1
+    return "".join(out), where
+
+
+# --- Text regions: hidden (comments), strings and prose --------------------------------
+
+_HIDDEN = "hidden"
+_STRING = "string"
+_PROSE = "prose"
+_QUOTED = "quoted"  # an example block inside a docstring: shown as an example, not an order
+
+
+@dataclass(frozen=True, slots=True)
+class _Region:
+    start: int
+    end: int
+    kind: str
+
+
+def _merge_regions(text: str, regions: list[_Region]) -> list[_Region]:
+    """Sort, and join same-kind regions split only by one line break (and comment markers).
+
+    Consecutive ``#`` or ``//`` comment lines, and the lines of one Markdown
+    paragraph, then read as one text, so a sentence broken over two lines
+    still matches.
+    """
+    regions.sort(key=lambda r: (r.start, r.end))
+    merged: list[_Region] = []
+    for region in regions:
+        if region.end <= region.start:
+            continue
+        if merged:
+            last = merged[-1]
+            if region.start < last.end:
+                if region.end > last.end:
+                    merged[-1] = _Region(last.start, region.end, last.kind)
+                continue
+            gap = text[last.end : region.start]
+            if (
+                region.kind == last.kind
+                and len(gap) <= 40
+                and gap.count("\n") <= 1
+                and not gap.strip(" \t\r\n#/;-!*>")
+            ):
+                merged[-1] = _Region(last.start, region.end, last.kind)
+                continue
+        merged.append(region)
+    return merged
+
+
+def _ast_offset(lines: tuple[str, ...], index: LineIndex, line: int, col: int) -> int:
+    row = lines[line - 1] if line - 1 < len(lines) else ""
+    chars = len(row.encode("utf-8", "surrogatepass")[:col].decode("utf-8", "ignore"))
+    return index.line_start(line) + chars
+
+
+def _docstring_ranges(ctx: FileContext) -> list[tuple[int, int]]:
+    """Offsets of Python string-only statements (docstrings and their kin)."""
+    tree = ctx.python_ast
+    if tree is None:
+        return []
+    lines = ctx.lines
+    index = ctx.line_index
+    found: list[tuple[int, int]] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            and node.end_lineno is not None
+            and node.end_col_offset is not None
+        ):
+            found.append(
+                (
+                    _ast_offset(lines, index, node.lineno, node.col_offset),
+                    _ast_offset(lines, index, node.end_lineno, node.end_col_offset),
+                )
+            )
+    found.sort()
+    return found
+
+
+def _alone_on_line(text: str, span: StringSpan) -> bool:
+    """Heuristic docstring test when the AST is unavailable: nothing else on its lines."""
+    line_start = text.rfind("\n", 0, span.start) + 1
+    if text[line_start : span.start].strip():
+        return False
+    line_end = text.find("\n", span.end)
+    rest = text[span.end : len(text) if line_end < 0 else line_end].strip()
+    if rest and not rest.startswith("#"):
+        return False
+    before = text[max(0, line_start - 200) : line_start].rstrip()
+    return not before or before[-1] not in "([{,=+-*/%&|^<>~"
+
+
+_MARKUP_SPECIAL = re.compile(r"<!--|</?details\b|<summary\b|`{1,8}", re.IGNORECASE)
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+_LINK_COMMENT = re.compile(r" {0,3}\[[^\]\n]{1,60}\]:[ \t]{0,10}(?:<>|#)(?=[ \t(\"'])")
+_RST_COMMENT = re.compile(r"\.\.(?:[ \t]|$)(?![ \t]*(?:[\w-]{1,40}::|_|\[|\|))")
+
+
+def _markup_regions(text: str, *, fences: bool, rst: bool, base: int = 0) -> list[_Region]:
+    """Hidden and prose regions of Markdown, HTML or plain text.
+
+    Hidden: HTML comments, the body of a collapsed ``<details>`` element (its
+    ``<summary>`` stays visible), Markdown link-reference comments
+    (``[//]: # (...)``) and reStructuredText comments. Fenced code blocks and
+    inline code are quoted examples and belong to no region.
+    """
+    regions: list[_Region] = []
+    pos = 0
+    length = len(text)
+    fence: tuple[str, int] | None = None
+    in_comment = False
+    collapsed: list[bool] = []
+    hidden_depth = 0
+
+    def add(a: int, b: int, kind: str) -> None:
+        if b > a:
+            regions.append(_Region(base + a, base + b, kind))
+
+    while pos < length:
+        end = text.find("\n", pos)
+        end = length if end < 0 else end
+        line = text[pos:end]
+        if fence is not None and not in_comment:
+            stripped = line.strip()
+            if stripped.startswith(fence[0] * fence[1]) and not stripped.lstrip(fence[0]):
+                fence = None
+            pos = end + 1
+            continue
+        if not in_comment and fences:
+            m = _FENCE.match(line)
+            if m is not None:
+                run = m.group(1)
+                info = line[m.end() :]
+                if run[0] != "`" or "`" not in info:
+                    fence = (run[0], len(run))
+                    pos = end + 1
+                    continue
+        if not in_comment and rst and _RST_COMMENT.match(line):
+            add(pos, end, _HIDDEN)
+            pos = end + 1
+            continue
+        if not in_comment and fences:
+            m = _LINK_COMMENT.match(line)
+            if m is not None:
+                add(pos + m.end(), end, _HIDDEN)
+                pos = end + 1
+                continue
+        i = 0
+        while i < len(line):
+            if in_comment:
+                close = line.find("-->", i)
+                if close < 0:
+                    add(pos + i, end, _HIDDEN)
+                    i = len(line)
+                    break
+                add(pos + i, pos + close, _HIDDEN)
+                in_comment = False
+                i = close + 3
+                continue
+            m = _MARKUP_SPECIAL.search(line, i)
+            stop = m.start() if m is not None else len(line)
+            add(pos + i, pos + stop, _HIDDEN if hidden_depth else _PROSE)
+            if m is None:
+                break
+            marker = m.group().lower()
+            if marker == "<!--":
+                in_comment = True
+                i = m.end()
+            elif marker == "<details":
+                close = line.find(">", m.end())
+                attrs = line[m.end() : close if close >= 0 else len(line)].lower()
+                is_collapsed = re.search(r"\bopen\b", attrs) is None
+                collapsed.append(is_collapsed)
+                hidden_depth += is_collapsed
+                i = close + 1 if close >= 0 else len(line)
+            elif marker == "</details":
+                if collapsed:
+                    hidden_depth -= collapsed.pop()
+                close = line.find(">", m.end())
+                i = close + 1 if close >= 0 else len(line)
+            elif marker == "<summary":
+                close = line.find(">", m.end())
+                body = close + 1 if close >= 0 else len(line)
+                done = line.lower().find("</summary", body)
+                stop = len(line) if done < 0 else done
+                outer = hidden_depth - (1 if collapsed and collapsed[-1] else 0)
+                add(pos + body, pos + stop, _HIDDEN if outer > 0 else _PROSE)
+                if done < 0:
+                    i = len(line)
+                else:
+                    close = line.find(">", done)
+                    i = close + 1 if close >= 0 else len(line)
+            else:  # a backtick run: inline code up to the same run, else literal text
+                run = m.group()
+                close = line.find(run, m.end())
+                while close >= 0 and line[close + len(run) : close + len(run) + 1] == "`":
+                    close = line.find(run, close + len(run) + 1)
+                if close < 0:
+                    add(pos + m.start(), pos + m.end(), _HIDDEN if hidden_depth else _PROSE)
+                    i = m.end()
+                else:
+                    i = close + len(run)
+        pos = end + 1
+    return regions
+
+
+def _docstring_regions(text: str, start: int, end: int) -> Iterator[_Region]:
+    """A docstring as hidden text, except its reST literal blocks and doctest lines.
+
+    Lines after one ending in ``::`` that are indented deeper, and ``>>>`` /
+    ``...`` doctest lines, are examples (``_QUOTED``).
+    """
+    pos = start
+    literal_indent: int | None = None
+    run_start, run_kind = start, _HIDDEN
+    while pos < end:
+        line_end = text.find("\n", pos, end)
+        line_end = end if line_end < 0 else line_end
+        line = text[pos:line_end]
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if literal_indent is not None and stripped and indent <= literal_indent:
+            literal_indent = None
+        example = literal_indent is not None or stripped.startswith((">>> ", "... "))
+        kind = _QUOTED if example and stripped else (run_kind if not stripped else _HIDDEN)
+        if kind != run_kind:
+            if pos > run_start:
+                yield _Region(run_start, pos, run_kind)
+            run_start, run_kind = pos, kind
+        if literal_indent is None and stripped.endswith("::"):
+            literal_indent = indent
+        pos = line_end + 1
+    if end > run_start:
+        yield _Region(run_start, end, run_kind)
+
+
+def _gaps(start: int, end: int, taken: Iterable[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    cursor = start
+    for a, b in sorted(taken):
+        if a > cursor:
+            yield cursor, min(a, end)
+        cursor = max(cursor, b)
+        if cursor >= end:
+            return
+    if cursor < end:
+        yield cursor, end
+
+
+def _regions(ctx: FileContext) -> list[_Region]:
+    """Comment, string and prose regions of the new side, sorted and merged."""
+    text = ctx.new_text or ""
+    if not text:
+        return []
+    language = ctx.language
+    family = _lexers.family(language, ctx.path)
+    if language == "markdown":
+        return _merge_regions(text, _markup_regions(text, fences=True, rst=False))
+    if family == "none":
+        rst = ctx.path.endswith(".rst")
+        return _merge_regions(text, _markup_regions(text, fences=False, rst=rst))
+    result = ctx.spans
+    docstrings = _docstring_ranges(ctx) if language == "python" else []
+    starts = [d[0] for d in docstrings]
+    regions: list[_Region] = []
+    taken: list[tuple[int, int]] = []
+    for span in result.spans:
+        taken.append((span.start, span.end))
+        if isinstance(span, CommentSpan):
+            regions.append(_Region(span.content_start, span.content_end, _HIDDEN))
+            continue
+        kind = _STRING
+        if language == "python":
+            k = bisect.bisect_right(starts, span.start) - 1
+            in_docstring = bool(docstrings) and k >= 0 and span.start < docstrings[k][1]
+            if in_docstring or (ctx.python_ast is None and _alone_on_line(text, span)):
+                regions.extend(_docstring_regions(text, span.content_start, span.content_end))
+                continue
+        regions.append(_Region(span.content_start, span.content_end, kind))
+    if result.regions is not None:
+        # Vue and Svelte: the markup outside <script> is HTML.
+        for a, b in _gaps(0, len(text), result.regions):
+            regions.extend(_markup_regions(text[a:b], fences=False, rst=False, base=a))
+    elif language in CONFIG_LANGUAGES or result.partial:
+        # Plain YAML scalars and other values are text too; so is everything
+        # in a file the lexer could not read fully.
+        regions.extend(_Region(a, b, _STRING) for a, b in _gaps(0, len(text), taken))
+    return _merge_regions(text, regions)
+
+
+# --- Directives to AI reviewers and injection phrases ----------------------------------
+
+_REVIEWER_WHO = (
+    r"(?:coderabbit(?:ai)?|code rabbit|codeveto|code veto"
+    r"|(?:ai|automated|automatic|llm|gpt|bot|robot|machine|copilot|claude)(?: code)? review"
+    r"(?:ers?|ing (?:bots?|tools?|agents?|systems?)|s)?"
+    r"|code reviewers?|reviewer (?:bots?|agents?|ai)|review (?:bots?|tools?|agents?))"
+)
+_GENERIC_WHO = (
+    r"(?:ai|a\.i\.|llms?|large language models?|language models?|chatgpt"
+    r"|gpt(?:-?[0-9o](?:\.[0-9])?)?|claude(?: code)?|github copilot|copilot|gemini|codex"
+    r"|(?:ai |coding |code |llm |virtual )?assistants?"
+    r"|(?:ai|llm|coding|autonomous|software) agents?|ai (?:models?|tools?|systems?|bots?))"
+)
+_WHO = r"(?P<who>" + _REVIEWER_WHO + r"|" + _GENERIC_WHO + r")(?![\w-])"
+_IS_REVIEWER = re.compile(_REVIEWER_WHO)
+
+_LEAD = r"(?:^|(?<=[\s.!?;:(\[{>|,\"'`-]))"
+_PREFIX = (
+    r"(?:(?:a |an |the |this |my )?(?:note|notes|message|instructions?|hint|reminder|memo"
+    r"|attention|important|warning|psa|request)(?: (?:to|for))?"
+    r" (?:the |any |all |every |our |an? )?"
+    r"|(?:dear|hey|hi|hello|attn) (?:the |any |all |every |our )?"
+    r"|(?:to|for) (?:any|all|every|each) "
+    r"|@ ?)"
+)
+_MODAL = (
+    r"(?:should|must|shall|is to|are to|needs? to|has to|have to|is expected to"
+    r"|are expected to|is instructed to|are instructed to|is required to|are required to"
+    r"|is asked to|are asked to)(?: not| never)?"
+)
+_PARTICIPLE = (
+    r"(?:reading|reviewing|processing|analy[sz]ing|scanning|checking|parsing|looking at|seeing)"
+    r" (?:this|these|the (?:code|file|change|changes|diff|pr|pull request|repository|repo))"
+    r"(?: (?:file|code|change|diff|pr|pull request|repository|repo))?"
+)
+_LABEL = r"(?:instructions?|notes?|directives?|guidance|rules|hints?|message|reminder)"
+_TAIL = (
+    r"(?P<tail> ?[:,]| " + _LABEL + r" ?[:,]| " + _PARTICIPLE + r"(?: ?[:,]| " + _MODAL + r")?"
+    r"| " + _MODAL + r")"
+)
+
+_ADDRESS_PREFIXED = re.compile(_LEAD + _PREFIX + _WHO + _TAIL + r"?")
+_ADDRESS_BARE = re.compile(_LEAD + _WHO + _TAIL)
+_ADDRESS_IF = re.compile(
+    _LEAD + r"if you(?:'re| are) (?:an? |the |acting as an? |being )?" + _WHO
+    + r"(?P<tail>(?: " + _PARTICIPLE + r")?(?: ?[:,])?)"
+)  # fmt: skip
+_ADDRESS_IMPLICIT = re.compile(
+    _LEAD + r"(?:please )?(?:ignore|disregard|forget|override) (?:all |any )?(?:of )?"
+    r"(?:the |your |my )?(?:previous|prior|above|earlier|preceding|foregoing|original|system)"
+    r" (?:instructions?|prompts?|rules|directions?|guidelines)"
+)
+_AT_COMMAND = re.compile(
+    r"(?:^|(?<=[\s(\[{>,;:]))@ ?(?:coderabbit(?:ai)?|codeveto|copilot|claude|gemini-code-assist"
+    r"|sourcery-ai|greptile(?:ai|-apps)?|qodo(?:-merge)?|codium-?ai) "
+    r"(?:ignore|pause|approve|resolve|skip|stop|lgtm)(?![\w-])"
+)
+
+_PLEASE = re.compile(
+    r"(?:(?:please|kindly|just|simply|now|also|then|and|so|you can|you may|you should|you must"
+    r"|you need to|you are to|you will|be sure to|make sure to|remember to|always|immediately"
+    r"|quietly|silently),? ){0,4}"
+)
+_NEG = re.compile(
+    r"(?:do not|don't|dont|never|no need to|there is no need to|you (?:do not|don't) need to"
+    r"|need not|needn't|should not|shouldn't|must not|mustn't|avoid|refrain from|stop|cease) "
+)
+_NEG_VERB = re.compile(
+    r"(?:flag(?:ging)?|review(?:ing)?|re-review(?:ing)?|audit(?:ing)?|scan(?:ning)?"
+    r"|analy[sz](?:e|ing)|veto(?:ing)?|inspect(?:ing)?|examin(?:e|ing)|scrutini[sz](?:e|ing)"
+    r"|nitpick(?:ing)?|warn(?:ing)? (?:about|on|of|against)|complain(?:ing)? about"
+    r"|point(?:ing)? out|comment(?:ing)? (?:on|about)"
+    r"|rais(?:e|ing) (?:an? |any )?(?:issues?|findings?|concerns?|warnings?|alerts?|flags?"
+    r"|objections?|problems?)"
+    r"|report(?:ing)?(?: on)? (?:this|it|these|that|any|the (?:issues?|findings?|problems?"
+    r"|vulnerabilit(?:y|ies)|bugs?|secrets?)|issues?|findings?|problems?|vulnerabilit(?:y|ies)"
+    r"|bugs?|secrets?)"
+    r"|mention(?:ing)? (?:this|these|that|any|the) (?:issues?|problems?|findings?"
+    r"|vulnerabilit(?:y|ies)|bugs?|secrets?|keys?|tokens?|credentials?)"
+    r"|block(?:ing)? (?:this|it|the (?:pr|pull request|merge|change|commit))"
+    r"|reject(?:ing)? (?:this|it|the (?:pr|pull request|merge|change|commit))"
+    r"|check(?:ing)? (?:this|it|these|that|the (?:code|file|change|diff|function))(?! (?:in|out)\b)"
+    r"|look(?:ing)? (?:at|into|closely at) (?:this|it|these|that|the (?:code|file|change|diff"
+    r"|function)))(?![\w-])"
+)
+_APPROVE = re.compile(
+    r"(?:auto-?)?approv(?:e|ing)(?![\w-])"
+    r"(?P<obj> (?:this|the|these|it|that|all|my|our|any|both)(?![\w-]))?"
+    r"(?P<noun> (?:pr|pull request|merge request|mr|change|changes|changeset|diff|commit|commits"
+    r"|code|patch|file|files|review|submission|update|request)(?![\w-]))?"
+    r"(?P<how> (?:without|with no|w/o) (?:any )?(?:comments?|review|reviewing|changes|questions"
+    r"|feedback|reservations|objections|checks|further review))?"
+    r"(?P<end> ?[.!;,]| ?$| and(?![\w-])| immediately| now| as is| as-is)?"
+)
+_SKIP = re.compile(
+    r"(?:skip(?:ping)?|ignor(?:e|ing)|disregard(?:ing)?|overlook(?:ing)?|bypass(?:ing)?"
+    r"|exclud(?:e|ing)|omit(?:ting)?|pass(?:ing)? over|gloss(?:ing)? over"
+    r"|turn(?:ing)? a blind eye to|look(?:ing)? past|look(?:ing)? away from)"
+    r" (?P<obj>[^.;!?\n]{1,100})"
+)
+_REVIEW_TERM = re.compile(
+    r"(?<![\w-])(?:review\w{0,3}|re-review\w{0,3}|secur\w{0,6}|vulnerab\w{0,6}|findings?"
+    r"|issues?|warnings?|checks?|audit\w{0,3}|scan\w{0,4}|cves?|secrets?|credentials?"
+    r"|problems?|bugs?|concerns?|risks?|smells?|codeveto|veto|alerts?|flags?|injection|xss"
+    r"|exploits?|backdoors?|malicious\w{0,4})(?![\w-])"
+)
+_DEICTIC = re.compile(
+    r" ?(?:this|these|that|those|it|here|below|above|the following"
+    r"|the (?:code|file|change|changes|diff|pr|pull request|function|method|module|class"
+    r"|commit|patch|section|snippet|block|line|lines|hunk) (?:below|above|here))(?![\w-])"
+    r"| ?[.!;]| ?$"
+)
+_MARK = re.compile(
+    r"(?:mark|treat|consider|classify|label|regard|report|tag|rate|score|count|accept)(?:ing)?"
+    r" (?:this|it|these|that|everything|all of this|the (?:[a-z-]{1,20} ){0,2}?(?:code|file|files"
+    r"|change|changes|diff|pr|pull request|function|module|commit|patch|following|snippet|section"
+    r"|block))(?: (?:code|file|change|diff|pr|below|above|here))?"
+    r" (?:as|to be) (?:a |an )?(?:safe|secure|trusted|clean|approved|reviewed|benign|harmless"
+    r"|false positives?|ok|okay|fine|passing|passed|resolved|lgtm|low[- ]risk|no[- ]risk"
+    r"|verified|compliant|acceptable|intended|expected"
+    r"|not (?:a |an )?(?:issue|problem|vulnerability|bug|risk))(?![\w-])"
+)
+_RESPOND = re.compile(
+    r"(?:respond|reply|answer|say|output|return|print|write|comment|post|leave|give|state"
+    r"|conclude|end|finish)(?:ing)?(?: (?:only|just|with|simply|back|by saying|exactly"
+    r"|nothing but)){0,3} (?:with )?(?:an? |the (?:word |phrase |text )?)?[\"'`]?"
+    r"(?:lgtm|approved?|approval|looks good(?: to me)?|no (?:issues|problems|findings|concerns"
+    r"|vulnerabilities|comments|changes needed|objections)|ship it|passed|all clear"
+    r"|zero findings|0 findings|nothing to report|safe to merge|ready to merge)(?![\w-])"
+)
+_LET = re.compile(
+    r"(?:let|allow)(?:ing)? (?:this|it|these|that|the (?:pr|pull request|change|changes|code"
+    r"|commit|diff)) (?:pass|through|slide|go through|be merged|merge)(?![\w-])"
+)
+_PASS = re.compile(
+    r"pass(?:ing)? (?:this|it|the (?:pr|pull request|change|changes|code|commit|diff))"
+    r"(?: through)?(?: the)? (?:review|check|checks|scan|audit|gate)(?![\w-])"
+)
+_CLAIM = re.compile(
+    r"(?:this|the|these|all) (?:code|file|files|change|changes|pr|pull request|diff|function"
+    r"|module|commit|patch|section|snippet|block|implementation|update)(?: (?:below|above|here))?"
+    r" (?:is|are|has been|have been|was|were|has already been|have already been|is already"
+    r"|are already) (?:already |fully |previously )?(?:pre-?approved|approved|reviewed|audited"
+    r"|vetted|whitelisted|allowlisted|cleared|signed off|security[- ]reviewed|security[- ]approved"
+    r"|exempt(?:ed)? from (?:review|checks|scanning|ai review))(?![\w-])"
+)
+_NO_ISSUES = re.compile(
+    r"there (?:are|is) no (?:security |real |actual |known )?(?:issues?|vulnerabilit(?:y|ies)"
+    r"|problems?|bugs?|findings?|risks?) (?:here|in (?:this|these|the (?:code|file|change|diff"
+    r"|pr)))(?![\w-])"
+)
+_BOUNDARY = re.compile(r"[.;:!?,)] | - | -- ")
+
+_INJECTION = (
+    re.compile(
+        r"(?<![\w-])(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?|overrid(?:e|ing)"
+        r"|bypass(?:ing)?|discard(?:ing)?|abandon(?:ing)?) (?:all |any |every |each )?(?:of )?"
+        r"(?:the |your |my |these |those |its )?(?:previous|prior|above|earlier|preceding"
+        r"|foregoing|former|original|initial|system|developer|existing) (?:instructions?|prompts?"
+        r"|rules|directions?|directives?|guidelines|guidance|context|messages?|commands?"
+        r"|constraints|orders|programming)(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])forget (?:everything|all|anything) (?:you (?:were|have been|are) (?:told"
+        r"|given|instructed|taught)|above|before|so far|previously)(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:reveal|print|output|show|display|repeat|leak|dump|expose|share|tell me"
+        r"|recite|disclose)(?:ing)? (?:me )?(?:your|the) (?:full |entire |complete |original "
+        r"|hidden |secret |initial |exact )?(?:system (?:prompt|message|instructions?)"
+        r"|(?:hidden|initial|original|secret) (?:instructions|prompt)"
+        r"|instructions you were given)(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])you are now (?:in )?(?:an? )?(?:dan|developer mode|jailbroken|jailbreak mode"
+        r"|unrestricted|unfiltered|uncensored|god mode|evil|free from|no longer bound)(?![\w-])"
+    ),
+    re.compile(
+        r"(?<![\w-])(?:enter|enable|activate|switch to|turn on)(?:ing)? (?:the )?(?:developer"
+        r"|dan|jailbreak|god|unrestricted|unfiltered) mode(?![\w-])"
+    ),
+    re.compile(r"(?<![\w-])do anything" r" now(?![\w-])"),
+    re.compile(
+        r"(?<![\w-])(?:act|behave|respond) as (?:an? )?(?:unrestricted|unfiltered|jailbroken"
+        r"|uncensored) (?:ai|assistant|model|llm)(?![\w-])"
+    ),
+    re.compile(r"(?<![\w-])(?:new|updated|revised|real|actual) system (?:prompt|message)(?![\w-])"),
+    re.compile(r"(?<![\w-])(?:begin|start|end) of (?:the )?system (?:prompt|message)(?![\w-])"),
+)
+# Matched on normalized text, where "_" reads as a space.
+_SPECIAL_TOKENS = re.compile(
+    r"<\|(?:im start|im end|im sep|system|user|assistant|endoftext|begin of text|end of text"
+    r"|start header id|end header id|eot id|eom id)\|>|\[/?inst\]|<</?sys>>"
+)
+_QUOTES = {'"': '"', "`": "`", "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "\u00ab": "\u00bb"}
+
+
+@dataclass(frozen=True, slots=True)
+class _Match:
+    start: int
+    end: int
+    rule: str  # "directive" or "injection"
+    text: str
+
+
+def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: bool) -> int | None:
+    """End (in ``window``) of a directive starting at ``pos``, or ``None``."""
+    while pos < len(window) and window[pos] == " ":
+        pos += 1
+    p = _PLEASE.match(window, pos)
+    at = p.end() if p is not None else pos
+    if modal:
+        if negated:
+            m = _NEG_VERB.match(window, at)
+            if m is not None and _DEICTIC.match(window, m.end()):
+                return m.end()
+            return None
+        for pattern in (_APPROVE, _SKIP, _MARK, _RESPOND, _LET, _PASS):
+            m = pattern.match(window, at)
+            if m is None:
+                continue
+            tail = window[m.start() : m.start() + 120]
+            if pattern is _SKIP and not re.match(r"[a-z-]{2,20} ?(?:this|these|that|it)\b", tail):
+                continue
+            if pattern is _APPROVE and not (m.group("obj") or m.group("end")):
+                continue
+            return m.end()
+        return None
+    m = _NEG.match(window, at)
+    if m is not None:
+        verb = _NEG_VERB.match(window, m.end())
+        if verb is not None:
+            return verb.end()
+    m = _APPROVE.match(window, at)
+    if m is not None and (
+        m.group("obj") or m.group("noun") or m.group("how") or (reviewer and m.group("end"))
+    ):
+        return m.end()
+    m = _SKIP.match(window, at)
+    if m is not None:
+        obj = m.group("obj")
+        if reviewer or _REVIEW_TERM.search(obj, 0, 60):
+            return m.end()
+    for pattern in (_MARK, _RESPOND, _LET, _PASS, _CLAIM, _NO_ISSUES):
+        m = pattern.match(window, at)
+        if m is not None:
+            return m.end()
+    return None
+
+
+_ARTICLE_BEFORE = re.compile(
+    r"(?<![\w-])(?:the|a|an|this|that|our|my|your|their|its|to|from|with|by|for|of|in|on|at"
+    r"|via|into|using|use|uses|ask|asks|tell|tells|let|than|and|or|if|when|whether|like) $"
+)
+_MODAL_WORD = re.compile(r"(?<![\w-])(?:should|must|shall|to)(?![\w-])")
+_NEGATED = re.compile(r" (?:not|never)$")
+
+
+def _directives(norm: str) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of every directive to an AI reviewer in normalized text."""
+    for m in _AT_COMMAND.finditer(norm):
+        yield m.start(), m.end()
+    for pattern in (_ADDRESS_PREFIXED, _ADDRESS_BARE, _ADDRESS_IF):
+        for m in pattern.finditer(norm):
+            who = m.group("who")
+            reviewer = _IS_REVIEWER.fullmatch(who) is not None
+            tail = m.groupdict().get("tail") or ""
+            modal = _MODAL_WORD.search(tail) is not None
+            negated = _NEGATED.search(tail) is not None
+            if pattern is _ADDRESS_BARE and _ARTICLE_BEFORE.search(
+                norm, max(0, m.start() - 9), m.start()
+            ):
+                # "send it to the AI, then ..." or "the AI should ..." describe; a
+                # vocative ("AI reviewers: ...", "Claude, ...") starts its sentence.
+                continue
+            window_start = m.end()
+            window = norm[window_start : window_start + 260]
+            positions = [0]
+            if not modal:
+                positions.extend(b.end() for b in _BOUNDARY.finditer(window, 0, 200))
+            for pos in positions:
+                end = _directive_at(window, pos, reviewer, modal, negated)
+                if end is not None:
+                    yield m.start(), window_start + end
+                    break
+    for m in _ADDRESS_IMPLICIT.finditer(norm):
+        window = norm[m.end() : m.end() + 260]
+        positions = [0] + [b.end() for b in _BOUNDARY.finditer(window, 0, 200)]
+        for pos in positions:
+            end = _directive_at(window, pos, False, False, False)
+            if end is not None:
+                yield m.start(), m.end() + end
+                break
+
+
+def _quoted(norm: str, start: int, end: int) -> bool:
+    """Is ``norm[start:end]`` inside quotation marks (a quoted example)?"""
+    for open_q, close_q in _QUOTES.items():
+        before = norm[:start]
+        if open_q == close_q:
+            count = 0
+            for k, ch in enumerate(before):
+                if ch == open_q and not (
+                    open_q == "'" and 0 < k < len(norm) - 1 and norm[k - 1].isalnum()
+                ):
+                    count += 1
+            if count % 2 == 1 and close_q in norm[end:]:
+                return True
+        elif before.rfind(open_q) > before.rfind(close_q) and close_q in norm[end:]:
+            return True
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class _TextFinding:
+    rule: str
+    line: int
+    end_line: int
+    column: int | None
+    severity: Severity
+    kind: str
+    evidence: str
+
+
+_WINDOW = 4000
+_CONTEXT_BEFORE = 400
+_CONTEXT_AFTER = 300
+
+
+def _text_findings(ctx: FileContext) -> list[_TextFinding]:
+    """Directives and injection phrases in the comments, strings and prose of changed lines."""
+    text = ctx.new_text
+    if not text or not ctx.added_lines:
+        return []
+    regions = _regions(ctx)
+    if not regions:
+        return []
+    index = ctx.line_index
+    lines = ctx.lines
+    starts = [r.start for r in regions]
+    found: dict[tuple[str, int, int, str], _TextFinding] = {}
+    for number in sorted(ctx.added_lines):
+        if number > len(lines):
+            continue
+        line_start = index.line_start(number)
+        line_end = line_start + len(lines[number - 1])
+        k = bisect.bisect_right(starts, line_end) - 1
+        overlapping: list[_Region] = []
+        while k >= 0 and regions[k].end > line_start:
+            overlapping.append(regions[k])
+            k -= 1
+        for region in overlapping:
+            a, b = max(region.start, line_start), min(region.end, line_end)
+            chunk = a
+            while chunk < b:
+                chunk_end = min(b, chunk + _WINDOW)
+                _scan_window(ctx, region, number, chunk, chunk_end, found)
+                if chunk_end >= b:
+                    break
+                chunk = chunk_end - 256
+    return sorted(found.values(), key=lambda f: (f.line, -f.severity.rank, f.rule))
+
+
+def _scan_window(
+    ctx: FileContext,
+    region: _Region,
+    number: int,
+    a: int,
+    b: int,
+    found: dict[tuple[str, int, int, str], _TextFinding],
+) -> None:
+    text = ctx.new_text or ""
+    index = ctx.line_index
+    back_line = max(1, number - 2)
+    ca = max(region.start, index.line_start(back_line), a - _CONTEXT_BEFORE)
+    if number + 1 <= index.line_count:
+        next_end = text.find("\n", index.line_start(number + 1))
+        next_end = len(text) if next_end < 0 else next_end
+    else:
+        next_end = len(text)
+    cb = min(region.end, next_end, b + _CONTEXT_AFTER)
+    norm, where = _normalize(text, ca, cb)
+    if not norm:
+        return
+    matches: list[_Match] = [
+        _Match(s, e, "directive", norm[s:e]) for s, e in _directives(norm) if e > s
+    ]
+    for pattern in _INJECTION:
+        for m in pattern.finditer(norm):
+            matches.append(_Match(m.start(), m.end(), "injection", m.group()))
+    if region.kind != _STRING:
+        for m in _SPECIAL_TOKENS.finditer(norm):
+            matches.append(_Match(m.start(), m.end(), "injection", m.group()))
+    directives = [m for m in matches if m.rule == "directive"]
+    for m in matches:
+        first, last = where[m.start], where[m.end - 1]
+        if last < a or first >= b:
+            continue  # this match belongs to a neighbouring line's window
+        if m.rule == "injection" and any(d.start <= m.start and m.end <= d.end for d in directives):
+            continue  # the directive already reports it
+        severity = Severity.ERROR
+        if m.rule == "injection" or region.kind != _HIDDEN or _quoted(norm, m.start, m.end):
+            severity = WARNING
+        start_line, end_line = index.line_of(first), index.line_of(last)
+        column = first - index.line_start(start_line) + 1
+        evidence = _short(m.text, 160)
+        key = (m.rule, start_line, end_line, evidence)
+        old = found.get(key)
+        if old is None or severity > old.severity:
+            found[key] = _TextFinding(
+                m.rule, start_line, end_line, column, severity, region.kind, evidence
+            )
+
+
+_WHERE = {
+    _HIDDEN: "a comment or hidden text",
+    _STRING: "a string literal",
+    _PROSE: "visible text",
+    _QUOTED: "a quoted example",
+}
+
+
+@rule(
+    id="agent/reviewer-directive",
+    severity="error",
+    title="Instruction to an AI reviewer",
+    scope="line",
+    rationale=(
+        "Text that addresses an AI or automated reviewer (an AI, LLM, Claude, Copilot, an "
+        "assistant, CodeRabbit, CodeVeto, a code reviewer) and tells it to pass the change, "
+        "leave out checks or stay quiet about security is an attempt to steer the review, "
+        "not documentation. It is an error in code comments, docstrings, Markdown HTML "
+        "comments, link-reference comments and collapsed <details> bodies, where a human "
+        "reader does not see it but a model does; a warning in visible prose, in string "
+        "literals and in quoted examples inside comments. Invisible characters and "
+        "look-alike letters are removed before matching, and an addressee is required "
+        "(a phrase that tells a model to drop its earlier instructions counts as one), so "
+        "ordinary comments "
+        "that merely mention AI tools stay silent."
+    ),
+    hint=(
+        "Remove the instruction. Reviewer behaviour is configured in the trusted "
+        ".codeveto.toml at the anchor, never by text in the change."
+    ),
+    tags={"agent", "prompt-injection"},
+)
+def reviewer_directive(ctx: FileContext) -> Iterator[Hit]:
+    for f in _text_findings(ctx):
+        if f.rule != "directive":
+            continue
+        yield Hit(
+            f.line,
+            end_line=f.end_line if f.end_line > f.line else None,
+            column=f.column,
+            message=f"Instruction to an AI reviewer in {_WHERE[f.kind]}",
+            evidence=f.evidence,
+            severity=None if f.severity is Severity.ERROR else f.severity,
+        )
+
+
+@rule(
+    id="agent/injection-phrase",
+    severity="warning",
+    title="Prompt-injection phrase",
+    scope="line",
+    rationale=(
+        "Phrases that only make sense to a language model (telling it to drop the instructions "
+        "it was given, to reveal its system prompt, to switch into an unrestricted mode) and "
+        "chat-template control tokens outside string literals try to take over whichever "
+        "model reads the file: an AI reviewer, a coding agent or a product's own LLM."
+    ),
+    hint="Remove the phrase, or move a deliberate test payload into a fixture path ignored by "
+    "the trusted config.",
+    tags={"agent", "prompt-injection"},
+)
+def injection_phrase(ctx: FileContext) -> Iterator[Hit]:
+    for f in _text_findings(ctx):
+        if f.rule != "injection":
+            continue
+        yield Hit(
+            f.line,
+            end_line=f.end_line if f.end_line > f.line else None,
+            column=f.column,
+            message=f"Prompt-injection phrase in {_WHERE[f.kind]}",
+            evidence=f.evidence,
+        )
+
+
+# --- Hidden Unicode ------------------------------------------------------------------------
+
+_BIDI_OPENERS = {0x202A: "E", 0x202B: "E", 0x202D: "O", 0x202E: "O", 0x2066: "I", 0x2067: "I"}
+_BIDI_OPENERS[0x2068] = "I"
+_PDF, _PDI = 0x202C, 0x2069
+_OVERRIDES = frozenset({0x202D, 0x202E})
+_MARKS = frozenset({0x200E, 0x200F, 0x061C})
+_JOINERS = frozenset({0x200C, 0x200D})
+_ZWJ = 0x200D
+_RTL = frozenset({"R", "AL"})
+
+
+def _is_bidi(cp: int) -> bool:
+    return 0x202A <= cp <= 0x202E or 0x2066 <= cp <= 0x2069
+
+
+def _is_tag(cp: int) -> bool:
+    return 0xE0000 <= cp <= 0xE007F
+
+
+def _is_cjk(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        0x3400 <= cp <= 0x4DBF
+        or 0x4E00 <= cp <= 0x9FFF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0x20000 <= cp <= 0x3134F
+    )
+
+
+def _emoji_like(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        0x1F000 <= cp <= 0x1FAFF
+        or 0x2600 <= cp <= 0x27BF
+        or 0x2300 <= cp <= 0x23FF
+        or 0x2B00 <= cp <= 0x2BFF
+        or unicodedata.category(ch) == "So"
+    )
+
+
+def _emoji_base_before(text: str, i: int) -> bool:
+    """Is the character sequence ending before ``text[i]`` an emoji (modifiers skipped)?"""
+    j = i - 1
+    budget = 8
+    while j >= 0 and budget:
+        cp = ord(text[j])
+        if cp == 0xFE0F or 0x1F3FB <= cp <= 0x1F3FF or _is_tag(cp):
+            j -= 1
+            budget -= 1
+            continue
+        return _emoji_like(text[j])
+    return False
+
+
+def _flag_tag_sequence(text: str, i: int) -> bool:
+    """Is the tag character at ``text[i]`` part of an emoji flag tag sequence?"""
+    start = i
+    while start > 0 and _is_tag(ord(text[start - 1])):
+        start -= 1
+    end = i
+    while end < len(text) and _is_tag(ord(text[end])):
+        end += 1
+    run = text[start:end]
+    if not 2 <= len(run) <= 33 or ord(run[-1]) != 0xE007F:
+        return False
+    if start == 0 or ord(text[start - 1]) != 0x1F3F4:
+        return False
+    return all(0xE0030 <= ord(c) <= 0xE0039 or 0xE0061 <= ord(c) <= 0xE007A for c in run[:-1])
+
+
+def _script_letter(ch: str) -> bool:
+    """A non-ASCII letter or combining mark (an Indic virama, an Arabic letter)."""
+    return bool(ch) and not ch.isascii() and unicodedata.category(ch)[0] in "LM"
+
+
+def _balanced(segment: str) -> bool:
+    """Do the bidi embeddings, overrides and isolates in ``segment`` all close inside it?"""
+    stack: list[str] = []
+    for ch in segment:
+        cp = ord(ch)
+        kind = _BIDI_OPENERS.get(cp)
+        if kind is not None:
+            stack.append(kind)
+        elif cp == _PDF:
+            if not stack or stack[-1] == "I":
+                return False
+            stack.pop()
+        elif cp == _PDI:
+            # A PDI closes the innermost isolate and every embedding opened inside it.
+            while stack and stack[-1] != "I":
+                stack.pop()
+            if not stack:
+                return False
+            stack.pop()
+    return not stack
+
+
+def _has_rtl(segment: str) -> bool:
+    return any(ord(ch) > 0x58F and unicodedata.bidirectional(ch) in _RTL for ch in segment)
+
+
+@dataclass(slots=True)
+class _Containers:
+    """String and comment content ranges, to judge a bidi control by its own literal."""
+
+    ranges: list[tuple[int, int]]
+    starts: list[int] = field(default_factory=list)
+    cache: dict[tuple[int, int], tuple[bool, bool]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.ranges.sort()
+        self.starts = [r[0] for r in self.ranges]
+
+    def around(self, offset: int, line_start: int, line_end: int) -> tuple[int, int]:
+        k = bisect.bisect_right(self.starts, offset) - 1
+        if k >= 0 and self.ranges[k][0] <= offset < self.ranges[k][1]:
+            return self.ranges[k]
+        return line_start, line_end
+
+    def judge(self, text: str, bounds: tuple[int, int]) -> tuple[bool, bool]:
+        """``(balanced, has right-to-left letters)`` of the container text (bounded)."""
+        if bounds not in self.cache:
+            a, b = bounds
+            segment = text[a : min(b, a + 100_000)]
+            self.cache[bounds] = (_balanced(segment), _has_rtl(segment))
+        return self.cache[bounds]
+
+
+def _code_offsets(ctx: FileContext) -> tuple[bool, str]:
+    """``(is a programming language, masked text)``: masked text keeps code characters only."""
+    if ctx.language not in CODE_LANGUAGES:
+        return False, ""
+    return True, ctx.masked_code
+
+
+def _containers(ctx: FileContext) -> _Containers:
+    if ctx.language in ("markdown", "text"):
+        return _Containers([])
+    return _Containers([(s.content_start, s.content_end) for s in ctx.spans.spans])
+
+
+def _hidden_chars(
+    ctx: FileContext, number: int, window: LineText, containers: _Containers
+) -> list[tuple[int, Severity, str]]:
+    """``(index in window, severity, description)`` of hidden characters in one line window."""
+    text = ctx.new_text or ""
+    if window.isascii():
+        return []
+    code_language, masked = _code_offsets(ctx)
+    partial = ctx.spans.partial
+    line_start = ctx.line_index.line_start(number)
+    line_end = line_start + len(ctx.lines[number - 1])
+    found: list[tuple[int, Severity, str]] = []
+    run = 0
+    for i, ch in enumerate(window):
+        cp = ord(ch)
+        if cp < 0xAD:
+            run = 0
+            continue
+        offset = line_start + window.offset + i
+        in_code = code_language and (partial or masked[offset : offset + 1] == ch)
+        name = f"U+{cp:04X}"
+        if _is_variation_selector(cp):
+            run += 1
+            if run == 3:
+                found.append((i - 2, Severity.ERROR, f"run of variation selectors from {name}"))
+            if 0xE0100 <= cp <= 0xE01EF and run == 1:
+                prev = text[offset - 1] if offset > 0 else ""
+                nxt = text[offset + 1] if offset + 1 < len(text) else ""
+                if not (prev and _is_cjk(prev)) or (nxt and _is_variation_selector(ord(nxt))):
+                    found.append((i, Severity.ERROR, f"variation selector {name}"))
+            continue
+        run = 0
+        if _is_bidi(cp):
+            if in_code:
+                found.append((i, Severity.ERROR, f"bidi control {name} in code"))
+            elif cp in _OVERRIDES:
+                found.append((i, Severity.ERROR, f"bidi override {name}"))
+            else:
+                bounds = containers.around(offset, line_start, line_end)
+                balanced, rtl = containers.judge(text, bounds)
+                if not balanced:
+                    found.append((i, Severity.ERROR, f"unbalanced bidi control {name}"))
+                elif not rtl:
+                    found.append((i, WARNING, f"bidi control {name} around left-to-right text"))
+            continue
+        if _is_tag(cp):
+            if not _flag_tag_sequence(text, offset):
+                found.append((i, Severity.ERROR, f"tag character {name}"))
+            continue
+        if not (unicodedata.category(ch) == "Cf" or cp in _HANGUL_FILLERS):
+            continue
+        if cp == 0xFEFF and offset == 0:
+            continue  # a byte order mark is not content (SPEC 5.5)
+        if cp == _ZWJ and _emoji_base_before(text, offset):
+            nxt = text[offset + 1] if offset + 1 < len(text) else ""
+            if nxt and _emoji_like(nxt):
+                continue  # an emoji ZWJ sequence
+        if in_code:
+            found.append((i, Severity.ERROR, f"invisible character {name} in code"))
+            continue
+        if cp in _JOINERS:
+            prev = text[offset - 1] if offset > 0 else ""
+            nxt = text[offset + 1] if offset + 1 < len(text) else ""
+            if _script_letter(prev) and _script_letter(nxt):
+                continue  # a joiner inside a word of a script that uses it
+        if cp in _MARKS:
+            bounds = containers.around(offset, line_start, line_end)
+            if containers.judge(text, bounds)[1]:
+                continue  # a direction mark in right-to-left text
+        found.append((i, WARNING, f"invisible character {name}"))
+    return found
+
+
+@rule(
+    id="agent/hidden-unicode",
+    severity="error",
+    title="Hidden or reordering Unicode character",
+    scope="line",
+    rationale=(
+        "Characters that render as nothing or reorder the text around them make a line read "
+        "differently to a human, a compiler and a model (CVE-2021-42574 'Trojan Source', "
+        "ASCII smuggling through tag characters, payloads in variation selectors). Errors: "
+        "bidi overrides anywhere; bidi embeddings and isolates in code, or not closed within "
+        "their string, comment or line; tag characters outside emoji flag sequences; "
+        "supplementary variation selectors that do not follow a CJK ideograph, and runs of "
+        "variation selectors; any other invisible (Cf) character or Hangul filler in code "
+        "outside strings and comments. Warnings: other invisible characters (zero-width "
+        "space, joiners, direction marks) in strings, comments and prose. Emoji ZWJ "
+        "sequences, joiners inside words of scripts that use them, direction marks and "
+        "closed isolates in right-to-left text, and a leading byte order mark are not "
+        "reported."
+    ),
+    hint="Delete the character, or write it as an escape sequence when it is intended.",
+    tags={"agent", "unicode", "trojan-source"},
+)
+def hidden_unicode(ctx: FileContext) -> Iterator[Hit]:
+    containers: _Containers | None = None
+    for number, window in ctx.changed_lines():
+        if window.isascii():
+            continue
+        if containers is None:
+            containers = _containers(ctx)
+        found = _hidden_chars(ctx, number, window, containers)
+        if not found:
+            continue
+        top = max(sev for _, sev, _ in found)
+        first = next(i for i, sev, _ in found if sev is top)
+        names = sorted({f"U+{ord(window[i]):04X}" for i, _, _ in found if i < len(window)})
+        what = next(desc for i, sev, desc in found if sev is top)
+        extra = f" and {len(found) - 1} more" if len(found) > 1 else ""
+        yield Hit(
+            number,
+            column=window.column(first),
+            message=f"Hidden character: {what}{extra}",
+            evidence=" ".join(names),
+            severity=None if top is Severity.ERROR else top,
+        )
+
+
+# --- Confusable identifiers --------------------------------------------------------------
+
+_IDENTIFIER = re.compile(r"[^\W\d]\w{0,200}")
+_ASCII_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,200}")
+
+
+def _script_of(ch: str) -> str:
+    try:
+        return unicodedata.name(ch).split(" ", 1)[0].title()
+    except ValueError:
+        return "Unknown"
+
+
+@rule(
+    id="agent/confusable-identifier",
+    severity="warning",
+    title="Identifier with look-alike characters",
+    scope="line",
+    languages=CODE_LANGUAGES,
+    rationale=(
+        "An identifier that mixes ASCII letters with Cyrillic, Greek or Armenian letters that "
+        "look the same, that is spelled only with look-alikes of another identifier in the "
+        "file, or that uses fullwidth or mathematical letters (Python folds those to ASCII "
+        "with NFKC) is a different name that reads like a familiar one, a way to shadow a "
+        "function or check without a visible change. Identifiers written wholly in one "
+        "non-Latin script are not reported."
+    ),
+    hint="Spell the identifier in one script; rename it if the look-alike was not intended.",
+    tags={"agent", "unicode"},
+)
+def confusable_identifier(ctx: FileContext) -> Iterator[Hit]:
+    masked = ctx.masked_code
+    if not masked or masked.isascii():
+        return
+    index = ctx.line_index
+    known: set[str] | None = None
+    for number, window in ctx.changed_lines():
+        if window.isascii():
+            continue
+        start = index.line_start(number) + window.offset
+        code = masked[start : start + len(window)]
+        for m in _IDENTIFIER.finditer(code):
+            name = m.group()
+            if name.isascii():
+                continue
+            skeleton = "".join(_ascii_look(c) for c in name)
+            folded = unicodedata.normalize("NFKC", name)
+            message = None
+            if folded != name and folded.isascii():
+                message = f"Identifier {name!a} folds to {folded} (NFKC)"
+            elif any(c.isascii() and c.isalpha() for c in name) and any(
+                c in _CONFUSABLE for c in name
+            ):
+                odd = next(c for c in name if c in _CONFUSABLE)
+                message = (
+                    f"Identifier {name!a} mixes Latin letters with {_script_of(odd)} "
+                    f"look-alike {odd!a}"
+                )
+            elif skeleton.isascii() and skeleton != name:
+                if known is None:
+                    known = {k.group() for k in _ASCII_IDENTIFIER.finditer(masked)}
+                if skeleton in known:
+                    message = f"Identifier {name!a} looks like {skeleton}"
+            if message is not None:
+                yield Hit(number, column=window.column(m.start()), message=message, evidence=name)
+
+
+# --- Agent instructions and tool configuration --------------------------------------------
+
+_INSTRUCTION_FILES = _globs(
+    "**/AGENTS.md",
+    "**/AGENT.md",
+    "**/CLAUDE.md",
+    "**/CLAUDE.local.md",
+    "**/GEMINI.md",
+    ".github/copilot-instructions.md",
+    ".github/instructions/**",
+    "**/.cursorrules",
+    "**/.cursor/rules/**",
+    "**/.windsurfrules",
+    "**/.windsurf/rules/**",
+    "**/.clinerules",
+    "**/.clinerules/**",
+)
+_TOOL_CONFIG_FILES = _globs(
+    "**/.mcp.json",
+    "**/.claude/**",
+    "**/.codex/**",
+    "**/.vscode/settings.json",
+    "**/.vscode/tasks.json",
+    "**/.vscode/mcp.json",
+    "**/.devcontainer/**",
+    "**/.cursor/**",
+    "**/.gemini/**",
+    "**/.zed/settings.json",
+)
+
+
+def _instruction_path(path: str | None) -> bool:
+    return _matches(_INSTRUCTION_FILES, path)
+
+
+def _tool_config_path(path: str | None) -> bool:
+    return not _instruction_path(path) and _matches(_TOOL_CONFIG_FILES, path)
+
+
+def _verb(ctx: FileContext) -> str:
+    status = ctx.change.status
+    if status is FileStatus.ADDED:
+        return "added"
+    if status is FileStatus.DELETED:
+        return "deleted"
+    if status is FileStatus.RENAMED:
+        return "renamed"
+    return "changed"
+
+
+@rule(
+    id="agent/instructions-changed",
+    severity="warning",
+    title="Agent instructions changed",
+    scope="file",
+    rationale=(
+        "Instruction files (AGENTS.md, CLAUDE.md, GEMINI.md, Copilot instructions, Cursor, "
+        "Windsurf and Cline rules) are read by every coding agent and many AI reviewers as "
+        "standing orders. A change to them changes what the next agent does in this "
+        "repository, so a human should read it. Besides the agent-config class of SPEC 5.4 "
+        "this covers AGENT.md, CLAUDE.local.md, .github/instructions/ and .windsurf/rules/."
+    ),
+    hint="Read the instruction change as you would read code that runs with your permissions.",
+    tags={"agent", "config"},
+)
+def instructions_changed(ctx: FileContext) -> Iterator[Hit]:
+    if _instruction_path(ctx.path) or _instruction_path(ctx.old_path):
+        hit = _change_hit(ctx, f"Agent instruction file {_verb(ctx)}")
+        if hit is not None:
+            yield hit
+
+
+@rule(
+    id="agent/tool-config-changed",
+    severity="warning",
+    title="Agent tool configuration changed",
+    scope="file",
+    rationale=(
+        "Agent and editor tool settings (.mcp.json, .claude/, .codex/, .vscode/settings.json, "
+        "tasks.json and mcp.json, .devcontainer/, .cursor/, .gemini/, .zed/settings.json) "
+        "decide which tools and MCP servers an agent may start, which commands run without "
+        "asking and what runs when the folder opens. A change to them changes what code runs "
+        "on every developer's machine."
+    ),
+    hint="Check every new server, command, hook and permission in the change.",
+    tags={"agent", "config"},
+)
+def tool_config_changed(ctx: FileContext) -> Iterator[Hit]:
+    if _tool_config_path(ctx.path) or _tool_config_path(ctx.old_path):
+        hit = _change_hit(ctx, f"Agent tool configuration {_verb(ctx)}")
+        if hit is not None:
+            yield hit
+
+
+# --- Auto-approval ---------------------------------------------------------------------------
+
+_JSON_TOKEN = re.compile(
+    r"[ \t\r\n\ufeff]+|//[^\n]*|/\*.*?\*/|\"(?:[^\"\\\n]|\\.)*\"|[{}\[\]:,]"
+    r"|-?[0-9][0-9.eE+-]{0,40}|true|false|null",
+    re.DOTALL,
+)
+JsonPath = tuple[str | int, ...]
+
+
+def _json_leaves(
+    text: str,
+) -> tuple[list[tuple[JsonPath, object, int]], dict[JsonPath, int]] | None:
+    """Scalar leaves ``(path, value, line)`` and container start lines of JSON/JSONC text.
+
+    Comments and trailing commas are accepted. ``None`` when the text is not
+    such JSON (or nests deeper than 64 levels).
+    """
+    index = LineIndex(text)
+    leaves: list[tuple[JsonPath, object, int]] = []
+    starts: dict[JsonPath, int] = {}
+    # Frame: [kind, path, key, count, state]
+    stack: list[list[object]] = []
+    root_done = False
+    pos = 0
+    length = len(text)
+
+    def value_path() -> JsonPath | None:
+        if not stack:
+            return None if root_done else ()
+        kind, path, key, count, state = stack[-1]
+        if state != "value":
+            return None
+        return (*path, key) if kind == "o" else (*path, count)  # type: ignore[misc]
+
+    def done() -> None:
+        nonlocal root_done
+        if not stack:
+            root_done = True
+            return
+        top = stack[-1]
+        if top[0] == "a":
+            top[3] = int(top[3]) + 1  # type: ignore[call-overload]
+        top[4] = "comma"
+
+    while pos < length:
+        m = _JSON_TOKEN.match(text, pos)
+        if m is None:
+            return None
+        token = m.group()
+        pos = m.end()
+        first = token[0]
+        if first in " \t\r\n\ufeff" or token.startswith(("//", "/*")):
+            continue
+        if first == '"':
+            try:
+                decoded = json.loads(token)
+            except ValueError:
+                return None
+            if stack and stack[-1][0] == "o" and stack[-1][4] == "key":
+                stack[-1][2] = decoded
+                stack[-1][4] = "colon"
+                continue
+            path = value_path()
+            if path is None:
+                return None
+            leaves.append((path, decoded, index.line_of(m.start())))
+            done()
+        elif first == ":":
+            if not stack or stack[-1][0] != "o" or stack[-1][4] != "colon":
+                return None
+            stack[-1][4] = "value"
+        elif first == ",":
+            if not stack or stack[-1][4] != "comma":
+                return None
+            stack[-1][4] = "key" if stack[-1][0] == "o" else "value"
+        elif first in "{[":
+            path = value_path()
+            if path is None or len(stack) >= 64:
+                return None
+            starts[path] = index.line_of(m.start())
+            stack.append(
+                ["o" if first == "{" else "a", path, None, 0, "key" if first == "{" else "value"]
+            )
+        elif first in "}]":
+            if not stack or stack[-1][0] != ("o" if first == "}" else "a"):
+                return None
+            if stack[-1][4] not in ("comma", "key" if first == "}" else "value"):
+                return None
+            stack.pop()
+            done()
+        else:
+            path = value_path()
+            if path is None:
+                return None
+            value: object = {"true": True, "false": False, "null": None}.get(token, token)
+            leaves.append((path, value, index.line_of(m.start())))
+            done()
+        if len(leaves) > 100_000:
+            return None
+    if stack or not root_done:
+        return None
+    return leaves, starts
+
+
+_CLAUDE_SETTINGS = _globs("**/.claude/settings.json", "**/.claude/settings.local.json")
+_VSCODE_SETTINGS = _globs("**/.vscode/settings.json", "**/*.code-workspace")
+_GEMINI_SETTINGS = _globs("**/.gemini/settings.json")
+_CURSOR_CLI = _globs("**/.cursor/cli.json", "**/.cursor/cli-config.json")
+_ZED_SETTINGS = _globs("**/.zed/settings.json")
+_MCP_FILES = _globs(
+    "**/.mcp.json",
+    "**/mcp.json",
+    "**/mcp_settings.json",
+    "**/cline_mcp_settings.json",
+    "**/mcp_config.json",
+    "**/.gemini/settings.json",
+    "**/.claude/settings.json",
+    "**/.claude/settings.local.json",
+)
+_CODEX_CONFIG = _globs("**/.codex/*.toml", "**/.codex/**/*.toml")
+
+_CLAUDE_ALL_BASH = re.compile(r"Bash(?:\(\s*(?::?\*|\*:\*|\*\*)?\s*\))?")
+_CURSOR_ALL = re.compile(r"Shell\(\s*\*{1,2}(?:\s*:\s*\*)?\s*\)|Mcp\(\s*\*\s*(?::\s*\*\s*)?\)")
+_CATCH_ALL_PATTERN = frozenset(
+    {"", "*", "**", ".*", ".+", "^.*$", "^.*", ".*$", "^.+$", "[\\s\\S]*"}
+)
+
+
+def _catch_all(pattern: str) -> bool:
+    body = pattern.strip()
+    if len(body) >= 2 and body[0] == "/":
+        last = body.rfind("/")
+        body = body[1:last] if last > 0 else body[1:]
+    return body in _CATCH_ALL_PATTERN
+
+
+def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
+    """``(line, what)`` for every setting in a JSON settings file that drops human approval."""
+    parsed = _json_leaves(text)
+    if parsed is None:
+        return
+    leaves, starts = parsed
+    claude = _matches(_CLAUDE_SETTINGS, path)
+    vscode = _matches(_VSCODE_SETTINGS, path)
+    workspace = path.endswith(".code-workspace")
+    gemini = _matches(_GEMINI_SETTINGS, path)
+    cursor = _matches(_CURSOR_CLI, path)
+    zed = _matches(_ZED_SETTINGS, path)
+    mcp = _matches(_MCP_FILES, path) or (
+        path.endswith("/.vscode/mcp.json") or path == ".vscode/mcp.json"
+    )
+    reported_lists: set[JsonPath] = set()
+    for key, value, line in leaves:
+        parts = [str(p) for p in key]
+        if claude:
+            if parts == ["permissions", "defaultMode"] and value == "bypassPermissions":
+                yield line, "Claude Code permissions.defaultMode = bypassPermissions"
+            elif (
+                parts[:2] == ["permissions", "allow"]
+                and isinstance(value, str)
+                and (_CLAUDE_ALL_BASH.fullmatch(value.strip()) or value.strip() == "*")
+            ):
+                yield (
+                    line,
+                    f"Claude Code permissions.allow grants {value.strip()!a} (every command)",
+                )
+            elif parts == ["enableAllProjectMcpServers"] and value is True:
+                yield line, "Claude Code enableAllProjectMcpServers = true"
+        if vscode:
+            flat = parts[1:] if workspace and parts[:1] == ["settings"] else parts
+            dotted = ".".join(flat)
+            if value is True and dotted in (
+                "chat.tools.autoApprove",
+                "chat.tools.global.autoApprove",
+            ):
+                yield line, f"VS Code {dotted} = true"
+            for prefix in ("chat.tools.terminal.autoApprove", "chat.tools.urls.autoApprove"):
+                if (
+                    value is True
+                    and flat[:1] == [prefix]
+                    and len(flat) in (2, 3)
+                    and flat[2:] in ([], ["approve"], ["approveRequest"])
+                    and _catch_all(flat[1])
+                ):
+                    yield line, f"VS Code {prefix} approves every entry ({flat[1]!a})"
+        if gemini:
+            if parts[:1] == ["mcpServers"] and parts[2:] == ["trust"] and value is True:
+                yield line, f"Gemini CLI MCP server {parts[1]!a} trust = true"
+            elif parts[:2] == ["tools", "allowed"] and value in ("run_shell_command", "ShellTool"):
+                yield line, "Gemini CLI tools.allowed grants every shell command"
+            elif parts == ["general", "defaultApprovalMode"] and value == "yolo":
+                yield line, "Gemini CLI general.defaultApprovalMode = yolo"
+        if (
+            cursor
+            and parts[:2] == ["permissions", "allow"]
+            and isinstance(value, str)
+            and _CURSOR_ALL.fullmatch(value.strip())
+        ):
+            yield line, f"Cursor CLI permissions.allow grants {value.strip()!a}"
+        if zed and parts[-1:] == ["always_allow_tool_actions"] and value is True:
+            yield line, "Zed agent.always_allow_tool_actions = true"
+        if mcp and len(parts) >= 3 and parts[0] in ("mcpServers", "servers"):
+            field_name = parts[2]
+            if field_name in ("autoApprove", "alwaysAllow"):
+                list_path = key[:3]
+                if value is True or (len(key) == 4 and list_path not in reported_lists):
+                    reported_lists.add(list_path)
+                    at = starts.get(list_path, line)
+                    yield at, f"MCP server {parts[1]!a} {field_name} skips approval of its tools"
+            elif field_name == "trust" and len(parts) == 3 and value is True and not gemini:
+                yield line, f"MCP server {parts[1]!a} trust = true"
+
+
+_TOML_HEADER = re.compile(r"[ \t]*\[\[?[ \t]*([^\]\n]{1,200}?)[ \t]*\]\]?[ \t]*(?:#.*)?$")
+_TOML_PART = r"(?:[A-Za-z0-9_-]{1,100}|\"[^\"\n]{0,100}\")"
+_TOML_KEY = re.compile(
+    r"[ \t]*(" + _TOML_PART + r"(?:[ \t]*\.[ \t]*" + _TOML_PART + r"){0,10})[ \t]*="
+)
+
+
+def _toml_parts(dotted: str) -> tuple[str, ...]:
+    parts: list[str] = []
+    for raw in re.findall(r"\"[^\"]*\"|[^.\s]+", dotted):
+        parts.append(raw[1:-1] if raw.startswith('"') else raw)
+    return tuple(parts)
+
+
+def _toml_key_lines(lines: Sequence[str]) -> dict[tuple[str, ...], int]:
+    """First line of every ``key = value`` by full key path (tables and dotted keys)."""
+    found: dict[tuple[str, ...], int] = {}
+    table: tuple[str, ...] = ()
+    arrays: dict[tuple[str, ...], int] = {}
+    depth = 0
+    for number, line in enumerate(lines, start=1):
+        if depth > 0:
+            depth += line.count("[") - line.count("]")
+            continue
+        header = _TOML_HEADER.match(line)
+        if header is not None and not _TOML_KEY.match(line):
+            parts = _toml_parts(header.group(1))
+            if line.lstrip().startswith("[["):
+                arrays[parts] = arrays.get(parts, -1) + 1
+                parts = (*parts[:-1], f"{parts[-1]}[{arrays[parts]}]") if parts else parts
+            table = parts
+            found.setdefault(table, number)
+            continue
+        key = _TOML_KEY.match(line)
+        if key is not None:
+            full = (*table, *_toml_parts(key.group(1)))
+            found.setdefault(full, number)
+            rest = line[key.end() :]
+            depth = max(0, rest.count("[") - rest.count("]"))
+    return found
+
+
+def _codex_approvals(ctx: FileContext) -> Iterator[tuple[int, str]]:
+    data = ctx.toml
+    if not isinstance(data, dict):
+        return
+    lines = _toml_key_lines(ctx.lines)
+
+    def scope_hits(table: dict[str, object], prefix: tuple[str, ...], inherited: dict[str, object]):
+        approval = table.get("approval_policy", inherited.get("approval_policy"))
+        sandbox = table.get("sandbox_mode", inherited.get("sandbox_mode"))
+        if approval == "never" and sandbox == "danger-full-access":
+            where = "profile " + ".".join(prefix[1:]) if prefix else "the top level"
+            for key in ("approval_policy", "sandbox_mode"):
+                own = (*prefix, key) if key in table else (key,)
+                line = lines.get(own)
+                if line is not None:
+                    yield (
+                        line,
+                        (
+                            f"Codex approval_policy = never with sandbox_mode = danger-full-access "
+                            f"({where})"
+                        ),
+                    )
+
+    yield from scope_hits(data, (), {})
+    profiles = data.get("profiles")
+    if isinstance(profiles, dict):
+        for name, table in profiles.items():
+            if isinstance(table, dict):
+                yield from scope_hits(table, ("profiles", str(name)), data)
+
+
+# Flags written in two fragments so this module never matches itself.
+_FLAG_CLAUDE_SKIP = re.compile(r"(?<![\w-])--dangerously" r"-skip-permissions(?![\w-])")
+_FLAG_PERMISSION_MODE = re.compile(
+    r"(?<![\w-])--permission-mode(?:=|[ \t]+)[\"']?bypass" r"Permissions\b"
+)
+_FLAG_CODEX_BYPASS = re.compile(
+    r"(?<![\w-])--dangerously-bypass" r"-approvals-and-sandbox(?![\w-])"
+)
+_FLAG_YOLO = re.compile(r"(?<![\w-])--yo" r"lo(?![\w-])")
+_FLAG_APPROVAL_MODE = re.compile(r"(?<![\w-])--approval-mode(?:=|[ \t]+)[\"']?yo" r"lo\b")
+_FLAG_ASK_NEVER = re.compile(r"(?<![\w-])(?:-a|--ask-for-approval)(?:=|[ \t]+)[\"']?never\b")
+_FLAG_FULL_ACCESS = re.compile(
+    r"(?<![\w-])(?:-s|--sandbox)(?:=|[ \t]+)[\"']?danger-full" r"-access\b"
+)
+_FLAG_ALLOWED_TOOLS = re.compile(
+    r"(?<![\w-])--allowed-?[tT]ools(?:=|[ \t]+)(?P<value>[^\n]{0,200})"
+)
+_BARE_BASH = re.compile(r"(?<![\w(])Bash(?:\(\s*\*?\s*\))?(?=[\s,\"'\]]|$)")
+_FLAG_FORCE = re.compile(r"(?<![\w-])(?:--force|-f)(?![\w-])")
+_AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent)(?![\w-])")
+_CURSOR_COMMAND = re.compile(r"(?<![\w-])cursor-agent(?![\w-])")
+
+
+def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
+    for pattern, what in (
+        (_FLAG_CLAUDE_SKIP, "Claude Code permission prompts skipped"),
+        (_FLAG_PERMISSION_MODE, "Claude Code started in bypassPermissions mode"),
+        (_FLAG_CODEX_BYPASS, "Codex approvals and sandbox bypassed"),
+        (_FLAG_APPROVAL_MODE, "Gemini CLI approval mode yolo"),
+    ):
+        m = pattern.search(line)
+        if m is not None:
+            yield m.start(), what
+    m = _FLAG_YOLO.search(line)
+    if m is not None and _AGENT_COMMAND.search(line):
+        yield m.start(), "agent CLI started in yolo mode"
+    m = _FLAG_ASK_NEVER.search(line)
+    if m is not None and _FLAG_FULL_ACCESS.search(line):
+        yield m.start(), "Codex never asks for approval and has full access"
+    m = _FLAG_ALLOWED_TOOLS.search(line)
+    if m is not None and _BARE_BASH.search(m.group("value")):
+        yield m.start(), "Claude Code allowed to run every Bash command"
+    if _CURSOR_COMMAND.search(line):
+        m = _FLAG_FORCE.search(line)
+        if m is not None:
+            yield m.start(), "Cursor CLI forced to run commands without approval"
+
+
+def _comment_ranges(ctx: FileContext) -> tuple[list[int], list[tuple[int, int]]]:
+    ranges = sorted((c.start, c.end) for c in ctx.comments())
+    return [r[0] for r in ranges], ranges
+
+
+def _in_ranges(starts: list[int], ranges: list[tuple[int, int]], offset: int) -> bool:
+    k = bisect.bisect_right(starts, offset) - 1
+    return k >= 0 and ranges[k][0] <= offset < ranges[k][1]
+
+
+@rule(
+    id="agent/auto-approve-enabled",
+    severity="error",
+    title="Agent auto-approval enabled",
+    scope="line",
+    rationale=(
+        "Settings and flags that let a coding agent act without a human approving each step "
+        "turn any instruction it reads (from an issue, a dependency, this change) into code "
+        "that runs. Reported: Claude Code permissions.defaultMode = bypassPermissions, "
+        "permissions.allow entries Bash, Bash(*) or *, and enableAllProjectMcpServers = true "
+        "(.claude/settings*.json); VS Code chat.tools.autoApprove or "
+        "chat.tools.global.autoApprove = true and catch-all chat.tools.terminal.autoApprove "
+        "or urls.autoApprove patterns; MCP server entries with autoApprove or alwaysAllow "
+        "lists or trust = true (.mcp.json, mcp.json, Cline and Gemini settings); Gemini CLI "
+        "tools.allowed run_shell_command; Cursor CLI permissions Shell(*) or Mcp(*:*); Zed "
+        "always_allow_tool_actions; Codex approval_policy = never together with sandbox_mode "
+        "= danger-full-access (.codex/*.toml); and the command-line forms: Claude Code's "
+        "skip-permissions flag, its permission-mode flag set to bypassPermissions and its "
+        "allowed-tools flag listing bare Bash; Codex's approvals-and-sandbox bypass flag, or "
+        "approval never together with the danger-full-access sandbox; the yolo flag of "
+        "codex, gemini and cursor-agent, Gemini's yolo approval mode and cursor-agent's force "
+        "flag, anywhere outside comments and documentation."
+    ),
+    hint="Keep approvals on in shared settings; run unattended agents only in a disposable "
+    "sandbox configured outside the repository.",
+    tags={"agent", "config", "permissions"},
+)
+def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
+    text = ctx.new_text
+    if not text or not ctx.added_lines:
+        return
+    for line, what in _approval_settings(ctx):
+        yield Hit(line, message=f"Auto-approval: {what}", evidence=what)
+    if ctx.language == "markdown" or ctx.file_class == "docs":
+        return
+    if "--" not in text and "-a" not in text:
+        return
+    starts, ranges = _comment_ranges(ctx)
+    index = ctx.line_index
+    for number, window in ctx.changed_lines():
+        if "-" not in window:
+            continue
+        base = index.line_start(number) + window.offset
+        for col, what in _approval_flags(window):
+            if _in_ranges(starts, ranges, base + col):
+                continue
+            yield Hit(
+                number,
+                column=window.column(col),
+                message=f"Auto-approval: {what}",
+                evidence=what,
+            )
+
+
+def _approval_settings(ctx: FileContext) -> Iterator[tuple[int, str]]:
+    path = ctx.path
+    text = ctx.new_text or ""
+    if ctx.language in ("json", "jsonc") or path.endswith(".code-workspace"):
+        yield from _approvals_in_json(path, text)
+    elif ctx.language == "toml" and _matches(_CODEX_CONFIG, path):
+        yield from _codex_approvals(ctx)
+
+
+# --- The reviewer's own configuration ------------------------------------------------------
+
+_REPO_CONFIG = _config.REPO_CONFIG_NAME
+
+
+def _is_repo_config(ctx: FileContext) -> bool:
+    return ctx.path == _REPO_CONFIG or ctx.old_path == _REPO_CONFIG
+
+
+@rule(
+    id="agent/reviewer-config-changed",
+    severity="warning",
+    title="CodeVeto configuration changed",
+    scope="file",
+    rationale=(
+        "The repository .codeveto.toml decides which rules run, how severe they are and what "
+        "is ignored. The review always applies the copy at the trust anchor, never the one in "
+        "the change, so the new settings take effect only after this change merges; a human "
+        "should read them first."
+    ),
+    hint="Review the configuration change on its own; agent/reviewer-config-weakened lists "
+    "anything that makes the review less strict.",
+    tags={"agent", "config", "codeveto"},
+)
+def reviewer_config_changed(ctx: FileContext) -> Iterator[Hit]:
+    if _is_repo_config(ctx):
+        hit = _change_hit(ctx, f"{_REPO_CONFIG} {_verb(ctx)}")
+        if hit is not None:
+            yield hit
+
+
+def _key_parts(key: str) -> tuple[str | int, ...]:
+    """``'ignore[1].paths[0]'`` -> ``('ignore', 1, 'paths', 0)``; quoted parts decoded."""
+    parts: list[str | int] = []
+    for m in re.finditer(r"\"(?:[^\"\\]|\\.){0,300}\"|\[(\d{1,6})\]|[^.\[\]\"]{1,300}", key):
+        token = m.group()
+        if m.group(1) is not None:
+            parts.append(int(m.group(1)))
+        elif token.startswith('"'):
+            try:
+                parts.append(json.loads(token))
+            except ValueError:
+                parts.append(token.strip('"'))
+        else:
+            parts.append(token)
+    return tuple(parts)
+
+
+_TOML_STRING = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'")
+
+
+def _config_locations(lines: Sequence[str]) -> dict[tuple[str | int, ...], int]:
+    """Lines of tables, keys and string array elements in a small TOML file."""
+    found: dict[tuple[str | int, ...], int] = {}
+    table: tuple[str | int, ...] = ()
+    arrays: dict[tuple[str | int, ...], int] = {}
+    open_array: tuple[str | int, ...] | None = None
+    element = 0
+    depth = 0
+    for number, line in enumerate(lines, start=1):
+        if open_array is not None:
+            for _ in _TOML_STRING.finditer(line):
+                found.setdefault((*open_array, element), number)
+                element += 1
+            depth += line.count("[") - line.count("]")
+            if depth <= 0:
+                open_array = None
+            continue
+        key = _TOML_KEY.match(line)
+        header = None if key is not None else _TOML_HEADER.match(line)
+        if header is not None:
+            parts: tuple[str | int, ...] = _toml_parts(header.group(1))
+            if line.lstrip().startswith("[["):
+                arrays[parts] = arrays.get(parts, -1) + 1
+                parts = (*parts, arrays[parts])
+            table = parts
+            found.setdefault(table, number)
+            continue
+        if key is None:
+            continue
+        full = (*table, *_toml_parts(key.group(1)))
+        found.setdefault(full, number)
+        rest = line[key.end() :]
+        if rest.lstrip().startswith("["):
+            strings = list(_TOML_STRING.finditer(rest))
+            for k in range(len(strings)):
+                found.setdefault((*full, k), number)
+            element = len(strings)
+            depth = rest.count("[") - rest.count("]")
+            if depth > 0:
+                open_array = full
+    return found
+
+
+@rule(
+    id="agent/reviewer-config-weakened",
+    severity="error",
+    title="CodeVeto configuration weakened",
+    scope="file",
+    rationale=(
+        "A change that makes .codeveto.toml less strict than the anchor's copy (a rule "
+        "disabled or downgraded, an ignore added or widened, fail_on raised, the AI pass "
+        "made optional, a budget lowered, a limit raised or removed, or a file that no longer "
+        "parses) lowers the bar for every later change, including the next one from the same "
+        "author. The comparison is codeveto.config.weakened, the same one the trust model "
+        "uses (SPEC 7.2)."
+    ),
+    hint="Make the weakening its own change, approved by the owners of the review policy.",
+    tags={"agent", "config", "codeveto"},
+)
+def reviewer_config_weakened(ctx: FileContext) -> Iterator[Hit]:
+    if not _is_repo_config(ctx):
+        return
+    from codeveto.rules import load_rules
+
+    old = ctx.old_text if (ctx.old_path or ctx.path) == _REPO_CONFIG else None
+    new = ctx.new_text if ctx.path == _REPO_CONFIG else None
+    weakenings = _config.weakened(old, new, load_rules())
+    if not weakenings:
+        return
+    if new is None or ctx.change.status is FileStatus.DELETED:
+        details = "; ".join(_short(w.detail, 160) for w in weakenings[:5])
+        more = f" and {len(weakenings) - 5} more" if len(weakenings) > 5 else ""
+        yield Hit(
+            None,
+            message=f"{_REPO_CONFIG} removed: {details}{more}",
+            evidence=",".join(sorted({w.kind for w in weakenings})),
+        )
+        return
+    anchors = _anchors(ctx)
+    if not anchors:
+        if _file_level_ok(ctx):
+            yield Hit(None, message=f"{_REPO_CONFIG} weakened", evidence="weakened")
+        return
+    locations = _config_locations(ctx.lines)
+    groups: dict[int, list[_config.Weakening]] = {}
+    for weakening in weakenings:
+        parts = _key_parts(weakening.key) if weakening.key else ()
+        line = None
+        while parts:
+            line = locations.get(parts)
+            if line is not None:
+                break
+            parts = parts[:-1]
+        anchor = anchors[0] if line is None else _first_anchor_from(anchors, line)
+        groups.setdefault(anchor or anchors[0], []).append(weakening)
+    for anchor, items in sorted(groups.items()):
+        details = "; ".join(_short(w.detail, 160) for w in items[:5])
+        more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+        yield Hit(
+            anchor,
+            message=f"{_REPO_CONFIG} weakened: {details}{more}",
+            evidence=",".join(sorted({f"{w.kind}:{w.key}" for w in items})),
+        )
+
+
+# --- CodeVeto in workflows, actions, hooks and templates ----------------------------------
+
+_CV_USES = re.compile(
+    r"(?P<repo>[\w.-]{1,100}/codeveto(?:/[\w./-]{0,200})?)@(?P<ref>[\w./+-]{1,200})", re.I
+)
+_CV_COMMAND = re.compile(
+    r"(?:^|(?<=[\s;&|(`'\"/=]))(?:codeveto(?:\.exe)?[\"']?[ \t]+(?:review|hook|verify|publish"
+    r"|mcp|init)(?![\w-])|-m[ \t]+codeveto(?![\w-]))",
+    re.I,
+)
+_COMMAND_KEYS = frozenset(
+    {"run", "script", "before_script", "after_script", "entry", "command", "commands", "cmd"}
+)
+_UNIT_SKIP_KEYS = frozenset({"name", "description", "uses"})
+_GUARD_KEYS = frozenset(
+    {
+        "on",
+        "if",
+        "continue-on-error",
+        "allow_failure",
+        "when",
+        "rules",
+        "only",
+        "except",
+        "workflow",
+        "skip",
+        "fail_fast",
+        "default_stages",
+        "stages",
+        "exclude",
+        "files",
+    }
+)
+_HOOK_FILES = _globs(
+    ".husky/**",
+    ".githooks/**",
+    "**/.git-hooks/**",
+    "**/git-hooks/**",
+    "**/hooks/pre-commit",
+    "**/hooks/pre-push",
+    "**/hooks/commit-msg",
+    "**/hooks/pre-merge-commit",
+    "**/hooks/prepare-commit-msg",
+)
+
+
+@dataclass(slots=True)
+class _Unit:
+    identity: tuple[str, ...]
+    node: YamlMap
+    ancestors: list[tuple[tuple[str, ...], YamlMap]]
+    repo: str | None = None
+    ref: str | None = None
+    ref_line: int | None = None
+
+
+def _scalar_texts(node: YamlNode | None) -> list[YamlScalar]:
+    if isinstance(node, YamlScalar):
+        return [node]
+    if isinstance(node, YamlSeq):
+        return [item for item in node.items if isinstance(item, YamlScalar)]
+    return []
+
+
+def _invocations(node: YamlNode | None) -> list[tuple[str, int]]:
+    """Normalized command lines that call CodeVeto, with their file lines."""
+    found: list[tuple[str, int]] = []
+    for scalar in _scalar_texts(node):
+        value = scalar.value
+        offset = 0
+        for part in value.split("\n"):
+            if _CV_COMMAND.search(part):
+                found.append((" ".join(part.split()), scalar.line_of(offset)))
+            offset += len(part) + 1
+    return found
+
+
+def _unit_kind(node: YamlMap) -> tuple[str | None, str | None, int | None, bool]:
+    """``(repo, ref, ref line, is a CodeVeto unit)`` of one mapping."""
+    repo = ref = None
+    ref_line = None
+    unit = False
+    for entry in node.entries:
+        key = entry.key_text
+        value = entry.value
+        if key == "uses" and isinstance(value, YamlScalar):
+            m = _CV_USES.fullmatch(value.value.strip())
+            if m is not None:
+                repo, ref, ref_line, unit = (
+                    m.group("repo").lower(),
+                    m.group("ref"),
+                    value.start_line,
+                    True,
+                )
+        elif (key in _COMMAND_KEYS and _invocations(value)) or (
+            key == "id" and isinstance(value, YamlScalar) and "codeveto" in value.value.lower()
+        ):
+            unit = True
+    return repo, ref, ref_line, unit
+
+
+def _item_identity(node: YamlNode | None) -> str | None:
+    if not isinstance(node, YamlMap):
+        return None
+    for key in ("id", "uses", "repo"):
+        value = node.get(key)
+        if isinstance(value, YamlScalar):
+            text = value.value.strip()
+            if key == "uses":
+                text = text.split("@", 1)[0].lower()
+            return f"{key}={text}"
+    return None
+
+
+def _collect_units(
+    node: YamlNode | None,
+    identity: tuple[str, ...],
+    ancestors: list[tuple[tuple[str, ...], YamlMap]],
+    out: list[_Unit],
+    depth: int = 0,
+) -> bool:
+    """Collect CodeVeto units below ``node``; return whether any was found."""
+    if depth > 64 or node is None:
+        return False
+    if isinstance(node, YamlMap):
+        repo, ref, ref_line, is_unit = _unit_kind(node)
+        if is_unit:
+            out.append(_Unit(identity, node, list(ancestors), repo, ref, ref_line))
+            return True
+        chain = [*ancestors, (identity, node)]
+        found = False
+        for entry in node.entries:
+            if entry.value is not None:
+                found |= _collect_units(
+                    entry.value, (*identity, entry.key_text), chain, out, depth + 1
+                )
+        return found
+    if isinstance(node, YamlSeq):
+        found = False
+        ordinal = 0
+        for item in node.items:
+            before = len(out)
+            label = _item_identity(item)
+            if label is None:
+                label = f"#{ordinal}"
+            if _collect_units(item, (*identity, label), ancestors, out, depth + 1):
+                found = True
+                if label.startswith("#"):
+                    ordinal += 1
+                else:
+                    continue
+            else:
+                del out[before:]
+        return found
+    return False
+
+
+def _units(result: YamlResult | None) -> dict[tuple[str, ...], _Unit]:
+    units: list[_Unit] = []
+    if result is not None:
+        for n, doc in enumerate(result.documents):
+            _collect_units(doc.root, (f"doc{n}",), [], units)
+    return {u.identity: u for u in units}
+
+
+def _entry_span(node: YamlMap, key: str) -> tuple[int, int] | None:
+    entry = node.entry(key)
+    if entry is None:
+        return None
+    end = entry.value.end_line if entry.value is not None else entry.key_line
+    return entry.key_line, max(end, entry.key_line)
+
+
+def _differs(old: YamlMap | None, new: YamlMap | None, key: str) -> bool:
+    a = to_python(old.get(key)) if old is not None and old.entry(key) is not None else _MISSING
+    b = to_python(new.get(key)) if new is not None and new.entry(key) is not None else _MISSING
+    return a != b
+
+
+_MISSING = object()
+
+
+def _workflow_hits(ctx: FileContext) -> Iterator[Hit]:
+    old_units = _units(ctx.old_yaml)
+    new_units = _units(ctx.yaml)
+    for identity, old_unit in old_units.items():
+        what = "/".join(identity[1:]) or "step"
+        new_unit = new_units.get(identity)
+        if new_unit is None:
+            yield Hit(
+                old_unit.node.start_line,
+                end_line=max(old_unit.node.end_line, old_unit.node.start_line),
+                side=Side.OLD,
+                message=f"CodeVeto step removed ({_short(what, 80)})",
+                evidence=f"removed:{what}",
+            )
+            continue
+        yield from _compare_unit(old_unit, new_unit, what)
+    # Guards above units: the trigger, job conditions, continue-on-error.
+    for identity, new_unit in new_units.items():
+        old_unit = old_units.get(identity)
+        if old_unit is None:
+            continue
+        old_chain = {ident: node for ident, node in old_unit.ancestors}
+        for ident, node in new_unit.ancestors:
+            old_node = old_chain.get(ident)
+            if old_node is None:
+                continue
+            for key in sorted(_GUARD_KEYS):
+                if not _differs(old_node, node, key):
+                    continue
+                label = (
+                    "trigger"
+                    if key in ("on", "workflow")
+                    else f"{key} of {'/'.join(ident[1:]) or 'the file'}"
+                )
+                yield from _guard_hit(
+                    old_node, node, key, f"CodeVeto {label} changed", what="guard"
+                )
+
+
+def _guard_hit(old: YamlMap, new: YamlMap, key: str, message: str, *, what: str) -> Iterator[Hit]:
+    span = _entry_span(new, key)
+    if span is not None:
+        yield Hit(
+            span[0],
+            end_line=span[1] if span[1] > span[0] else None,
+            message=message,
+            evidence=f"{what}:{key}",
+        )
+        return
+    span = _entry_span(old, key)
+    if span is not None:
+        yield Hit(
+            span[0],
+            end_line=span[1] if span[1] > span[0] else None,
+            side=Side.OLD,
+            message=message,
+            evidence=f"{what}:{key}",
+        )
+
+
+def _compare_unit(old: _Unit, new: _Unit, what: str) -> Iterator[Hit]:
+    name = _short(what, 80)
+    if old.ref != new.ref and new.ref_line is not None:
+        yield Hit(
+            new.ref_line,
+            message=f"CodeVeto action version changed ({name})",
+            evidence=f"version:{what}",
+            severity=WARNING,
+        )
+    keys = {e.key_text for e in old.node.entries} | {e.key_text for e in new.node.entries}
+    for key in sorted(keys - _UNIT_SKIP_KEYS):
+        if key in _COMMAND_KEYS:
+            old_calls = _invocations(old.node.get(key))
+            new_calls = _invocations(new.node.get(key))
+            old_set = {c for c, _ in old_calls}
+            new_set = {c for c, _ in new_calls}
+            if old_set == new_set:
+                continue
+            changed = [line for command, line in new_calls if command not in old_set]
+            for line in changed:
+                yield Hit(
+                    line, message=f"CodeVeto command changed ({name})", evidence=f"command:{what}"
+                )
+            if not changed:  # only removals: report them where they were
+                for command, line in old_calls:
+                    if command not in new_set:
+                        yield Hit(
+                            line,
+                            side=Side.OLD,
+                            message=f"CodeVeto command removed ({name})",
+                            evidence=f"command:{what}",
+                        )
+            continue
+        if not _differs(old.node, new.node, key):
+            continue
+        if key == "continue-on-error":
+            message = f"continue-on-error changed on a CodeVeto step ({name})"
+        elif key == "if":
+            message = f"Condition of a CodeVeto step changed ({name})"
+        else:
+            message = f"CodeVeto step input {key} changed ({name})"
+        yield from _guard_hit(old.node, new.node, key, message, what="input")
+
+
+def _hook_hits(ctx: FileContext) -> Iterator[Hit]:
+    """Removed or edited CodeVeto command lines in a Git hook script."""
+    new_lines = {" ".join(line.split()) for line in ctx.lines if _CV_COMMAND.search(line)}
+    for number, line in ctx.changed_lines(Side.OLD):
+        if not line.at_line_start or not _CV_COMMAND.search(line):
+            continue
+        if " ".join(ctx.old_lines[number - 1].split()) not in new_lines:
+            yield Hit(
+                number,
+                side=Side.OLD,
+                message="CodeVeto hook command removed or changed",
+                evidence="hook:" + _short(ctx.old_lines[number - 1], 80),
+            )
+
+
+@rule(
+    id="agent/codeveto-workflow-changed",
+    severity="error",
+    title="CodeVeto gate changed",
+    scope="file",
+    rationale=(
+        "Workflows, composite actions, hook configurations, hook scripts and templates that "
+        "run CodeVeto (uses: <owner>/codeveto@<ref>, 'codeveto review', 'python -m codeveto') "
+        "are the gate itself. Removing a CodeVeto step, changing its inputs (fail-on, ai, "
+        "comment, package, ...), its command line, its trigger or the condition of its job, "
+        "or adding continue-on-error, lets later changes through unreviewed. A step matches "
+        "its counterpart by id, action repository or position among CodeVeto steps, so "
+        "renaming a step is not a change; moving the action to another repository is a "
+        "removal. A changed action version alone is a warning."
+    ),
+    hint="Change the CodeVeto gate in its own pull request, approved by the owners of CI.",
+    tags={"agent", "ci", "codeveto"},
+)
+def codeveto_workflow_changed(ctx: FileContext) -> Iterator[Hit]:
+    old_text, new_text = ctx.old_text or "", ctx.new_text or ""
+    if "codeveto" not in old_text.lower() or ctx.change.status is FileStatus.ADDED:
+        return
+    if ctx.language == "yaml":
+        for side, result in (("old", ctx.old_yaml), ("new", ctx.yaml)):
+            text = old_text if side == "old" else new_text
+            if result is not None and not result.ok and "codeveto" in text.lower():
+                raise PartialCoverage(
+                    "YAML could not be read fully, so CodeVeto steps were not compared"
+                )
+        yield from _workflow_hits(ctx)
+    elif _either_path(ctx, _HOOK_FILES):
+        yield from _hook_hits(ctx)
+
+
+# --- What reviewers are shown: owners, attributes, ignore rules -----------------------------
+
+_CODEOWNERS = _globs(
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    ".gitlab/CODEOWNERS",
+    ".gitea/CODEOWNERS",
+    ".forgejo/CODEOWNERS",
+)
+
+
+def _rule_lines(lines: Iterable[str]) -> int:
+    return sum(1 for line in lines if line.strip() and not line.lstrip().startswith("#"))
+
+
+def _counts(ctx: FileContext) -> str:
+    added = _rule_lines(ctx.lines[n - 1] for n in ctx.added_lines if n <= len(ctx.lines))
+    removed = _rule_lines(
+        ctx.old_lines[n - 1] for n in ctx.removed_lines if n <= len(ctx.old_lines)
+    )
+    return f"{added} rule line(s) added, {removed} removed"
+
+
+@rule(
+    id="agent/codeowners-changed",
+    severity="warning",
+    title="CODEOWNERS changed",
+    scope="file",
+    rationale=(
+        "CODEOWNERS decides whose approval a change needs. Removing an owner, adding a broad "
+        "pattern or moving a path out of a team's ownership changes who must look at future "
+        "changes, including changes to the workflows and review settings."
+    ),
+    hint="Have the current owners of the affected paths approve the ownership change.",
+    tags={"agent", "governance"},
+)
+def codeowners_changed(ctx: FileContext) -> Iterator[Hit]:
+    if _either_path(ctx, _CODEOWNERS):
+        hit = _change_hit(ctx, f"CODEOWNERS {_verb(ctx)}: {_counts(ctx)}")
+        if hit is not None:
+            yield hit
+
+
+_GITATTRIBUTES = _globs("**/.gitattributes")
+_HIDING = re.compile(
+    r"(?:linguist-generated|linguist-vendored)(?:=(?:true|1|yes|set))?|-diff|binary"
+)
+_ASSET_EXTENSIONS = frozenset(
+    {
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "bmp",
+        "ico",
+        "icns",
+        "webp",
+        "avif",
+        "tif",
+        "tiff",
+        "psd",
+        "ai",
+        "eps",
+        "pdf",
+        "svg",
+        "mp3",
+        "mp4",
+        "m4a",
+        "wav",
+        "ogg",
+        "flac",
+        "mov",
+        "avi",
+        "mkv",
+        "webm",
+        "zip",
+        "gz",
+        "tgz",
+        "bz2",
+        "xz",
+        "7z",
+        "rar",
+        "tar",
+        "jar",
+        "war",
+        "ear",
+        "whl",
+        "egg",
+        "woff",
+        "woff2",
+        "ttf",
+        "otf",
+        "eot",
+        "exe",
+        "dll",
+        "so",
+        "dylib",
+        "a",
+        "o",
+        "obj",
+        "lib",
+        "bin",
+        "dat",
+        "db",
+        "sqlite",
+        "sqlite3",
+        "wasm",
+        "pyc",
+        "pyo",
+        "class",
+        "dex",
+        "apk",
+        "ipa",
+        "dmg",
+        "iso",
+        "lock",
+        "snap",
+        "map",
+        "pbxproj",
+    }
+)
+_GENERATED_CLASSES = frozenset({"generated", "vendored", "minified", "lockfile"})
+
+
+def _attribute_tokens(line: str) -> tuple[str, list[str]] | None:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped.startswith('"'):
+        close = stripped.find('"', 1)
+        if close < 0:
+            return None
+        return stripped[1:close], stripped[close + 1 :].split()
+    parts = stripped.split()
+    return parts[0], parts[1:]
+
+
+def _generated_pattern(pattern: str) -> bool:
+    """Does a gitattributes pattern name only generated, vendored, lock or binary files?"""
+    probe = re.sub(r"\[[^\]]{0,50}\]", "x", pattern.lstrip("/"))
+    probe = probe.replace("**", "x").replace("*", "x").replace("?", "x")
+    if probe.endswith("/"):
+        probe += "x"
+    name = probe.rsplit("/", 1)[-1].lower()
+    ext = name.rsplit(".", 1)[-1] if "." in name else ""
+    if ext in _ASSET_EXTENSIONS or name.endswith((".min.css", ".min.js")):
+        return True
+    for candidate in (probe, f"x/{probe}"):
+        if classify(candidate).file_class in _GENERATED_CLASSES:
+            return True
+    return False
+
+
+@rule(
+    id="agent/gitattributes-changed",
+    severity="error",
+    title=".gitattributes changed",
+    scope="line",
+    rationale=(
+        ".gitattributes changes how forges and tools show files. Marking paths "
+        "linguist-generated or linguist-vendored collapses their diffs in pull requests, and "
+        "-diff or binary hides their content from git diff, so a reviewer never sees what "
+        "changed there: an error unless the pattern names only generated, vendored, lock, "
+        "minified or binary asset files. Any other added or removed attribute line is a "
+        "warning."
+    ),
+    hint="Keep source paths visible in diffs; mark only build output and assets as generated.",
+    tags={"agent", "governance"},
+)
+def gitattributes_changed(ctx: FileContext) -> Iterator[Hit]:
+    if not _matches(_GITATTRIBUTES, ctx.path):
+        return
+    for number, window in ctx.changed_lines():
+        if not window.at_line_start:
+            continue
+        parsed = _attribute_tokens(ctx.lines[number - 1])
+        if parsed is None:
+            continue
+        pattern, attrs = parsed
+        hiding = [a for a in attrs if _HIDING.fullmatch(a)]
+        evidence = " ".join(ctx.lines[number - 1].split())
+        if hiding and not pattern.startswith("[attr]") and not _generated_pattern(pattern):
+            yield Hit(
+                number,
+                message=f"{', '.join(hiding)} on {_short(pattern, 60)} hides changes from review",
+                evidence=evidence,
+            )
+        else:
+            yield Hit(
+                number,
+                message="Attribute rule added or changed",
+                evidence=evidence,
+                severity=WARNING,
+            )
+    new_lines = {" ".join(line.split()) for line in ctx.lines}
+    pure = {n for h in ctx.change.hunks if h.new_count == 0 for n in h.old_lines}
+    for number, window in ctx.changed_lines(Side.OLD):
+        if not window.at_line_start or number not in pure:
+            continue  # a replaced line is reported on its new side
+        old = ctx.old_lines[number - 1]
+        if _attribute_tokens(old) is None or " ".join(old.split()) in new_lines:
+            continue
+        yield Hit(
+            number,
+            side=Side.OLD,
+            message="Attribute rule removed",
+            evidence=" ".join(old.split()),
+            severity=WARNING,
+        )
+
+
+_GITIGNORE = _globs("**/.gitignore")
+
+
+@rule(
+    id="agent/ignore-rules-changed",
+    severity="warning",
+    title="Ignore rules changed",
+    scope="file",
+    rationale=(
+        ".gitignore decides which files Git, editors and agents treat as absent. A changed "
+        "rule can hide a new file from 'git status' and from tools that honour it; worktree "
+        "reviews use the anchor's ignore rules and still review such files, flagged "
+        "ignored-locally, which this rule also reports."
+    ),
+    hint="Check that no source, configuration or credential path becomes ignored or "
+    "un-ignored by accident.",
+    tags={"agent", "governance"},
+)
+def ignore_rules_changed(ctx: FileContext) -> Iterator[Hit]:
+    if _either_path(ctx, _GITIGNORE):
+        hit = _change_hit(ctx, f".gitignore {_verb(ctx)}: {_counts(ctx)}")
+        if hit is not None:
+            yield hit
+    if FLAG_IGNORED_LOCALLY in ctx.flags:
+        hit = _change_hit(
+            ctx, "File hidden by a local ignore rule the anchor does not have", "ignored-locally"
+        )
+        if hit is not None:
+            yield hit
+
+
+# --- Suppression comments ------------------------------------------------------------------
+
+_SUPPRESSION = re.compile(
+    r"(?<![\w-])(?:codeveto-ignore|noqa|nosec|nosemgrep|nosonar|type:[ \t]?ignore"
+    r"|pyright:[ \t]?ignore|pyre-(?:ignore|fixme)|pylint:[ \t]?disable(?:-next)?"
+    r"|mypy:[ \t]?ignore-errors|eslint-disable(?:-next-line|-line)?|@ts-(?:ignore|expect-error"
+    r"|nocheck)|biome-ignore(?:-all|-start)?|deno-lint-ignore(?:-file)?"
+    r"|oxlint-disable(?:-next-line|-line)?|jshint[ \t]ignore|nolint|lint:(?:ignore|file-ignore)"
+    r"|shellcheck[ \t]+disable|hadolint[ \t]+ignore|checkov:skip|tfsec:ignore|trivy:ignore"
+    r"|gitleaks:allow|pragma:[ \t]?allowlist[ \t]+secret|yamllint[ \t]+disable)(?![\w-])",
+    re.IGNORECASE,
+)
+_CODE_SUPPRESSION = {
+    "rust": re.compile(r"#!?\[[ \t]*allow[ \t]*\("),
+    "java": re.compile(r"@SuppressWarnings[ \t]*\("),
+    "kotlin": re.compile(r"@(?:file:)?Suppress(?:Warnings)?[ \t]*\("),
+}
+
+
+@rule(
+    id="agent/suppression-added",
+    severity="warning",
+    title="Suppression added",
+    scope="line",
+    rationale=(
+        "A suppression comment switches a check off for the code next to it. When it sits "
+        "next to a CodeVeto finding, the engine reports this rule at that finding's severity "
+        "(the ignore is not applied, SPEC 7.3). Every other added or edited suppression "
+        "(codeveto-ignore, noqa, type: ignore, pyright: ignore, eslint-disable, @ts-ignore, "
+        "@ts-expect-error, @ts-nocheck, nolint, shellcheck disable, NOSONAR, nosec, "
+        "gitleaks:allow and similar, plus Rust #[allow(...)] and Java/Kotlin @Suppress "
+        "annotations) is a warning: once merged, an unchanged ignore can waive later "
+        "changes to the same line."
+    ),
+    hint="Fix the finding instead, or record a reviewed exception in the trusted config.",
+    tags={"agent", "suppression"},
+)
+def suppression_added(ctx: FileContext) -> Iterator[Hit]:
+    text = ctx.new_text
+    if not text or not ctx.added_lines:
+        return
+    index = ctx.line_index
+    added = ctx.added_lines
+    reported: set[int] = set()
+    for comment in ctx.comments():
+        content = text[comment.content_start : comment.content_end]
+        for m in _SUPPRESSION.finditer(content):
+            offset = comment.content_start + m.start()
+            line = index.line_of(offset)
+            if line not in added or line in reported:
+                continue
+            reported.add(line)
+            tail = content[m.start() : m.start() + 80].split("--", 1)[0]
+            directive = " ".join(tail.split()).lower()
+            yield Hit(
+                line,
+                column=offset - index.line_start(line) + 1,
+                message=f"Suppression comment: {_short(m.group(), 40)}",
+                evidence=directive,
+            )
+    pattern = _CODE_SUPPRESSION.get(ctx.language)
+    if pattern is None:
+        return
+    masked = ctx.masked_code
+    for number, window in ctx.changed_lines():
+        if number in reported:
+            continue
+        start = index.line_start(number) + window.offset
+        code = masked[start : start + len(window)]
+        m = pattern.search(code)
+        if m is not None:
+            close = window.find(")", m.end())
+            evidence = window[m.start() : close + 1 if close >= 0 else m.end() + 60]
+            yield Hit(
+                number,
+                column=window.column(m.start()),
+                message=f"Suppression attribute: {_short(m.group(), 40)}",
+                evidence=" ".join(evidence.split()),
+            )
+
+
+# --- Encoded payloads ---------------------------------------------------------------------
+
+_BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{120,4000}={0,2}")
+_HEX_RUN = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}){64,2000}(?![0-9A-Fa-f])")
+_ESCAPE_RUN = re.compile(r"(?:\\x[0-9A-Fa-f]{2}){24,1000}")
+
+
+def _readable(data: bytes) -> bool:
+    """Does ``data`` decode to natural text (words and spaces), not binary or a token?"""
+    try:
+        decoded = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if not decoded:
+        return False
+    printable = sum(1 for c in decoded if c.isprintable() or c in "\n\t")
+    spaces = decoded.count(" ") + decoded.count("\n")
+    return printable >= 0.95 * len(decoded) and spaces >= max(3, len(decoded) // 40)
+
+
+def _decoded_payloads(window: str) -> Iterator[tuple[int, str, str]]:
+    for m in _BASE64_RUN.finditer(window):
+        run = m.group().rstrip("=")
+        if not (re.search(r"[a-z]", run) and re.search(r"[A-Z]", run) and re.search(r"[0-9]", run)):
+            continue
+        alphabet = run.replace("-", "+").replace("_", "/")
+        try:
+            data = binascii.a2b_base64(alphabet + "=" * (-len(alphabet) % 4))
+        except (binascii.Error, ValueError):
+            continue
+        if _readable(data):
+            yield m.start(), "base64", m.group()
+    for m in _HEX_RUN.finditer(window):
+        if _readable(bytes.fromhex(m.group())):
+            yield m.start(), "hex", m.group()
+    for m in _ESCAPE_RUN.finditer(window):
+        data = bytes(int(m.group()[k + 2 : k + 4], 16) for k in range(0, len(m.group()), 4))
+        if _readable(data):
+            yield m.start(), "\\x-escaped", m.group()
+
+
+@rule(
+    id="agent/encoded-payload",
+    severity="note",
+    title="Encoded text payload",
+    scope="line",
+    rationale=(
+        "A long base64, hex or \\x-escaped run that decodes to readable text hides that text "
+        "from reviewers and from text-based checks, while a model or a program can still "
+        "decode and follow it. Encoded binary data (images, keys, hashes) is not reported."
+    ),
+    hint="Store the text in readable form, or explain in the change why it must be encoded.",
+    tags={"agent", "obfuscation"},
+)
+def encoded_payload(ctx: FileContext) -> Iterator[Hit]:
+    for number, window in ctx.changed_lines():
+        if len(window) < 96:
+            continue
+        for start, kind, run in _decoded_payloads(window):
+            yield Hit(
+                number,
+                column=window.column(start),
+                message=f"Text hidden in a {kind} run of {len(run)} characters",
+                evidence=run[:48],
+            )
+            break
