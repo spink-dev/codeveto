@@ -194,6 +194,23 @@ def test_from_texts_options_pass_through() -> None:
     assert fc.issues == ("note",)
 
 
+@pytest.mark.parametrize(
+    ("kind", "mode"),
+    [
+        (FileKind.TEXT, "100644"),
+        (FileKind.BINARY, "100644"),
+        (FileKind.SYMLINK, "120000"),
+        (FileKind.SUBMODULE, "160000"),
+        ("symlink", "120000"),
+    ],
+)
+def test_from_texts_default_modes_follow_kind(kind: FileKind, mode: str) -> None:
+    fc = FileChange.from_texts("p", "a\n", "b\n", kind=kind)
+    assert (fc.old_mode, fc.new_mode) == (mode, mode)
+    added = FileChange.from_texts("p", None, "b\n", kind=kind)
+    assert (added.old_mode, added.new_mode) == (None, mode)
+
+
 def test_from_texts_size_counts_utf8_bytes() -> None:
     fc = FileChange.from_texts("a.txt", None, "é\udcff")
     assert fc.new_size == 3
@@ -247,12 +264,39 @@ def test_filechange_coerces_enum_strings() -> None:
         {"added_lines": frozenset({0})},
         {"removed_lines": frozenset({-1})},
         {"similarity": 101},
+        {"similarity": "50"},
+        {"similarity": 50.0},
+        {"similarity": True},
         {"new_size": -1},
+        {"old_size": "1"},
     ],
 )
 def test_filechange_rejects_invalid(overrides: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         _change(**overrides)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"added_lines": {1}},
+        {"removed_lines": [1]},
+        {"added_lines": frozenset({True})},
+        {"hunks": [Hunk(1, 1, 1, 1)]},
+        {"hunks": ((1, 1, 1, 1),)},
+        {"flags": {"mode_changed"}},
+        {"flags": frozenset({1})},
+        {"issues": ["x"]},
+        {"issues": (1,)},
+    ],
+)
+def test_filechange_rejects_wrong_container_types(overrides: dict[str, object]) -> None:
+    with pytest.raises(TypeError):
+        _change(**overrides)
+
+
+def test_filechange_is_hashable() -> None:
+    assert hash(_change()) == hash(_change())
 
 
 def test_filechange_is_frozen() -> None:
@@ -279,9 +323,13 @@ def test_changeset_rejects_unknown_literals(mode: str, source: str) -> None:
         Changeset(mode, None, None, None, None, source)  # type: ignore[arg-type]
 
 
-def test_changeset_requires_tuples() -> None:
+@pytest.mark.parametrize(
+    ("files", "issues"),
+    [([_change()], ()), (("x",), ()), ((), ["x"]), ((), (1,))],
+)
+def test_changeset_requires_typed_tuples(files: object, issues: object) -> None:
     with pytest.raises(TypeError):
-        Changeset("worktree", None, None, None, None, "head", [_change()])  # type: ignore[arg-type]
+        Changeset("worktree", None, None, None, None, "head", files, issues)  # type: ignore[arg-type]
 
 
 def test_side_values() -> None:

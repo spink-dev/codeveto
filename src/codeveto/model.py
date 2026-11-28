@@ -13,7 +13,7 @@ import difflib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal, get_args
+from typing import Literal, cast, get_args
 
 __all__ = [
     "AnchorSource",
@@ -34,6 +34,8 @@ AnchorSource = Literal["explicit", "upstream", "origin-head", "head", "base", "p
 _MODES: frozenset[str] = frozenset(get_args(Mode))
 _ANCHOR_SOURCES: frozenset[str] = frozenset(get_args(AnchorSource))
 _REGULAR_MODE = "100644"
+_SYMLINK_MODE = "120000"
+_GITLINK_MODE = "160000"
 
 
 class Side(StrEnum):
@@ -79,7 +81,18 @@ def git_lines(text: str | None) -> tuple[str, ...]:
     return tuple(result)
 
 
+def _check_container(owner: str, name: str, value: object, kind: type, item: type) -> None:
+    # Strict on purpose: a set or list here would make the frozen object
+    # mutable or unhashable, and the mistake would surface far from its cause.
+    if type(value) is not kind:
+        raise TypeError(f"{owner}.{name} must be a {kind.__name__}, got {type(value).__name__}")
+    for element in cast("Iterable[object]", value):
+        if not isinstance(element, item) or (item is int and isinstance(element, bool)):
+            raise TypeError(f"{owner}.{name} must hold {item.__name__} values, got {element!r}")
+
+
 def _check_line_numbers(name: str, values: frozenset[int]) -> None:
+    _check_container("FileChange", name, values, frozenset, int)
     for value in values:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{name} must hold line numbers >= 1, got {value!r}")
@@ -224,12 +237,22 @@ class FileChange:
             raise ValueError("a deleted FileChange has no new side")
         _check_line_numbers("added_lines", self.added_lines)
         _check_line_numbers("removed_lines", self.removed_lines)
+        _check_container("FileChange", "hunks", self.hunks, tuple, Hunk)
+        _check_container("FileChange", "flags", self.flags, frozenset, str)
+        _check_container("FileChange", "issues", self.issues, tuple, str)
         for name in ("old_size", "new_size"):
             value = getattr(self, name)
-            if value is not None and (isinstance(value, bool) or value < 0):
-                raise ValueError(f"FileChange.{name} must be None or >= 0")
-        if self.similarity is not None and not 0 <= self.similarity <= 100:
-            raise ValueError("FileChange.similarity must be between 0 and 100")
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"FileChange.{name} must be None or an int >= 0, got {value!r}")
+        similarity = self.similarity
+        if similarity is not None and (
+            isinstance(similarity, bool)
+            or not isinstance(similarity, int)
+            or not 0 <= similarity <= 100
+        ):
+            raise ValueError(f"FileChange.similarity must be None or 0..100, got {similarity!r}")
 
     @classmethod
     def from_texts(
@@ -255,13 +278,20 @@ class FileChange:
         """Build a text change, computing hunks and changed lines with difflib.
 
         For tests and rule examples; Git intake computes the same fields from
-        ``git diff`` and both agree: lines are numbered as :func:`git_lines`
-        numbers them and compared with their line ending, so a CR-only change
-        or a missing final newline is a changed line, as Git reports it. Status is inferred
-        when omitted: no old text is ``added``, no new text is ``deleted``, an
-        ``old_path`` is ``renamed``, otherwise ``modified``. Modes default to
-        ``100644`` for each present side; sizes default to the UTF-8 byte
-        length of each text.
+        ``git diff``. Both number lines as :func:`git_lines` does and compare
+        lines with their line ending, so a CR-only change or a missing final
+        newline is a changed line, as Git reports it. They do not always agree
+        on hunk *shape*: where the alignment is ambiguous (for example an
+        insertion next to a repeated line), difflib and Git's Myers diff can
+        place the same edit one line apart, which moves ``added_lines``,
+        ``deletion_points`` and introduced-only pairing. Keep example edits
+        unambiguous when a rule depends on exact hunk placement.
+
+        Status is inferred when omitted: no old text is ``added``, no new text
+        is ``deleted``, an ``old_path`` is ``renamed``, otherwise ``modified``.
+        Modes default per present side by ``kind``: ``120000`` for a symlink,
+        ``160000`` for a submodule, otherwise ``100644``. Sizes default to the
+        UTF-8 byte length of each text.
         """
         if status is None:
             if old is None and new is None:
@@ -275,12 +305,16 @@ class FileChange:
             else:
                 status = FileStatus.MODIFIED
         status = FileStatus(status)
+        kind = FileKind(kind)
+        default_mode = {FileKind.SYMLINK: _SYMLINK_MODE, FileKind.SUBMODULE: _GITLINK_MODE}.get(
+            kind, _REGULAR_MODE
+        )
         has_old = status is not FileStatus.ADDED
         has_new = status is not FileStatus.DELETED
         if old_mode is None and has_old:
-            old_mode = _REGULAR_MODE
+            old_mode = default_mode
         if new_mode is None and has_new:
-            new_mode = _REGULAR_MODE
+            new_mode = default_mode
         hunks = _hunks_from_lines(_diff_lines(old), _diff_lines(new))
         added = frozenset(n for h in hunks for n in h.new_lines)
         removed = frozenset(n for h in hunks for n in h.old_lines)
@@ -330,5 +364,5 @@ class Changeset:
             raise ValueError(f"unknown Changeset.mode {self.mode!r}")
         if self.anchor_source not in _ANCHOR_SOURCES:
             raise ValueError(f"unknown Changeset.anchor_source {self.anchor_source!r}")
-        if not isinstance(self.files, tuple) or not isinstance(self.issues, tuple):
-            raise TypeError("Changeset.files and Changeset.issues must be tuples")
+        _check_container("Changeset", "files", self.files, tuple, FileChange)
+        _check_container("Changeset", "issues", self.issues, tuple, str)
