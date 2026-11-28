@@ -8,7 +8,8 @@ them here instead:
   ``runs.steps[*]``). The language comes from the step's ``shell:``, else
   ``defaults.run.shell`` of the job, else of the workflow: ``bash``/``sh`` (and
   no shell at all) are ``shell``, ``python`` is ``python``, anything else
-  (``pwsh``, ``cmd``, a custom command) is ``text``.
+  (``pwsh``, ``cmd``, a custom command) is ``text``. Aliases and ``<<``
+  merge keys are followed, as runners expand them.
 - Dockerfile ``RUN`` commands in shell form, with line continuations
   removed as Docker removes them (escape directive honoured, blank and comment
   lines inside a continuation dropped, leading ``--flags`` skipped). They are
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 
 from codeveto import languages
 from codeveto.lexers import LexResult, LineIndex, StringSpan, docker_escape
-from codeveto.yamlish import YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq
+from codeveto.yamlish import YamlAlias, YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq
 
 __all__ = ["Embedded", "dockerfile_scripts", "workflow_scripts"]
 
@@ -61,18 +62,71 @@ class Embedded:
 # --- Workflows --------------------------------------------------------------------
 
 
-def _scalar(node: YamlNode | None) -> YamlScalar | None:
-    return node if isinstance(node, YamlScalar) else None
+class _Nodes:
+    """Node access that follows aliases and ``<<`` merge keys.
+
+    Runners expand both (GitHub supports anchors and aliases, Go's yaml.v3
+    behind Forgejo and act also merges ``<<``), so a ``run:`` reached through
+    ``*name`` is a script like any other. An alias names the latest anchor
+    of that name before it; resolution is bounded.
+    """
+
+    _DEPTH = 16
+
+    def __init__(self, root: YamlNode | None) -> None:
+        self.anchors: dict[str, list[tuple[int, YamlNode]]] = {}
+        pending: list[YamlNode | None] = [root]
+        while pending:
+            node = pending.pop()
+            if node is None or isinstance(node, YamlAlias):
+                continue
+            if node.anchor:
+                self.anchors.setdefault(node.anchor, []).append((node.start_line, node))
+            if isinstance(node, YamlMap):
+                pending.extend(e.value for e in node.entries)
+            elif isinstance(node, YamlSeq):
+                pending.extend(node.items)
+        for found in self.anchors.values():
+            found.sort(key=lambda pair: pair[0])
+
+    def deref(self, node: YamlNode | None) -> YamlNode | None:
+        for _ in range(self._DEPTH):
+            if not isinstance(node, YamlAlias):
+                return node
+            found = self.anchors.get(node.name, ())
+            before = [n for line, n in found if line <= node.start_line]
+            node = before[-1] if before else None
+        return None
+
+    def scalar(self, node: YamlNode | None) -> YamlScalar | None:
+        node = self.deref(node)
+        return node if isinstance(node, YamlScalar) else None
+
+    def map(self, node: YamlNode | None) -> YamlMap | None:
+        node = self.deref(node)
+        return node if isinstance(node, YamlMap) else None
+
+    def get(self, owner: YamlMap | None, key: str, depth: int = 0) -> YamlNode | None:
+        """``owner[key]``: its own entry first, then the maps merged in with ``<<``."""
+        if owner is None:
+            return None
+        if owner.entry(key) is not None:
+            return owner.get(key)
+        merge = self.deref(owner.get("<<"))
+        sources = merge.items if isinstance(merge, YamlSeq) else (merge,)
+        for source in sources:
+            found = self.map(source)
+            if found is not None and depth < self._DEPTH:
+                value = self.get(found, key, depth + 1)
+                if value is not None:
+                    return value
+        return None
 
 
-def _map(node: YamlNode | None) -> YamlMap | None:
-    return node if isinstance(node, YamlMap) else None
-
-
-def _default_shell(owner: YamlMap | None, inherited: str | None) -> str | None:
-    defaults = _map(owner.get("defaults")) if owner is not None else None
-    run = _map(defaults.get("run")) if defaults is not None else None
-    shell = _scalar(run.get("shell")) if run is not None else None
+def _default_shell(nodes: _Nodes, owner: YamlMap | None, inherited: str | None) -> str | None:
+    defaults = nodes.map(nodes.get(owner, "defaults"))
+    run = nodes.map(nodes.get(defaults, "run"))
+    shell = nodes.scalar(nodes.get(run, "shell"))
     return shell.value if shell is not None and shell.value else inherited
 
 
@@ -92,17 +146,18 @@ def _shell_language(shell: str | None) -> str:
     return "text"
 
 
-def _steps(steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> None:
-    if not isinstance(steps, YamlSeq):
+def _steps(nodes: _Nodes, steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> None:
+    seq = nodes.deref(steps)
+    if not isinstance(seq, YamlSeq):
         return
-    for item in steps.items:
-        step = _map(item)
+    for item in seq.items:
+        step = nodes.map(item)
         if step is None:
             continue
-        run = _scalar(step.get("run"))
+        run = nodes.scalar(nodes.get(step, "run"))
         if run is None or not run.value:
             continue
-        own = _scalar(step.get("shell"))
+        own = nodes.scalar(nodes.get(step, "shell"))
         chosen = own.value if own is not None and own.value else shell
         line_map = run.line_map or ((0, run.start_line),)
         out.append(
@@ -119,24 +174,29 @@ def _steps(steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> No
 
 
 def workflow_scripts(result: YamlResult | None) -> tuple[Embedded, ...]:
-    """The ``run:`` scripts of a workflow or composite action, in file order."""
+    """The ``run:`` scripts of a workflow or composite action, in file order.
+
+    A script reached through an alias is listed once per use, at the lines
+    of its anchored definition.
+    """
     if result is None:
         return ()
     out: list[Embedded] = []
     for document in result.documents:
-        root = _map(document.root)
+        nodes = _Nodes(document.root)
+        root = nodes.map(document.root)
         if root is None:
             continue
-        top = _default_shell(root, None)
-        jobs = _map(root.get("jobs"))
+        top = _default_shell(nodes, root, None)
+        jobs = nodes.map(nodes.get(root, "jobs"))
         if jobs is not None:
             for entry in jobs.entries:
-                job = _map(entry.value)
+                job = nodes.map(entry.value)
                 if job is not None:
-                    _steps(job.get("steps"), _default_shell(job, top), out)
-        runs = _map(root.get("runs"))
+                    _steps(nodes, nodes.get(job, "steps"), _default_shell(nodes, job, top), out)
+        runs = nodes.map(nodes.get(root, "runs"))
         if runs is not None:
-            _steps(runs.get("steps"), top, out)
+            _steps(nodes, nodes.get(runs, "steps"), top, out)
     out.sort(key=lambda e: e.start_line)
     return tuple(out)
 
