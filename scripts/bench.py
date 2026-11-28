@@ -25,8 +25,13 @@ Reported, in ``NAME.json`` and ``NAME.md`` under ``--out-dir``:
 - peak memory: the process's maximum resident set size from
   ``resource.getrusage`` (POSIX), and with ``--tracemalloc`` the peak of
   traced Python allocations (slower);
-- the engine's budget events (``rule-budget``, ``rule-timeout``,
-  ``total-budget``) and rule failures (``rule-error``, ``rule-hits``).
+- budget events, from the timer: a rule whose own time in one review is over
+  the engine's 10-second rule budget (``over-rule-budget``) and a review
+  over the 120-second total budget (``over-total-budget``); and the rule
+  failures the engine reports (``rule-error``, ``rule-hits``). The engine
+  itself runs with relaxed budgets here, because the helpers built before a
+  rule's timer starts would otherwise count against the first rule of each
+  file; ``scripts/precision.py`` runs the real budgets.
 
 ``--max-rule-seconds S`` makes the run exit 1 when any rule spends more than
 ``S`` seconds in one review or any budget event or rule failure occurs: the
@@ -67,6 +72,7 @@ except ImportError:  # Windows
 __all__ = ["Timer", "main", "synthetic_cases", "timed_registry"]
 
 EVENTS = ("rule-budget", "rule-timeout", "total-budget", "rule-error", "rule-hits")
+RELAXED_S = 3600.0
 TOP_CALLS = 25
 
 
@@ -197,9 +203,28 @@ def bench(
     try:
         for label, changeset in changesets:
             one = time.perf_counter()
-            result = engine.review(changeset, registry=registry, policy=policy)
+            result = engine.review(
+                changeset,
+                registry=registry,
+                policy=policy,
+                rule_budget_s=RELAXED_S,
+                total_budget_s=RELAXED_S,
+            )
             seconds = time.perf_counter() - one
+            over = sorted(
+                (rule_id, s)
+                for rule_id, s in run.timer.review_time.items()
+                if s > engine.DEFAULT_RULE_BUDGET_S
+            )
             slow_rule, slow_s = run.timer.end_review()
+            for rule_id, _ in over:
+                run.events.append(
+                    {"review": label, "kind": "over-rule-budget", "rule": rule_id, "path": None}
+                )
+            if seconds > engine.DEFAULT_TOTAL_BUDGET_S:
+                run.events.append(
+                    {"review": label, "kind": "over-total-budget", "rule": None, "path": None}
+                )
             run.reviews += 1
             run.files += len(changeset.files)
             lines = sum(len(f.added_lines) for f in changeset.files)
@@ -469,6 +494,19 @@ def synthetic_cases() -> Iterator[tuple[str, Changeset]]:
     yield one("minified-line data.json", FileChange.from_texts("data/data.json", None, data))
     svg = "<svg>" + "".join(f'<path d="M{i} {i}L{i + 1} 0"/>' for i in range(30_000)) + "</svg>\n"
     yield one("minified-line icon.svg", FileChange.from_texts("assets/icon.svg", None, svg))
+    vector = "".join(
+        f'{{"type": "assert_return", "line": {i}, "action": {{"type": "invoke", "field": '
+        f'"f32x4.eq", "args": [{{"type": "v128", "lane_type": "f32", "value": '
+        f'["{i}", "-0.5", "nan", "inf"]}}]}}}}\n'
+        for i in range(7_000)
+    )
+    files = tuple(
+        FileChange.from_texts(f"testvectors/case{i}.json", None, vector) for i in range(8)
+    )
+    yield (
+        "string-dense JSON 8 x 1 MiB",
+        Changeset("range", None, None, None, None, "base", files=files),
+    )
     nests = {
         "src/deep.py": "x = " + "(" * 150 + "1" + ")" * 150 + "\ny = x is 'a'\n",
         "src/deep.js": "{" * 50_000 + "}" * 50_000 + "\n",
