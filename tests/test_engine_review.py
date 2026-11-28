@@ -270,41 +270,87 @@ def _bad_files() -> tuple[FileChange, ...]:
     return tuple(F(f"{n}.py", "x\n", "x\nbad\n") for n in "abc")
 
 
-def test_e5_rule_budget_interrupts_a_sleeping_rule() -> None:
+# A rule that the interval timer must cut short sleeps this long; the timing
+# bounds below stay far from both it and the budgets, for shared CI runners.
+LONG_SLEEP_S = 3.0
+
+
+@pytest.fixture(params=["sigalrm", "between-calls"])
+def interrupts(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Whether rule calls can be interrupted (SIGALRM, POSIX main thread only).
+
+    ``between-calls`` hides the interval timer, as on Windows, where budgets
+    are only checked between rule calls (engine docstring, item 5).
+    """
+    if request.param == "sigalrm":
+        if not hasattr(signal, "setitimer"):
+            pytest.skip("needs POSIX interval timers")
+        return True
+    monkeypatch.delattr(signal, "setitimer", raising=False)
+    return False
+
+
+def test_e5_rule_budget_interrupts_a_sleeping_rule(interrupts: bool) -> None:
     reg = Registry()
     text_rule(reg, "demo/w", "bad")
+    calls: list[str] = []
 
     @reg.rule(id="demo/sleep", severity="error", **T)  # type: ignore[arg-type]
     def sleepy(ctx: FileContext) -> Iterator[Hit]:
-        time.sleep(0.5)
+        calls.append(ctx.path)
+        time.sleep(LONG_SLEEP_S if interrupts else 0.3)
         yield from ()
 
     started = time.monotonic()
     result = run(cs(*_bad_files()), reg, rule_budget_s=0.1, total_budget_s=100)
-    assert time.monotonic() - started < 0.45
+    elapsed = time.monotonic() - started
     assert len(hits(result, "demo/w")) == 3 and result.verdict is Verdict.VETOED
-    assert {(i.kind, i.rule) for i in result.issues} >= {
-        ("rule-budget", "demo/sleep"),
-        ("rule-timeout", "demo/sleep"),
-    }
-    assert all(c.status is CoverageStatus.PARTIAL for c in result.coverage)
+    kinds = {(i.kind, i.rule) for i in result.issues}
+    assert ("rule-budget", "demo/sleep") in kinds
+    assert calls[0] == "a.py"
+    if interrupts:
+        assert elapsed < LONG_SLEEP_S / 2  # cut short, not slept through
+        assert ("rule-timeout", "demo/sleep") in kinds
+        assert all(c.status is CoverageStatus.PARTIAL for c in result.coverage)
+    else:
+        # The call runs to its end; the spent budget stops the later calls.
+        assert calls == ["a.py"]
+        assert ("rule-timeout", "demo/sleep") not in kinds
+        assert [c.status for c in result.coverage] == [CoverageStatus.CHECKED] + [
+            CoverageStatus.PARTIAL
+        ] * 2
+        assert result.coverage[1].reasons == ("rule demo/sleep not run: time budget spent",)
 
 
-def test_e5_total_budget_interrupts_and_stops_scheduling() -> None:
+def test_e5_total_budget_interrupts_and_stops_scheduling(interrupts: bool) -> None:
     reg = Registry()
-    text_rule(reg, "demo/z", "bad")
+    text_rule(reg, "demo/z", "bad", severity="note")
+    calls: list[str] = []
 
     @reg.rule(id="demo/asleep", severity="error", **T)  # type: ignore[arg-type]
     def sleepy(ctx: FileContext) -> Iterator[Hit]:
-        time.sleep(0.15)
+        calls.append(ctx.path)
+        time.sleep(LONG_SLEEP_S if interrupts else 0.4)
         yield from ()
 
     started = time.monotonic()
     result = run(cs(*_bad_files()), reg, rule_budget_s=100, total_budget_s=0.2)
-    assert time.monotonic() - started < 0.45
-    kinds = {(i.kind, i.rule) for i in result.issues}
-    assert ("total-budget", None) in kinds and ("rule-timeout", "demo/asleep") in kinds
+    elapsed = time.monotonic() - started
+    assert result.verdict is Verdict.INCOMPLETE
+    kinds = [(i.kind, i.rule) for i in result.issues]
+    assert kinds.count(("total-budget", None)) == 1
+    # Once the budget is spent no rule is scheduled: the last file is never reached.
+    assert calls[0] == "a.py" and "c.py" not in calls
+    assert ("c.py", 2, "new") not in hits(result, "demo/z")
     assert result.coverage[-1].reasons == ("total rule time budget spent",)
+    if interrupts:
+        assert elapsed < LONG_SLEEP_S / 2  # cut short, not slept through
+        assert ("rule-timeout", "demo/asleep") in kinds
+    else:
+        # Rules run in ID order, so demo/z never gets a turn after the first call.
+        assert calls == ["a.py"] and hits(result) == []
+        assert ("rule-timeout", "demo/asleep") not in kinds
+        assert all(c.status is CoverageStatus.PARTIAL for c in result.coverage)
 
 
 @pytest.mark.parametrize(
