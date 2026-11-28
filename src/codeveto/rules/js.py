@@ -278,9 +278,10 @@ def empty_catch(ctx: FileContext) -> Iterator[Hit]:
 
     A block holding a comment documents an intentional ignore and is not a
     hit, nor is a promise's ``.catch(() => {})``. Reported from ``catch`` to
-    the closing brace, so a change to any of those lines counts.
+    the closing brace, so a change to any of those lines counts, a removed
+    block body included (reported at its deletion point).
     """
-    if not ctx.added_lines:
+    if not ctx.added_lines and not ctx.deletion_points:
         return
     masked = ctx.masked_code
     index = ctx.line_index
