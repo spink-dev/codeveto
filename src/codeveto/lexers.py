@@ -20,6 +20,19 @@ Families: Python; C-family (JavaScript/TypeScript with regex literals and JSX,
 Go, Rust, Java, Kotlin); shell and Dockerfile; YAML, TOML and
 requirements-style hash comments; SQL; JSON and JSONC; Vue/Svelte ``<script>``
 blocks. Markdown and plain text have no spans.
+
+Conventions:
+
+- JavaScript regex literals, JSX text and SQL quoted identifiers are code, not
+  spans; they are only recognised so that quotes and comment markers inside
+  them are skipped. JSX is recognised in every JavaScript file and in
+  ``.tsx``, at expression start only.
+- An interpolation range is the code alone; its ``${``/``{``/``$(`` and closing
+  delimiters, a Python ``!r`` conversion and a format spec are string content.
+- A heredoc or YAML block scalar has no opening delimiter: its span is the
+  body (``start == content_start``); a heredoc's span ends with its
+  delimiter line. Dockerfile ``RUN <<EOF`` bodies are heredoc spans too.
+- Comment spans never include the line break or a CR before it.
 """
 
 from __future__ import annotations
@@ -171,7 +184,6 @@ def _is_word(c: str) -> bool:
     return ("a" <= c <= "z") or ("A" <= c <= "Z") or ("0" <= c <= "9") or c == "_" or c >= "\x80"
 
 
-_WORD_RUN = re.compile(r"[A-Za-z0-9_\x80-\U0010ffff]+")
 _JS_WORD_RUN = re.compile(r"[A-Za-z0-9_$\x80-\U0010ffff]+")
 _HSPACE = re.compile(r"[ \t]*")
 _SPACE = re.compile(r"[ \t\r\n\f\v]*")
