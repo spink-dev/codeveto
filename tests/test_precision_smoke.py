@@ -41,6 +41,7 @@ TOP_KEYS = {
     "rules",
     "errors",
     "reviews",
+    "languages",
 }
 
 
@@ -92,6 +93,12 @@ def test_clean_sample_has_the_report_shape_and_no_error(name: str, tmp_path: Pat
         }
         assert rule["findings"] == sum(rule["by_severity"].values())
     assert sum(p["findings"] for p in report["packs"]) == report["totals"]["findings"]
+    langs = report["languages"]
+    assert sum(row["files"] for row in langs.values()) == len(files)
+    assert sum(row["changed_lines"] for row in langs.values()) == report["size"]["changed_lines"]
+    assert sum(row["partial"] for row in langs.values()) == coverage["partial"]
+    found = sum(sum(row["findings"].values()) for row in langs.values())
+    assert found == report["totals"]["findings"]
     assert not {"rule-error", "rule-hits", "rule-budget", "rule-timeout", "total-budget"} & set(
         report["issues"]
     )
@@ -117,8 +124,9 @@ def test_error_findings_are_listed_with_masked_text(tmp_path: Path) -> None:
     (tree / "auth.py").write_text(hidden, encoding="utf-8")
     _run("added", str(tree), "--name", "tree", "--out-dir", str(tmp_path))
     report = json.loads((tmp_path / "tree.json").read_text("utf-8"))
-    errors = {(e["rule"], e["path"], e["line"]) for e in report["errors"]}
-    assert ("hygiene/conflict-marker", "app.py", 2) in errors
+    errors = {(e["rule"], e["language"], e["path"], e["line"]) for e in report["errors"]}
+    assert ("hygiene/conflict-marker", "python", "app.py", 2) in errors
+    assert report["languages"]["python"]["findings"]["error"] == len(report["errors"])
     texts = [e["text"] for e in report["errors"] if e["rule"] == "agent/hidden-unicode"]
     assert texts and all(chr(0x202E) not in t and "\\u202e" in t for t in texts)
 
@@ -158,3 +166,5 @@ def test_summary_merges_reports(tmp_path: Path) -> None:
     table = (tmp_path / "all.md").read_text("utf-8")
     assert "| python | added |" in table and "| js | added |" in table
     assert "| Rule | Severity | python | js | Per 1k lines |" in table
+    assert "| Language | Files | Changed lines | Partial |" in table
+    assert "\n| python | " in table and "\n| javascript | " in table
