@@ -1057,6 +1057,29 @@ def _group_output(script: Script, segments: Sequence[Segment], k: int) -> int | 
     return group.after if group.after < len(segments) else True
 
 
+def _command_of(script: Script, segments: Sequence[Segment], k: int) -> Command | None:
+    """The simple command ``segments[k]`` belongs to.
+
+    A segment that starts where a ``$( )`` or backtick substitution closes
+    continues the command that opened it (``echo $(date) "$S"``), back
+    through chained substitutions. ``None`` when a piece before
+    ``segments[k]`` already sends standard output to a file
+    (``echo > f $(date) "$S"``).
+    """
+    pieces = [segments[k]]
+    j = k
+    while j > 0 and segments[j - 1].sep in (")", "`"):
+        group = script.enclosing(j - 1)
+        if group is None or group.kind not in ("$(", "`") or group.after != j:
+            break
+        j = group.outer
+        pieces.insert(0, segments[j])
+    if any(_stdout_redirected(script.masked[p.start : p.end]) for p in pieces[:-1]):
+        return None
+    words = tuple(w for p in pieces for w in p.words)
+    return command(script, Segment(pieces[0].start, pieces[-1].end, pieces[-1].sep, words))
+
+
 def _reaches_log(script: Script, segments: Sequence[Segment], k: int) -> bool:
     """Does the output of ``segments[k]`` reach the job log, directly or through encoders?"""
     while True:
@@ -1078,7 +1101,7 @@ def _reaches_log(script: Script, segments: Sequence[Segment], k: int) -> bool:
 def _secret_echoes(script: Script, tainted: dict[str, str]) -> Iterator[Hit]:
     segments = script.segments
     for k, seg in enumerate(segments):
-        cmd = command(script, seg)
+        cmd = _command_of(script, segments, k)
         if cmd is None or cmd.name not in ("echo", "printf"):
             continue
         if "::add-mask::" in script.text[seg.start : seg.end]:

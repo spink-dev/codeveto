@@ -181,6 +181,21 @@ def test_secret_echo_follows_groups_and_substitutions() -> None:
     assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [12, 17, 18, 20, 21]
 
 
+def test_secret_echo_after_a_substitution_belongs_to_the_outer_command() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    run = (
+        'echo $(date) "$T"\n'  # 11: printed by echo
+        'echo $((1+2)) "$T"\n'  # 12: printed by echo
+        "printf '%s\\n' `date` \"$T\"\n"  # 13: printed by printf
+        'echo $(a) $(b $(c)) "$T"\n'  # 14: chained and nested, printed by echo
+        'echo $(date) "$T" > out.txt\n'  # 15: written to a file
+        'echo > out.txt $(date) "$T"\n'  # 16: redirected before the substitution
+        'curl $(date) "$T"\n'  # 17: not a print
+        'X=$(date) echo "$T"\n'  # 18: printed by echo
+    )
+    assert _lines(_added(_steps(run, env=env)), "ci/secret-echo") == [11, 12, 13, 14, 18]
+
+
 def test_secret_echo_in_unbalanced_groups_is_reported() -> None:
     env = "    env:\n      T: ${{ secrets.T }}\n"
     run = 'case "$1" in\n  a) ;;\nesac\n(echo "$T") > t.txt\n'
