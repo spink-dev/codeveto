@@ -1,10 +1,11 @@
 """Rule and core regexes have no nested unbounded quantifiers (SPEC 5.3).
 
-Every compiled pattern of a pack module, and of every ``codeveto`` module
-outside ``codeveto.rules`` (at module level, or inside a module-level
-container or dataclass) is parsed, and an unbounded repeat
-(``*``, ``+``, ``{n,}``) inside another unbounded repeat is rejected: such
-patterns can backtrack exponentially on hostile input.
+Every compiled pattern of every ``codeveto`` module, packs and core alike (at
+module level, or inside a module-level container or dataclass) is parsed, and
+an unbounded repeat (``*``, ``+``, ``{n,}``) inside another unbounded repeat
+is rejected: such patterns can backtrack exponentially on hostile input. The
+unrolled loop, whose every iteration starts with a delimiter nothing else can
+match, is the one nested shape let through.
 
 Two unbounded repeats next to each other that can split one run of
 characters between them (``\\s*&?\\s*``) are rejected too: they backtrack
@@ -19,8 +20,8 @@ import dataclasses
 import importlib
 import pkgutil
 import re
-import sys
 import time
+import typing
 from re import _compiler as sre_compile  # type: ignore[attr-defined]
 from re import _constants as sre  # type: ignore[attr-defined]
 from re import _parser as sre_parse  # type: ignore[attr-defined]
@@ -35,34 +36,67 @@ _REPEATS = {sre.MAX_REPEAT, sre.MIN_REPEAT, _POSSESSIVE or sre.MAX_REPEAT}
 
 
 def nested_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
-    """Does ``pattern`` hold an unbounded repeat inside another one?"""
+    """Does ``pattern`` hold an unbounded repeat inside another one?
 
-    def walk(parsed: object, inside: bool) -> bool:
+    One safe shape is let through: the unrolled loop (``[^"\\\\]*(?:\\\\.[^"\\\\]*)*``).
+    An outer unbounded repeat may hold unbounded repeats when its body starts
+    with a mandatory single-character atom (the delimiter) and, after the
+    single-character atoms that follow it, nothing else in the body can match
+    a delimiter character, nor can an unbounded repeat that may end right
+    before the loop. Every iteration then starts at the next delimiter
+    character, so the input splits into iterations in exactly one way.
+    Anything else, and anything the walk cannot tell, is still reported.
+    """
+    analysis = _analyse(pattern, flags)
+    Tails = list[tuple[_Chars, _Chars, _Chars]]
+
+    def delimited(items: list[tuple[object, object]], flags: int, before: Tails) -> bool:
+        if not items or items[0][0] not in _SINGLE:
+            return False
+        delimiter = analysis.element(*items[0], flags).chars
+        rest = 1
+        while rest < len(items) and items[rest][0] in _SINGLE:
+            rest += 1
+        body = analysis.sequence(items[rest:], flags)
+        return not analysis.overlap(delimiter, body.chars) and not any(
+            analysis.overlap(delimiter, chars) for chars, _, _ in before
+        )
+
+    def walk(parsed: object, inside: bool, flags: int, before: Tails) -> bool:
+        open_tails = list(before)  # unbounded repeats that may end right here
         for op, av in parsed:  # type: ignore[attr-defined]
             if op in _REPEATS:
                 _, high, sub = av
                 unbounded = high == sre.MAXREPEAT
                 if unbounded and inside:
                     return True
-                if walk(sub, inside or unbounded):
+                items = list(sub)
+                previous = analysis.sequence(items, flags).tails  # the iteration before
+                nested = unbounded and not delimited(items, flags, open_tails)
+                if walk(sub, inside or nested, flags, open_tails + previous):
                     return True
             elif op is sre.SUBPATTERN:
-                if walk(av[-1], inside):
+                _, add, delete, sub = av
+                combined = sre_compile._combine_flags(flags, add, delete)
+                if walk(sub, inside, combined, open_tails):
                     return True
             elif op is sre.BRANCH:
-                if any(walk(branch, inside) for branch in av[1]):
+                if any(walk(branch, inside, flags, open_tails) for branch in av[1]):
                     return True
             elif op in (sre.ASSERT, sre.ASSERT_NOT):
-                if walk(av[1], inside):
+                if walk(av[1], inside, flags, open_tails):
                     return True
             elif op is sre.GROUPREF_EXISTS:
-                if any(walk(branch, inside) for branch in av[1:] if branch is not None):
+                branches = [branch for branch in av[1:] if branch is not None]
+                if any(walk(branch, inside, flags, open_tails) for branch in branches):
                     return True
-            elif op is getattr(sre, "ATOMIC_GROUP", None) and walk(av, inside):
+            elif op is getattr(sre, "ATOMIC_GROUP", None) and walk(av, inside, flags, []):
                 return True
+            part = analysis.element(op, av, flags)
+            open_tails = open_tails + part.tails if part.nullable else list(part.tails)
         return False
 
-    return walk(sre_parse.parse(pattern, flags), False)
+    return walk(analysis.parsed, False, analysis.base, [])
 
 
 @pytest.mark.parametrize(
@@ -76,6 +110,19 @@ def nested_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
         (r"(?:ab){0,8}c*", False),
         (r'"(?:[^"\\]|\\.)*"', False),
         (r"(?:\w{1,20})+", False),
+        (r'[^"\\]*(?:\\.[^"\\]*)*', False),
+        (r"a*(?:ba*)*", False),
+        (r"[^/]*(?:/[^/]+)*", False),
+        (r"(?i)[a-z0-9]+(?:-[a-z0-9]+)*", False),
+        (r"\*(?:\\[ \t]*(?:\r\n?|\n))*/", False),
+        (r"(?:a*)*", True),
+        (r"a*(?:a b*)*", True),
+        (r"a*(?:ab*)*", True),
+        (r"(?:-b+(?:-b+)?)*", True),  # a delimiter inside the body: "-b-b" is 1 or 2 iterations
+        (r"(?:-a*.b*)*", True),  # "." after a repeat can take a delimiter
+        (r"(?i)(?:a[A-Z]*)*", True),
+        (r"(?:-(?:a+)+)*", True),
+        (r"(?:-a+)*(?:-a+)*", True),  # the first loop can give iterations back
     ],
 )
 def test_checker(pattern: str, nested: bool) -> None:
@@ -156,14 +203,19 @@ def _overlap(a: _Chars, b: _Chars, base: int, is_bytes: bool) -> bool:
     return _OVERLAPS[key]
 
 
-def adjacent_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
-    """Can two unbounded repeats next to each other split one run between them?
+@dataclasses.dataclass
+class _Analysis:
+    """A parsed pattern, the character facts of its elements, and the split check."""
 
-    They can when only nullable elements (optional items, nullable repeats,
-    lookarounds, anchors) stand between them and the second one's first
-    characters and the first one's last characters overlap the other's
-    characters. Anything the walk cannot tell is assumed to overlap.
-    """
+    parsed: sre_parse.SubPattern
+    base: int
+    overlap: typing.Callable[[_Chars, _Chars], bool]
+    sequence: typing.Callable[[object, int], _Info]
+    element: typing.Callable[[object, object, int], _Info]
+    found: list[bool]
+
+
+def _analyse(pattern: str | bytes, flags: int) -> _Analysis:
     parsed = sre_parse.parse(pattern, flags)
     base = parsed.state.flags
     is_bytes = isinstance(pattern, bytes)
@@ -252,8 +304,27 @@ def adjacent_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
         # Back references and anything unknown: may be empty, may be anything.
         return _empty_info(True, _Chars(unknown=True))
 
-    sequence(parsed, base)
-    return bool(found)
+    return _Analysis(
+        parsed,
+        base,
+        lambda a, b: _overlap(a, b, base, is_bytes),
+        sequence,
+        element,
+        found,
+    )
+
+
+def adjacent_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
+    """Can two unbounded repeats next to each other split one run between them?
+
+    They can when only nullable elements (optional items, nullable repeats,
+    lookarounds, anchors) stand between them and the second one's first
+    characters and the first one's last characters overlap the other's
+    characters. Anything the walk cannot tell is assumed to overlap.
+    """
+    analysis = _analyse(pattern, flags)
+    analysis.sequence(analysis.parsed, analysis.base)
+    return bool(analysis.found)
 
 
 @pytest.mark.parametrize(
@@ -323,26 +394,21 @@ def _patterns() -> Found:
 
 
 def _core_modules() -> list[str]:
-    """Every ``codeveto`` module outside ``codeveto.rules`` (``__main__`` would run the CLI)."""
+    """Every ``codeveto`` module but the packs (``__main__`` would run the CLI)."""
+    packs = {f"codeveto.rules.{pack}" for pack in pack_names()}
     return [
         info.name
         for info in pkgutil.walk_packages(codeveto.__path__, "codeveto.")
-        if info.name != "codeveto.rules"
-        and not info.name.startswith("codeveto.rules.")
-        and info.name.rpartition(".")[2] != "__main__"
+        if info.name not in packs and info.name.rpartition(".")[2] != "__main__"
     ]
 
 
 def _core_patterns() -> Found:
-    """The patterns of the core modules; ones imported from ``codeveto.rules`` are not theirs."""
+    """The patterns of the core modules; ones imported from a pack are the pack's."""
     found: Found = []
     for name in _core_modules():
         _module_patterns(name, importlib.import_module(name), found)
-    rules: Found = []
-    for name, module in sorted(sys.modules.items()):
-        if module is not None and (name == "codeveto.rules" or name.startswith("codeveto.rules.")):
-            _module_patterns(name, module, rules)
-    imported = {id(pattern) for _, _, pattern in rules}
+    imported = {id(pattern) for _, _, pattern in _patterns()}
     return [entry for entry in found if id(entry[2]) not in imported]
 
 
@@ -356,13 +422,10 @@ _CORE_ALLOWED = {
     ("codeveto.git", "_LFS_POINTER"): (
         "only matched on blobs of at most _LFS_MAX_BYTES (1024) bytes"
     ),
-    # Lexer patterns: each iteration starts with a delimiter (a backslash or a
-    # dot or comma) the inner repeat cannot consume, so iterations cannot split;
-    # a lookahead rewrite is not trivially equivalent here and is left to review.
-    ("codeveto.lexers", "_C_BLOCK_END"): "unrolled loop on a backslash; lexer, left to review",
-    ("codeveto.lexers", "_C_SPLICES"): "unrolled loop on a backslash; lexer, left to review",
-    ("codeveto.lexers", "_GSTRING_PATH"): "unrolled loop on a dot; lexer, left to review",
-    ("codeveto.lexers", "_RB_LVAR_PATTERNS[1]"): "unrolled loop on a comma; lexer, left to review",
+    # Not an unrolled loop: the body starts with [ \t]*, not with a delimiter.
+    ("codeveto.lexers", "_RB_LVAR_PATTERNS[1]"): (
+        "the comma between names is mandatory, so iterations cannot split; lexer, left to review"
+    ),
 }
 
 
@@ -395,7 +458,8 @@ def test_core_scan_covers_the_core_modules() -> None:
     for name in ("lexers", "statements", "languages", "yamlish", "engine", "git", "config"):
         assert f"codeveto.{name}" in modules
     assert any(module.startswith("codeveto.render") for module in modules)
-    assert not any(module.startswith("codeveto.rules") for module in modules)
+    assert "codeveto.rules.base" in modules
+    assert not modules & {f"codeveto.rules.{pack}" for pack in pack_names()}
 
 
 def test_core_regexes_are_bounded() -> None:

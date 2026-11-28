@@ -223,11 +223,6 @@ CORE_CASES = [
         ["codeveto-ignore", ":", " ", "\t", "r/x", "--", "why", "\n", "\xa0"],
     ),
     (
-        "codeveto.jsonsafe:_STRING_BODY",
-        r'[^"\\]*(?:\\.[^"\\]*)*',
-        ['"', "\\", "a", "\n", " ", "\\\\"],
-    ),
-    (
         "codeveto.publish.http:_PATH",
         r"(?:/[A-Za-z0-9._~-]+)*/?",
         ["/", "a", ".", "~", "-", "%", "//"],
