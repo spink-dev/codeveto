@@ -41,6 +41,7 @@ from __future__ import annotations
 import ast
 import bisect
 import hashlib
+import itertools
 import re
 import warnings
 from collections.abc import Callable, Iterator
@@ -4290,14 +4291,50 @@ def _umask_open(mask: int) -> bool:
     return not mask & 0o002
 
 
+def _py_umask_reads(tree: ast.Module, imports: dict[str, str]) -> set[int]:
+    """``os.umask(0)`` calls that only read the umask: ``m = os.umask(0)``, then ``os.umask(m)``.
+
+    The idiom sets the umask and restores it in the very next statement, so nothing is
+    created in between (``dbm.dumb``). Returns the ids of the reading calls.
+    """
+    reads: set[int] = set()
+    for node in _bounded_walk(tree, 20000):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for first, second in itertools.pairwise(body):
+            if not (
+                isinstance(first, ast.Assign)
+                and len(first.targets) == 1
+                and isinstance(first.targets[0], ast.Name)
+                and isinstance(first.value, ast.Call)
+                and _py_qual(first.value.func, imports) == "os.umask"
+                and isinstance(second, ast.Expr)
+                and isinstance(second.value, ast.Call)
+                and _py_qual(second.value.func, imports) == "os.umask"
+            ):
+                continue
+            args = second.value.args
+            if (
+                len(args) == 1
+                and isinstance(args[0], ast.Name)
+                and args[0].id == first.targets[0].id
+            ):
+                reads.add(id(first.value))
+    return reads
+
+
 def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
     module = _py_module_values(tree)
+    umask_reads = _py_umask_reads(tree, imports) if "umask" in f.source else set()
     for node, env in _py_scoped_calls(tree):
         if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
         if qual == "os.umask":
+            if id(node) in umask_reads:
+                continue
             mask = _py_mode(_py_arg(node, 0, "mask"), 0, env, module)
             if mask is not None and _umask_open(mask):
                 hit = _py_hit(

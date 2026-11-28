@@ -154,6 +154,12 @@ WW_BAD = [
         "error",
     ),
     ("app/fs.py", "import os\nos.umask(0)\n", "warning"),
+    # set to 0 while a file is created, restored later: a real window
+    (
+        "app/fs.py",
+        "import os\nold = os.umask(0)\nopen('x', 'w').close()\nos.umask(old)\n",
+        "warning",
+    ),
     ("scripts/setup.sh", "/bin/chmod -R 0777 /srv/app\n", "error"),
     ("scripts/setup.sh", "chmod 'a+w' /srv/app/config\n", "error"),
     ("scripts/setup.sh", "umask 000\n", "warning"),
@@ -170,6 +176,12 @@ def test_world_writable_bypasses_are_reported(path: str, new: str, severity: str
 WW_GOOD = [
     ("scripts/setup.sh", "umask 022\nchmod 'u+x' run.sh\n"),
     ("app/fs.py", "import os\nos.umask(0o077)\n"),
+    # reading the umask: set and restored in the next statement (dbm.dumb)
+    (
+        "app/fs.py",
+        "import os as _os\ntry:\n    um = _os.umask(0)\n    _os.umask(um)\n"
+        "except AttributeError:\n    pass\n",
+    ),
     ("app/fs.py", "import os\nMODE = 0o755\n\ndef f(p):\n    os.chmod(p, MODE)\n"),
     ("src/fs.js", "const MODE = 0o644;\nfs.chmodSync(p, MODE);\n"),
     ("Dockerfile", "FROM debian:12\nRUN chown -R app:app /app && chmod -R 750 /app\n"),
