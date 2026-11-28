@@ -62,7 +62,8 @@
 - `src/codeveto/model.py` — frozen change model: Side, FileStatus, FileKind, Hunk, FileChange (+ `from_texts` difflib builder), Changeset; `git_lines`, `deletion_points`
 - `src/codeveto/worktree.py` — worktree mode: private index copy, anchor-only ignore rules, descriptor-relative O_NOFOLLOW reads, private blobs and tree, staged-only content check, `ignored-locally` flag
 - `src/codeveto/rules/__init__.py` — pack auto-discovery with rollback: `load_rules`, `pack_names`, `PackError`
-- `src/codeveto/rules/<pack>.py` — rule packs, one file per pack (all 14: agent, ci, config, deps, docker, go, hygiene, js, python, rust, secrets, security, shell, sql, tests); `rules/config.py` is the config-file pack, unrelated to `codeveto/config.py`
+- `src/codeveto/rules/<pack>.py` — rule packs, one file per pack (cross-language: agent, ci, config, deps, hygiene, secrets, security, sql, tests; languages: python, js, go, rust, shell, docker, java, kotlin, csharp and the other 0.2.0 packs); `rules/config.py` is the config-file pack, unrelated to `codeveto/config.py`
+- `src/codeveto/rules/_jvm.py` — shared helpers for the java and kotlin packs (not a pack: modules starting with `_` are skipped by discovery)
 - `src/codeveto/rules/examples/` — rule examples as data, `EXAMPLES` dict per pack keyed by rule ID; `load_examples`, `example_changeset`
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
 - `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`, `ai-wire.schema.json`, `prompts/system.md`, `templates/`
