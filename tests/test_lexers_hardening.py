@@ -123,3 +123,20 @@ def test_c_block_comment_closed_across_a_cr_splice() -> None:
 def test_c_block_comment_closed_across_a_blank_splice_is_partial() -> None:
     visible("c", "/* x *\\ \n/ system(1); /* */\n", "system(1)")
     unsure("c", "/* x *\\ \n/ system(1); /* */\n")
+
+
+# --- Python ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("prefix", ["f", "rf", "Rf", "fR", "t", "rt"])
+def test_python_backslash_before_a_brace_does_not_escape_it(prefix: str) -> None:
+    # Python 3.11 and 3.14 both evaluate the field after "\" ('\\42' for 6*7).
+    exact("python", f'x = {prefix}"\\{{os.system(cmd)}}"\n', "os.system(cmd)")
+    exact("python", f'x = {prefix}"\\{{{{x}}}}{{os.system(cmd)}}"\n', "os.system(cmd)")
+    exact("python", f'x = {prefix}"""a\\{{os.system(cmd)}}"""\n', "os.system(cmd)")
+
+
+def test_python_escaped_quote_and_named_escape_in_fstrings_still_work() -> None:
+    exact("python", 'x = f"\\"{y}\\N{DASH}"\n', " y ")
+    text = 'x = f"\\N{DASH}{y}"\n'
+    assert mask(text, lex(text, "python")) == 'x = f"         y "\n'

@@ -509,6 +509,8 @@ class _PythonLexer(_Base):
         pos = m.start()
         c = text[pos]
         if c == "\\":
+            if s.fmt and text[pos + 1 : pos + 2] in ("{", "}"):
+                return pos + 1  # a backslash never escapes a brace: f"\{x}" has a field
             if not s.raw and text.startswith("N{", pos + 1):
                 close = text.find("}", pos + 3, min(end, pos + 200))
                 if close >= 0 and "\n" not in text[pos:close]:
