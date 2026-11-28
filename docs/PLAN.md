@@ -10,7 +10,7 @@ Spec: `docs/SPEC.md`. Every task lands as several small single-purpose commits. 
 | `pyproject.toml`, `uv.lock` | A1, then only the task that needs a change, stated in its brief |
 | `src/codeveto/cli.py`, `render/__init__.py` | A4b only (frozen surface); later tasks edit their own `cli_<name>.py` and renderer modules |
 | `tests/conftest.py`, `tests/gitrepo.py` | A2b (fixture builder); others extend in their own test modules |
-| `tests/corpus/clean/<lang>/` | A3 seeds; packs add files under `tests/corpus/{clean,defects}/<pack>/` only |
+| `tests/corpus/clean/<lang>/` | A3b seeds; packs add files under `tests/corpus/{clean,defects}/<pack>/` only |
 | `.github/workflows/ci.yml` | A1 creates every job slot; later tasks fill only their own job |
 
 Merge gate: after each B merge the orchestrator runs the full examples and corpus suites; a cross-pack hit returns the later-merged branch to its worker.
@@ -21,7 +21,7 @@ Merge gate: after each B merge the orchestrator runs the full examples and corpu
 | --- | --- | --- | --- | --- |
 | A1 | Scaffold | Light | — | done |
 | W1 | Website scaffold and design system | Medium | A1 | done |
-| A2a | Model and frozen rule types | Careful | A1 | todo |
+| A2a | Model and frozen rule types | Careful | A1 | done |
 | A2b | Git intake: range, commit, staged + fixture builder | Careful | A2a | todo |
 | A2c | Worktree mode and trust anchor | Heavy | A2b | todo |
 | A3a | Languages, globs, lexers, yamlish, FileContext text helpers | Heavy | A2a | todo |
