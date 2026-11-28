@@ -51,6 +51,7 @@
 - `src/codeveto/lexers.py` — span lexers per language family: lex, StringSpan/CommentSpan/Interp/LexResult, LineIndex, mask
 - `src/codeveto/statements.py` — logical statements: Statement, split (Python AST, bracket and continuation joining, truncation)
 - `src/codeveto/yamlish.py` — bounded YAML-subset reader with line map: parse, errors, duplicates, unsupported, to_python
+- `src/codeveto/jsonsafe.py` — `json.loads` with a 512-level nesting limit (linear pre-scan) for every untrusted JSON parse
 - `src/codeveto/config.py` — trusted config layers, strict schema, repository-layer restrictions (catch-all and protected-path checks), merge, Policy implementation, `weakened()` (SPEC 7, 6.3)
 - `src/codeveto/engine.py` — rule engine (SPEC 5.6): Policy/DefaultPolicy, selection, anchoring, introduced-only, long-line windows, budgets with interruption, ignores, redaction, fingerprints, cap, verdict
 - `src/codeveto/redact.py` — secret redaction of snippets, messages, evidence and engine-emitted text
@@ -66,7 +67,7 @@
 - `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`, `ai-wire.schema.json`, `prompts/system.md`, `templates/`
 - `tests/test_cli_smoke.py` — CLI smoke tests
 - `tests/test_release_notes.py` — release notes script tests
-- `tests/test_globs.py`, `tests/test_languages.py`, `tests/test_lexers.py`, `tests/test_statements.py`, `tests/test_yamlish.py`, `tests/test_embedded.py` — text layer tests (random, adversarial and timing cases)
+- `tests/test_globs.py`, `tests/test_languages.py`, `tests/test_lexers.py`, `tests/test_statements.py`, `tests/test_yamlish.py`, `tests/test_embedded.py`, `tests/test_jsonsafe.py` — text layer tests (random, adversarial and timing cases)
 - `tests/data/lexers/*.json` — golden lexer outputs, compared exactly on 3.11 and 3.14
 - `tests/rules/test_file_context_text.py` — FileContext text helper tests
 - `tests/test_anchor.py`, `tests/test_worktree.py` — anchor sources and notes; worktree change kinds, ignore matrix vs Git, special files, races, hostile config, limits, untouched index
