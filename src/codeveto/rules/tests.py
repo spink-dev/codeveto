@@ -1275,8 +1275,11 @@ def env_branch(ctx: FileContext) -> Iterator[Hit]:
     ``NSClassFromString("XCTestCase")`` and the
     ``XCTestConfigurationFilePath`` environment variable. Perl
     ``$ENV{HARNESS_ACTIVE}``. R ``testthat::is_testing()`` and
-    ``Sys.getenv("TESTTHAT")``. Only source-class files run, and test-support source files (see
-    :func:`_test_support`) are left out; matches must start and end in code.
+    ``Sys.getenv("TESTTHAT")``. Only source-class files run, and test-support
+    source files (see :func:`_test_support`; in the 0.2.0 languages also any
+    file below a directory whose name starts with ``test``, such as Perl's
+    ``Test/`` and ``Test2/`` trees) are left out; matches must start and end
+    in code.
     """
     if _test_support(ctx.path) or (
         ctx.language in NEW_LANGUAGES
@@ -1891,7 +1894,8 @@ def _test_norm(name: str) -> str:
 
 
 def _stem(path: str) -> str:
-    """``test_cart.py``, ``cart_test.go``, ``cart.test.ts`` and ``Cart.spec.js`` give ``cart``."""
+    """``test_cart.py``, ``cart_test.go``, ``cart.test.ts``, ``Cart.spec.js``, ``CartTests.cs``
+    and ``test-cart.R`` give ``cart``."""
     name = _basename(path).split(".", 1)[0].lower()
     name = name.removeprefix("test_").removeprefix("test-").removesuffix("_test")
     name = name.removesuffix("tests")
