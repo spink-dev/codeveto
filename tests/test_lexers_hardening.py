@@ -325,16 +325,39 @@ def test_swift_regex_without_a_custom_slash_operator_stays_exact(text: str) -> N
 @pytest.mark.parametrize(
     "text",
     [
-        'def s = "a\\u0022"; run()\n',
-        "def s = 'a\\u0027'; run()\n",
-        'def s = """a\\u0022"""; run()\n',
         'def s = "\\u00e9 ${x}"; run()\n',
+        'def s = "\\u0041\\u002c\\u002f\\u002a"; run()\n',
+        "def s = 'a\\u0024{x}'; run()\n",
+        'def s = "\\\\u0022"; run()\n',
         "// caf\\u00e9\nrun()\n",
     ],
 )
-def test_groovy_unicode_escape_inside_a_string_is_string_content(text: str) -> None:
-    # Inside a string a \u escape is an escape sequence: "\u0022" never ends it.
+def test_groovy_harmless_unicode_escape_in_a_string_is_exact(text: str) -> None:
+    # Decoded or not, these escapes end no string and start no interpolation.
     exact("groovy", text, "run()")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Groovy 2 decodes \u escapes before lexing, inside strings too;
+        # Groovy 3 reads them as escape sequences. Where the decoded
+        # character would end the string, the reading depends on the version.
+        'def s = "a\\u0022; run(); \\u0022"\n',
+        "def s = 'a\\u0027; run(); \\u0027'\n",
+        'def s = """a\\u0022\\u0022\\u0022; run(); \\u0022\\u0022\\u0022"""\n',
+        "def s = 'a\\u0022'; run()\n",
+        'def s = "a\\u005c"; run()\n',
+        'def s = "a\\u000a"; run()\n',
+        # In a GString a decoded "$" starts an interpolation: run() is code.
+        'def s = "a\\u0024{run()}"\n',
+        "def s = /a\\u002f; run(); \\u002f/\n",
+        'def s = "${ x /* \\u002a/ run() */ }"\n',
+    ],
+)
+def test_groovy_unicode_escape_that_moves_a_string_boundary_is_partial(text: str) -> None:
+    visible("groovy", text, "run()")
+    unsure("groovy", text)
 
 
 @pytest.mark.parametrize(

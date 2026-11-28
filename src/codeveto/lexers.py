@@ -608,6 +608,10 @@ _HEX = frozenset("0123456789abcdefABCDEF")
 
 
 _CONTROL_HEADS = frozenset({"if", "while", "for", "with"})
+# Groovy \u escapes that move a boundary, by region (see _groovy_regions):
+# code (any escape is partial anyway), a comment, a '...' string, a GString
+# ("$" starts an interpolation) and a slashy or dollar-slashy string.
+_GROOVY_UNSAFE_ESCAPES = ("", "\n\r\"'*/\\", "\n\r\"'\\", "\n\r\"'\\$", "\n\r\"'\\$/")
 # Line comment ends besides LF, per language (javac, tsc, clang, Roslyn and
 # the others read a lone CR as a line break; Go and Rust do not). Kotlin
 # reads sources through IntelliJ's text loading: not certain, so partial.
@@ -1274,23 +1278,22 @@ class _CLexer(_Base):
             return pos + 1 if m2 is None else m2.end()
         return pos + 1
 
-    def _unicode_escapes(self, *, in_strings: bool = True) -> None:
+    def _unicode_escapes(self, *, groovy: bool = False) -> None:
         """Java (and Kotlin) read ``\\uXXXX`` escapes the lexer does not decode.
 
         One outside a string or comment, or one decoding to a line break,
         quote, ``*``, ``/`` or backslash, can move a comment or string boundary
-        the compiler sees, so the result is partial. Groovy (``in_strings``
-        false) decodes them outside strings only: inside one, an escape is
-        string content and never ends it.
+        the compiler sees, so the result is partial. Groovy 2 decodes them
+        before lexing too, Groovy 3 only outside strings: inside a string, only
+        an escape decoding to a quote, backslash or line break (and ``$`` where
+        the string interpolates, ``/`` in a slashy one) is partial.
         """
         text, end = self.text, self.end
         pos = text.find("\\u", self.start, end)
         if pos < 0:
             return
         masked = mask(text, LexResult(tuple(self.out)))
-        comments = masked
-        if not in_strings:
-            comments = mask(text, LexResult(flatten(LexResult(tuple(self.out)))[1]))
+        regions = self._groovy_regions() if groovy else None
         reported = 0
         while pos >= 0 and reported < 3:
             run = 1
@@ -1302,10 +1305,29 @@ class _CLexer(_Base):
             digits = text[u : u + 4]
             if run % 2 == 1 and len(digits) == 4 and all(c in _HEX for c in digits):
                 decoded = chr(int(digits, 16))
-                if masked[pos] != " " or (comments[pos] == " " and decoded in "\n\r\"'*/\\"):
+                unsafe = "\n\r\"'*/\\"
+                if regions is not None:
+                    unsafe = _GROOVY_UNSAFE_ESCAPES[regions[pos]]
+                if masked[pos] != " " or decoded in unsafe:
                     self.issue(pos, f"\\u{digits} escape the compiler decodes before lexing")
                     reported += 1
             pos = text.find("\\u", u, end)
+
+    def _groovy_regions(self) -> bytearray:
+        """Per offset: 0 outside spans, 1 comment, else the innermost string's style."""
+        text = self.text
+        regions = bytearray(len(text))
+        strings, comments = flatten(LexResult(tuple(self.out)))
+        # Outer spans come first, so the innermost one (a string or comment
+        # inside an interpolation) wins.
+        for span in sorted((*strings, *comments), key=lambda sp: sp.start):
+            if isinstance(span, CommentSpan):
+                style = 1
+            else:
+                style = {"'": 2, '"': 3, "/": 4, "$": 4}.get(text[span.start : span.start + 1], 3)
+            n = span.content_end - span.content_start
+            regions[span.content_start : span.content_end] = bytes((style,)) * n
+        return regions
 
     def _finish(self, stack: list[_CFrame], at: int, *, report: bool) -> None:
         while len(stack) > 1:
@@ -1600,7 +1622,7 @@ class _CxLexer(_CLexer):
         elif self.lang == "scala":
             self._unicode_escapes()
         elif self.lang == "groovy":
-            self._unicode_escapes(in_strings=False)
+            self._unicode_escapes(groovy=True)
         elif self.lang == "swift":
             m = _SWIFT_SLASH_OPERATOR.search(self.text, self.start, self.end)
             if m is not None:
