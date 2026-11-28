@@ -2,7 +2,7 @@
 title: AI review
 description: The optional model pass, what it sends and never sends, how its claims are verified, and how it affects the verdict and the bill.
 section: Integrations
-order: 3
+order: 4
 ---
 
 ## What it adds

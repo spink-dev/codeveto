@@ -95,7 +95,7 @@ Output formats are `text`, `json` (a versioned report schema), `sarif`, `markdow
 ## Three ways to run it
 
 **Locally and in agent hooks.** `codeveto hook install --pre-commit` (or `--pre-push`)
-installs a Git hook. For coding agents, [the agents guide](https://codeveto.x47.dev/docs/local-and-agents/) has recipes for
+installs a Git hook ([Git hooks](https://codeveto.x47.dev/docs/git-hooks/)). For coding agents, [the agents guide](https://codeveto.x47.dev/docs/local-and-agents/) has recipes for
 Claude Code and Codex hooks, which capture a trust anchor at session start, and for
 `codeveto mcp`, a stdio MCP server whose repository, revisions and anchor are fixed at
 launch. Local hooks can always be skipped (`--no-verify`); they catch problems early, and
@@ -202,7 +202,8 @@ on Windows) and is unrestricted; `--config FILE` adds another trusted file, and
 ## More
 
 - [Documentation][site-docs] and the [rule catalogue][site-rules] on the website
-- [the agents guide](https://codeveto.x47.dev/docs/local-and-agents/): Git hooks, Claude Code and Codex hooks, the MCP server
+- [Git hooks](https://codeveto.x47.dev/docs/git-hooks/): pre-commit and pre-push hooks
+- [the agents guide](https://codeveto.x47.dev/docs/local-and-agents/): Claude Code and Codex hooks, the MCP server
 - [docs/RULES-GUIDE.md](https://github.com/spink-dev/codeveto/blob/main/docs/RULES-GUIDE.md): writing rules
 - [docs/SPEC.md](https://github.com/spink-dev/codeveto/blob/main/docs/SPEC.md): the full specification
 - [SECURITY.md](https://github.com/spink-dev/codeveto/blob/main/SECURITY.md): reporting a vulnerability, threat model
