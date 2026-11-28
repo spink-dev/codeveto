@@ -1,0 +1,53 @@
+{
+  "description": "One AI review response for one packet (SPEC 9.2). Provider-portable: every object is closed, every property is required, no length or numeric keywords; bounds are enforced by codeveto.ai.verify.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["packet_id", "findings"],
+  "properties": {
+    "packet_id": { "type": "string", "description": "The packet_id of the packet this answers." },
+    "findings": {
+      "type": "array",
+      "description": "At most 8 findings; an empty list means nothing to report.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "packet_id",
+          "path",
+          "side",
+          "line",
+          "quote",
+          "category",
+          "severity",
+          "title",
+          "explanation",
+          "suggestion"
+        ],
+        "properties": {
+          "packet_id": { "type": "string", "description": "The packet_id of the packet." },
+          "path": { "type": "string", "description": "path for a new-side line, old_path (or path) for an old-side line." },
+          "side": { "type": "string", "enum": ["new", "old"] },
+          "line": { "type": "integer", "description": "Line number n of a changed line on that side." },
+          "quote": { "type": "string", "description": "The full text of that line, copied exactly." },
+          "category": {
+            "type": "string",
+            "enum": [
+              "correctness",
+              "security",
+              "reliability",
+              "concurrency",
+              "performance",
+              "compatibility",
+              "testing",
+              "maintainability"
+            ]
+          },
+          "severity": { "type": "string", "enum": ["high", "medium", "low"] },
+          "title": { "type": "string", "description": "At most 120 characters, plain text." },
+          "explanation": { "type": "string", "description": "At most 600 characters, plain text." },
+          "suggestion": { "type": "string", "description": "At most 600 characters, plain text." }
+        }
+      }
+    }
+  }
+}
