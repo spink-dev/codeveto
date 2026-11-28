@@ -1338,8 +1338,8 @@ def test_catch_all_is_decided_from_the_pattern_alone() -> None:
         ("\\tests/**", "*", "literal"),
         (".github/**", "agent/hidden-unicode", "'.github/CODEOWNERS'"),
         (".github/**", "agent/custom-guard", "'.github/CODEOWNERS'"),  # by metadata
-        ("a/**", "*", "'a/.codeveto.toml'"),
-        ("a/b/*.md", "*", "'a/b/AGENTS.md'"),
+        ("a/**", "*", None),  # a directory named "a" is an ordinary fixture location
+        ("codeveto-probe/**", "*", "'codeveto-probe/.codeveto.toml'"),
         (".claude/", "agent/*", "'.claude/settings.json'"),
         (".vscode/*.json", "*", "'.vscode/settings.json'"),
         ("CODEOWNERS", "secrets/private-key", "'CODEOWNERS'"),
@@ -1370,7 +1370,7 @@ def test_protected_probes_cover_three_depths() -> None:
     probes = set(configmod.PROTECTED_PROBES)
     assert len(probes) == 3 * 22
     for path in (".codeveto.toml", ".github/workflows/x.yml", "CLAUDE.md", ".mcp.json"):
-        assert {path, f"a/{path}", f"a/b/{path}"} <= probes
+        assert {path, f"codeveto-probe/{path}", f"codeveto-probe/codeveto-probe/{path}"} <= probes
 
 
 def test_this_repository_config_stays_valid() -> None:

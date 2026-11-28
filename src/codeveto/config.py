@@ -159,7 +159,9 @@ _PROTECTED = (
     ".devcontainer/devcontainer.json",
 )
 PROTECTED_PROBES: tuple[str, ...] = tuple(
-    prefix + path for path in _PROTECTED for prefix in ("", "a/", "a/b/")
+    prefix + path
+    for path in _PROTECTED
+    for prefix in ("", "codeveto-probe/", "codeveto-probe/codeveto-probe/")
 )
 """Paths no repository ignore of a non-waivable rule may match (SPEC 6.3)."""
 
