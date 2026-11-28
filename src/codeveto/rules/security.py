@@ -3092,8 +3092,13 @@ _RUBY_WORDS = re.compile(r"\s*%[wWiI][^\w\s]")
 """A Ruby word array (``%W[git log #{ref}]``): an argument vector, never a shell line."""
 
 
-def _shell_value_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str | None:
-    """Kind of a non-literal command value in a new language (``None``: literal or quoted)."""
+def _shell_value_kind(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece]] | None:
+    """Kind of a non-literal command value in a new language and the bindings it came from.
+
+    ``None``: a literal, a quoted value or a variable bound only to those.
+    """
     code = view.code[a:b]
     if _QUOTED_TEXT.search(code) or _QUOTED_NEW.search(view.text[a:b]):
         return None
@@ -3118,11 +3123,26 @@ def _shell_value_kind(f: _File, view: _View, env: _Env, a: int, b: int) -> str |
                 or _QUOTED_NEW.search(f.view(p.stmt).text[p.start : p.end])
                 for p in pieces
             )
-            return None if quoted else f"{built[0]} via a variable"
-        return "variable"
+            return None if quoted else (f"{built[0]} via a variable", pieces)
+        return "variable", []
     if kind in _BUILT and _quoted_names(f, view, env, e):
         return None  # every value joined in was quoted when it was bound
-    return kind if kind in _SHELL_KINDS else None
+    return (kind, []) if kind in _SHELL_KINDS else None
+
+
+def _bound_text(f: _File, view: _View, a: int, b: int, pieces: list[_Piece]) -> str:
+    """A sink argument as written, followed by the binding it came through (for evidence)."""
+    text = view.text[a:b]
+    bound = [p for p in pieces if p.stmt is not view.stmt]
+    return f"{text} = {_binding_text(f, bound)}" if bound else text
+
+
+def _piece_ranges(stmt: Statement, pieces: list[_Piece]) -> list[tuple[int, int]]:
+    """The sink statement's lines, then each binding's: where a hit may be anchored."""
+    return [
+        (stmt.start_line, stmt.end_line),
+        *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+    ]
 
 
 def _bare_end(code: str, start: int) -> int:
@@ -3155,23 +3175,53 @@ def _shell_only_arg(view: _View, args: list[tuple[int, int]]) -> tuple[int, int]
     return rest[0] if len(rest) == 1 else None
 
 
-def _backtick_hits(f: _File, view: _View) -> Iterator[Hit]:
-    """Backtick, ``%x`` and ``qx`` commands with an interpolated value (Ruby, Perl, PHP)."""
+def _safe_bindings(f: _File, pieces: list[_Piece]) -> bool:
+    """Is every binding a literal, or every one quoted for the shell?"""
+    if all(_lkind(f, x) is None for x in _binding_exprs(f, pieces)):
+        return True
+    return all(
+        _QUOTED_TEXT.search(f.view(p.stmt).code[p.start : p.end])
+        or _QUOTED_NEW.search(f.view(p.stmt).text[p.start : p.end])
+        for p in pieces
+    )
+
+
+_BACKTICK_HINT = re.compile(r"`|%x|\bqx\b")
+"""A backtick, ``%x`` or ``qx`` command may be in the statement (masked code keeps them)."""
+
+
+def _backtick_hits(f: _File, view: _View, env: _Env) -> Iterator[Hit]:
+    """Backtick, ``%x`` and ``qx`` commands with an interpolated value (Ruby, Perl, PHP).
+
+    An interpolated name bound in scope only to literals or quoted values is
+    safe; when the command is unchanged and such a binding changed, the
+    finding is reported at the binding.
+    """
     base = view.stmt.start
     for span in view.strings:
         prefix = f.source[span.start : span.content_start]
         if not (prefix[:1] == "`" or prefix[:2] in ("%x", "qx")):
             continue
         codes = f.interp_codes(span)
-        if not any(not _interp_safe(f, c) for c in codes):
-            continue
         if any(_QUOTED_NEW.search(c) or _QUOTED_TEXT.search(c) for c in codes):
             continue
-        hit = f.stmt_hit(
-            view,
-            span.start - base,
+        pieces: list[_Piece] = []
+        unsafe = False
+        for code in (c for c in codes if not _interp_safe(f, c)):
+            bound = env.lookup(code.strip()) if _SIMPLE_PATH.match(code) else None
+            if bound and _safe_bindings(f, bound):
+                continue
+            unsafe = True
+            pieces += bound or []
+        if not unsafe:
+            continue
+        a, b = span.start - base, span.end - base
+        hit = f.hit(
+            span.start,
+            _piece_ranges(view.stmt, pieces),
             "Shell command built by interpolation runs in backticks",
-            "backticks(interpolation)",
+            _evidence("backticks", "interpolation", _bound_text(f, view, a, b, pieces)),
+            name_sink=True,
         )
         if hit is not None:
             yield hit
@@ -3204,39 +3254,101 @@ def _ps_value(view: _View, j: int) -> tuple[int, int] | None:
 
 def _shell_powershell(f: _File) -> Iterator[Hit]:
     """``cmd /c``, ``bash -c`` or ``Start-Process cmd -ArgumentList`` with a built command."""
+    regexes = (_PS_SHELL_CALL, _PS_START_PROCESS)
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        if not f.touched(stmt) and not any(r.search(stmt.masked) for r in regexes):
             continue
         view = f.view(stmt)
-        for regex in (_PS_SHELL_CALL, _PS_START_PROCESS):
+        for regex in regexes:
             m = regex.search(view.code)
             if m is None:
                 continue
             value = _ps_value(view, m.end())
             if value is None:
                 continue
-            kind = _shell_value_kind(f, view, env, *value)
+            found = _shell_value_kind(f, view, env, *value)
             if (
                 regex is _PS_START_PROCESS
-                and kind is not None
+                and found is not None
                 and not _SHELL_PAIR_FLAG.match(_expr(f, view, *value).literal)
             ):
-                kind = None
-            if kind is None:
+                found = None
+            if found is None:
                 continue
+            kind, pieces = found
             name = m.group(1)
-            hit = f.stmt_hit(
-                view, m.start(1), f"Shell command built by {kind} reaches {name}", f"{name}({kind})"
+            hit = f.hit(
+                stmt.start + m.start(1),
+                _piece_ranges(stmt, pieces),
+                f"Shell command built by {kind} reaches {name}",
+                _evidence(name, kind, _bound_text(f, view, *value, pieces)),
+                name_sink=True,
             )
             if hit is not None:
                 yield hit
             break
 
 
+def _shell_new_target(
+    f: _File,
+    view: _View,
+    env: _Env,
+    sink: _ShellSink,
+    m: re.Match[str],
+    name: str,
+    close: int,
+    args: list[tuple[int, int]],
+) -> tuple[int, int] | None:
+    """The command argument of one new-language shell sink call, by the sink's mode."""
+    if sink.mode == "first":
+        return args[0]
+    if sink.mode in ("only", "bare"):
+        return _shell_only_arg(view, args)
+    if sink.mode in ("flag", "nested"):
+        inner = _shell_flag_arg(f, view, m.end(), close, env)
+        if (
+            inner is None
+            and f.lang == "dart"
+            and re.search(r"\brunInShell\s*:\s*true\b", view.code[m.end() : close])
+        ):
+            return args[0]
+        return inner
+    if sink.mode == "groovy-list":
+        if not re.match(r"\s*\.\s*execute\s*\(", view.code[close + 1 :]):
+            return None
+        return _shell_flag_arg(f, view, m.end(), close, env)
+    if sink.mode == "pair":
+        if len(args) < 2:
+            return None
+        base = view.stmt.start
+        first = [
+            s for s in view.strings if args[0][0] <= s.start - base and s.end - base <= args[0][1]
+        ]
+        shell = f.content(first[0]).lower().removesuffix(".exe") if first else ""
+        second = _expr(f, view, *args[1])
+        if shell in _SHELLS and _SHELL_PAIR_FLAG.match(second.literal):
+            return args[1]
+        return None
+    # jvm: Runtime.exec(String) or sh -c in a list
+    inner = _shell_flag_arg(f, view, m.end(), close, env)
+    if (
+        inner is None
+        and name == "exec"
+        and not view.code[args[0][0] : args[0][1]].lstrip().startswith("new")
+    ):
+        return args[0]
+    return inner
+
+
 def _shell_new(f: _File) -> Iterator[Hit]:
     sinks = _SHELL_NEW.get(f.lang, ())
+    backticks = f.lang in _SHELL_BACKTICK_LANGS
     for stmt, env in _walk(f):
-        if not f.touched(stmt):
+        touched = f.touched(stmt)
+        if not touched and not (
+            any(s.regex.search(stmt.masked) for s in sinks)
+            or (backticks and _BACKTICK_HINT.search(stmt.masked))
+        ):
             continue
         view = f.view(stmt)
         found = False
@@ -3255,65 +3367,26 @@ def _shell_new(f: _File) -> Iterator[Hit]:
                     close = _bare_end(view.code, m.end())
                     args = _split(view.code, m.end(), close)
                 else:
-                    parsed = _call_args(f, view, m.end() - 1)
+                    parsed = _call_args(f, view, m.end() - 1, strict=touched)
                     if parsed is None:
                         continue
                     close, args = parsed
                 if not args:
                     continue
-                kind: str | None = None
-                if sink.mode == "first":
-                    kind = _shell_value_kind(f, view, env, *args[0])
-                elif sink.mode in ("only", "bare"):
-                    only = _shell_only_arg(view, args)
-                    if only is not None:
-                        kind = _shell_value_kind(f, view, env, *only)
-                elif sink.mode in ("flag", "nested"):
-                    inner = _shell_flag_arg(f, view, m.end(), close, env)
-                    if inner is not None:
-                        kind = _shell_value_kind(f, view, env, *inner)
-                    elif f.lang == "dart" and re.search(
-                        r"\brunInShell\s*:\s*true\b", view.code[m.end() : close]
-                    ):
-                        kind = _shell_value_kind(f, view, env, *args[0])
-                elif sink.mode == "groovy-list":
-                    if not re.match(r"\s*\.\s*execute\s*\(", view.code[close + 1 :]):
-                        continue
-                    inner = _shell_flag_arg(f, view, m.end(), close, env)
-                    if inner is not None:
-                        kind = _shell_value_kind(f, view, env, *inner)
-                elif sink.mode == "pair":
-                    if len(args) < 2:
-                        continue
-                    base = stmt.start
-                    first = [
-                        s
-                        for s in view.strings
-                        if args[0][0] <= s.start - base and s.end - base <= args[0][1]
-                    ]
-                    shell = f.content(first[0]).lower().removesuffix(".exe") if first else ""
-                    second = _expr(f, view, *args[1])
-                    if shell in _SHELLS and _SHELL_PAIR_FLAG.match(second.literal):
-                        kind = _shell_value_kind(f, view, env, *args[1])
-                        kind = kind if kind != "variable" else None
-                else:  # jvm: Runtime.exec(String) or sh -c in a list
-                    inner = _shell_flag_arg(f, view, m.end(), close, env)
-                    if inner is not None:
-                        kind = _shell_value_kind(f, view, env, *inner)
-                    elif name == "exec" and not view.code[
-                        args[0][0] : args[0][1]
-                    ].lstrip().startswith("new"):
-                        kind = _shell_value_kind(f, view, env, *args[0])
-                if kind == "variable" and name in _SHELL_ARRAY_OK:
-                    continue  # an unknown variable here is as likely an argument array
-                if kind is None:
+                target = _shell_new_target(f, view, env, sink, m, name, close, args)
+                value = None if target is None else _shell_value_kind(f, view, env, *target)
+                if value is None or target is None:
                     continue
+                kind, pieces = value
+                if kind == "variable" and (sink.mode == "pair" or name in _SHELL_ARRAY_OK):
+                    continue  # an unknown variable here is as likely an argument array
                 shown = "list" if name == "[" else name
-                hit = f.stmt_hit(
-                    view,
-                    m.start(gi),
+                hit = f.hit(
+                    stmt.start + m.start(gi),
+                    _piece_ranges(stmt, pieces),
                     f"Shell command built by {kind} reaches {shown}()",
-                    f"{shown}({kind})",
+                    _evidence(shown, kind, _bound_text(f, view, *target, pieces)),
+                    name_sink=True,
                 )
                 if hit is not None:
                     yield hit
@@ -3321,8 +3394,8 @@ def _shell_new(f: _File) -> Iterator[Hit]:
                 break
             if found:
                 break
-        if not found and f.lang in _SHELL_BACKTICK_LANGS:
-            yield from _backtick_hits(f, view)
+        if not found and backticks:
+            yield from _backtick_hits(f, view, env)
 
 
 @rule(
@@ -3393,7 +3466,9 @@ def shell_injection(ctx: FileContext) -> Iterator[Hit]:
     argument (C#); the Java sinks, ``Seq("sh", "-c", x)`` (Scala) and
     ``["sh", "-c", x].execute()`` (Groovy); ``system``/``popen`` (C, C++,
     Objective-C). Quoting with ``escapeshellarg``, ``Shellwords.escape``,
-    ``shQuote`` or ``shell_quote`` makes a value safe. PowerShell: ``cmd /c``, ``bash -c``,
+    ``shQuote`` or ``shell_quote`` makes a value safe, as does binding a
+    name only to literals (also a name interpolated into backticks).
+    PowerShell: ``cmd /c``, ``bash -c``,
     ``powershell -Command`` and ``Start-Process cmd -ArgumentList "/c ..."``
     with a built command. PowerShell's
     ``Invoke-Expression`` and Jenkins ``sh`` steps belong to the
