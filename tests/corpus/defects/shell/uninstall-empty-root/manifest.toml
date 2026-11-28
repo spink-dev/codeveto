@@ -1,0 +1,20 @@
+description = """PREFIX now comes from a command substitution that is empty when app is not \
+on PATH; the unchanged rm on line 6 is not reported (rules only report changed lines), the \
+new one on line 7 is"""
+
+[[files]]
+path = "scripts/uninstall.sh"
+old = "uninstall.old.sh.txt"
+new = "uninstall.new.sh.txt"
+
+[[hits]]
+rule = "shell/rm-rf-variable"
+line = 7
+
+[[hits]]
+rule = "shell/curl-pipe-shell"
+line = 9
+
+[[hits]]
+rule = "shell/eval"
+line = 10

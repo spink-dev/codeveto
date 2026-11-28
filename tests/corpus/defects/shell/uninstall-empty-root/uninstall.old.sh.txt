@@ -1,0 +1,7 @@
+#!/bin/bash
+# Remove the app installed by install.sh.
+set -e
+
+PREFIX="${PREFIX:-/usr/local}"
+rm -rf "$PREFIX/lib/app" "$PREFIX/bin/app"
+echo "removed app from $PREFIX"
