@@ -99,6 +99,8 @@ def test_clean_sample_has_the_report_shape_and_no_error(name: str, tmp_path: Pat
     assert sum(row["partial"] for row in langs.values()) == coverage["partial"]
     found = sum(sum(row["findings"].values()) for row in langs.values())
     assert found == report["totals"]["findings"]
+    for row in langs.values():
+        assert sum(row["rules"].values()) == sum(row["findings"].values())
     assert not {"rule-error", "rule-hits", "rule-budget", "rule-timeout", "total-budget"} & set(
         report["issues"]
     )

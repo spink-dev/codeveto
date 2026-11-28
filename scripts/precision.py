@@ -37,8 +37,8 @@ as escapes, and the text is cut at 200 characters. ``summary`` merges
 several JSON reports into one Markdown table (stdout or ``--output``).
 
 Every count is also split by language (``languages`` in the JSON report:
-files, changed lines, coverage and its reasons, findings by severity and
-engine issues, with every partial file listed), the language being the one
+files, changed lines, coverage and its reasons, findings by severity and by
+rule, engine issues, with every partial file listed), the language being the one
 the engine gives the file with the default policy; error entries carry it
 too. Corpora mix languages, and the lexer quality bar is per language (SPEC
 14.2).
@@ -372,6 +372,7 @@ class Accumulator:
     lang_issues: defaultdict[str, Counter[str]] = field(
         default_factory=lambda: defaultdict(Counter)
     )
+    lang_rules: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     lang_partial: defaultdict[str, list[dict[str, Any]]] = field(
         default_factory=lambda: defaultdict(list)
     )
@@ -435,6 +436,7 @@ class Accumulator:
             self.rule_files[finding.rule].add(finding.path)
             lang = language.get(finding.path, "")
             self.lang[lang][finding.severity.value] += 1
+            self.lang_rules[lang][f"{finding.rule} {finding.severity.value}"] += 1
             if finding.severity is Severity.ERROR:
                 errors += 1
                 entry = {
@@ -555,6 +557,7 @@ class Accumulator:
             "findings": found,
             "per_kloc": {level: _per_kloc(n, lines) for level, n in found.items()},
             "issues": dict(sorted(self.lang_issues[lang].items())),
+            "rules": dict(sorted(self.lang_rules[lang].items(), key=lambda kv: (-kv[1], kv[0]))),
             "partial_files": partial,
         }
 
