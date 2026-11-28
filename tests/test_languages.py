@@ -280,6 +280,43 @@ def _class(path: str, **kwargs: object) -> str:
         ".vscode/tasks.json",
         ".devcontainer/devcontainer.json",
         ".devcontainer/Dockerfile",
+        # The agent pack's other instruction files
+        "AGENT.md",
+        "pkg/CLAUDE.local.md",
+        ".github/instructions/python.instructions.md",
+        ".github/prompts/release.prompt.md",
+        ".github/chatmodes/review.chatmode.md",
+        ".github/agents/triage.md",
+        ".windsurf/rules/style.md",
+        ".kiro/steering/rules.md",
+        ".roo/rules-code/01.md",
+        ".roorules",
+        ".roorules-code",
+        ".roomodes",
+        ".rules",
+        "CONVENTIONS.md",
+        ".junie/guidelines.md",
+        ".continue/rules/style.md",
+        ".amazonq/rules/style.md",
+        ".augment-guidelines",
+        ".augment/rules/style.md",
+        "web/.goosehints",
+        # and its agent and editor tool config
+        ".cursor/mcp.json",
+        ".gemini/settings.json",
+        ".zed/settings.json",
+        ".opencode/plugin/notify.ts",
+        "opencode.json",
+        "opencode.jsonc",
+        ".aider.conf.yml",
+        ".aider.conf.yaml",
+        ".vscode/launch.json",
+        ".vscode/mcp.json",
+        ".devcontainer.json",
+        ".idea/runConfigurations/Server.xml",
+        ".run/App.run.xml",
+        ".envrc",
+        "web/.envrc",
     ],
 )
 def test_agent_config(path: str) -> None:
@@ -289,8 +326,13 @@ def test_agent_config(path: str) -> None:
 @pytest.mark.parametrize(
     ("path", "cls"),
     [
-        (".vscode/launch.json", "config"),
+        (".vscode/extensions.json", "config"),
         ("docs/copilot-instructions.md", "docs"),
+        # .rules and CONVENTIONS.md are read at the repository root only
+        ("docs/CONVENTIONS.md", "docs"),
+        ("src/.rules", "text"),
+        ("src/instructions/x.md", "docs"),
+        (".run/notes.md", "docs"),
         ("CLAUDE.md.bak", "text"),
     ],
 )
@@ -1048,8 +1090,35 @@ def test_files_runtimes_execute_get_their_language(path: str, text: str, languag
 
 @pytest.mark.parametrize(
     "path",
-    ["claude.md", "pkg/Agents.md", "gemini.MD", ".Claude/settings.json", "x/.CURSORRULES"],
+    [
+        "claude.md",
+        "pkg/Agents.md",
+        "gemini.MD",
+        ".Claude/settings.json",
+        "x/.CURSORRULES",
+        ".Kiro/steering/rules.md",
+        "conventions.md",
+        "OpenCode.json",
+    ],
 )
 def test_agent_config_names_match_whatever_their_case(path: str) -> None:
     # macOS and Windows file systems ignore case: agents load claude.md as CLAUDE.md.
     assert classify(path, text="x\n").file_class == "agent-config"
+
+
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        (".envrc", "shell"),
+        ("opencode.jsonc", "jsonc"),
+        ("opencode.json", "json"),
+        (".vscode/launch.json", "jsonc"),
+        (".aider.conf.yml", "yaml"),
+        (".opencode/plugin/notify.ts", "typescript"),
+        (".kiro/steering/rules.md", "markdown"),
+        (".roomodes", "text"),
+    ],
+)
+def test_agent_config_class_keeps_the_language(path: str, language: str) -> None:
+    # Class and language are independent: code rules still run on agent-config code.
+    assert classify(path, text="x\n") == FileInfo(language, "agent-config")
