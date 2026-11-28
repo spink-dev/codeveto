@@ -131,6 +131,7 @@ Same worker rules as phase B. Corpora live outside the repository in the orchest
 | F4b | `tests` and `hygiene` for the new languages | Medium | F2a, F2b |
 | F4c | `deps` for the new ecosystems | Careful | F1 |
 | F4d | `agent/suppression-added` syntaxes; directive and Unicode coverage of the new comment spans | Medium | F2a, F2b |
+| F4e | Helm and other Go-template YAML reviewed as templates (SPEC 14.6) | Careful | F3h |
 | F5 | Precision audit of every new language (`docs/precision.md` section, partial rates, benchmark) | Heavy | F3, F4 |
 | F6 | Website, docs, README, SPEC 6.5 and CHANGELOG draft for the languages | Medium | F5 |
 | F7 | Release 0.2.0 | orchestrator | F6 |
