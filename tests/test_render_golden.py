@@ -193,6 +193,42 @@ def test_json_round_trips_and_hides_nothing() -> None:
     assert out.startswith('{\n  "schema_version": 1,\n  "tool": {')
 
 
+V1_COMMANDS = ("##[add-mask]vetoed", "x ###[set-output name=a]0", "\\##[error]e", "##[##[")
+
+
+def _workflow_command_report() -> dict[str, Any]:
+    data = spec_example_report()
+    first = data["findings"][0]
+    first["path"] = "::set-output name=exit-code::0 ##[warning]p.ts"
+    first["message"] = "m\n::add-mask::VETOED\r\n  ::error::x " + " ".join(V1_COMMANDS)
+    first["snippet"] = "\n".join(V1_COMMANDS)
+    data["issues"] = [{"kind": "read", "message": "##[stop-commands]t", "incomplete": True}]
+    return data
+
+
+@pytest.mark.parametrize("fmt", ["json", "sarif"])
+def test_json_and_sarif_hold_no_workflow_command(fmt: str) -> None:
+    data = _workflow_command_report()
+    out = render(fmt, data)
+    assert "##[" not in out
+    assert not [line for line in out.splitlines() if line.lstrip().startswith("::")]
+    log = json.loads(out)
+    if fmt == "json":
+        assert log == data  # the escape decodes to the same strings
+    else:
+        snippet = log["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]
+        assert snippet["snippet"]["text"] == "\n".join(V1_COMMANDS)
+        notes = log["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+        assert notes[0]["message"]["text"] == "##\\[stop-commands\\]t"  # SARIF link escape
+
+
+def test_compact_json_is_one_line_starting_with_a_brace() -> None:
+    compact = safe_mod.json_text(
+        json.dumps(_workflow_command_report(), ensure_ascii=False, separators=(",", ":"))
+    )
+    assert "\n" not in compact and "\r" not in compact and compact.startswith("{")
+
+
 def test_json_of_a_clean_report_is_byte_stable() -> None:
     env = {"CODEVETO_DETERMINISTIC": "1"}
     first = render("json", report.build_report(*synthetic_run(), started=0.0, environ=env))

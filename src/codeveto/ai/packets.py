@@ -208,8 +208,10 @@ _CREDENTIAL_NAMES = frozenset(
 )
 _ENV_TEMPLATES = (".example", ".sample", ".template", ".dist")
 _KEY_SUFFIXES = (".p12", ".pfx", ".pem", ".key", ".ppk")
-_SSH_KEY_NAMES = frozenset(
-    {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk"}
+# An SSH private key name, with or without a backup suffix; never ``.pub``
+# (a public key is not a secret) and never a code file such as ``id_utils.py``.
+_SSH_KEY_NAME = re.compile(
+    r"id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?(?:\.bak|\.old|-old|\.key|~)*"
 )
 
 
@@ -222,7 +224,7 @@ def _own_sensitive(path: str) -> bool:
         or (env_like and not name.endswith(_ENV_TEMPLATES))
         or name.endswith(_KEY_SUFFIXES)
         or (name.startswith("client_secret") and name.endswith(".json"))
-        or name.removesuffix(".pub") in _SSH_KEY_NAMES
+        or _SSH_KEY_NAME.fullmatch(name) is not None
         or ".ssh" in parts[:-1]
         or (".aws" in parts[:-1] and name == "credentials")
         or bool(_SECRET_IN_PATH.search(path))
@@ -236,9 +238,10 @@ def sensitive_path(path: str) -> bool:
     ``*.key``, ``*.p12``, ``*.pfx``, ``.npmrc``, ``.pypirc``, ``.netrc``,
     ``.git-credentials``, ``.aws/credentials``, a path that looks like a
     credential), widened with ``.envrc``, ``*.env``, ``_netrc``, ``*.ppk``,
-    ``credentials.json``, ``client_secret*.json``, SSH key names (``id_rsa``,
-    ``id_dsa``, ``id_ecdsa``, ``id_ed25519`` and their ``_sk`` and ``.pub``
-    forms), anything under a ``.ssh/`` directory, and whatever the secrets
+    ``credentials.json``, ``client_secret*.json``, SSH private key names
+    (``id_rsa``, ``id_dsa``, ``id_ecdsa``, ``id_ed25519``, ``id_xmss``, their
+    ``_sk`` forms, each optionally with ``.bak``, ``.old``, ``-old``, ``.key``
+    or ``~``; not ``.pub``), anything under a ``.ssh/`` directory, and whatever the secrets
     pack's ``is_env_file`` and ``credential_kind`` recognise.
     """
     if _own_sensitive(path):
