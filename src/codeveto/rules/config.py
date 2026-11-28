@@ -7,7 +7,7 @@ position, else at the nearest changed line before it; the message names the
 line the parser stopped at. Test fixtures and vendored files are skipped:
 broken samples are what parser tests keep there. Fixtures are files of the
 ``test`` class and files below a ``testdata``, ``_testdata``, ``test-data``,
-``test_data``, ``fixtures`` or ``__fixtures__`` directory (Go keeps every
+``test_data`` or ``__fixtures__`` directory (Go keeps every
 test input in ``testdata``).
 
 JSON with comments: files the language table calls ``jsonc`` (``*.jsonc``,
@@ -56,9 +56,7 @@ JSONC_NAMES = frozenset(
 """``.json`` files whose tools accept comments and trailing commas."""
 
 _PARSE_CLASSES = frozenset(languages.FILE_CLASSES) - {"test", "vendored"}
-_FIXTURE_DIRS = frozenset(
-    {"testdata", "_testdata", "test-data", "test_data", "fixtures", "__fixtures__"}
-)
+_FIXTURE_DIRS = frozenset({"testdata", "_testdata", "test-data", "test_data", "__fixtures__"})
 _SINGLE_DOCUMENT_CLASSES = frozenset({"manifest", "lockfile", "agent-config"})
 _DUPLICATE_JSON_CLASSES = _PARSE_CLASSES - {"lockfile"}
 

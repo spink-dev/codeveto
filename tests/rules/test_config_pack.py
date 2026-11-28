@@ -128,9 +128,11 @@ def test_typescript_config_under_another_name_may_hold_comments() -> None:
 
 
 def test_testdata_directories_are_fixtures() -> None:
-    for path in ("pkg/testdata/bad.json", "a/_testdata/x.toml", "fixtures/in.yaml"):
+    for path in ("pkg/testdata/bad.json", "a/_testdata/x.toml", "src/__fixtures__/in.yaml"):
         assert _hits(path, "[1,\n" if path.endswith(".json") else "a = [\n") == []
     assert _hits("pkg/testdata.json", "[1,\n") == [("config/invalid-json", 1)]
+    # Django loads app/fixtures/*.json into the database: they must parse.
+    assert _hits("shop/fixtures/initial.json", "[1,\n") == [("config/invalid-json", 1)]
 
 
 def test_tab_before_a_block_key_or_entry_only() -> None:
