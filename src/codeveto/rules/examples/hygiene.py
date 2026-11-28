@@ -130,6 +130,11 @@ EXAMPLES = {
         ),
         good("bin/core", '#!/bin/sh\nexec python -m app.core "$@"\n', note="A script named core."),
         good(
+            "third-party/crates/itoa-1.0.19/Cargo.toml.orig",
+            '[package]\nname = "itoa"\nversion = "1.0.19"\n',
+            note="The original manifest cargo package ships in every crate.",
+        ),
+        good(
             "tests/fixtures/conflict.rej",
             "--- a/x\n+++ b/x\n",
             note="Patch tools keep .rej fixtures in their tests.",

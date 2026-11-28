@@ -271,6 +271,9 @@ _CRASH_LOG = re.compile(
     r"|(?:hs_err|replay)_pid\d{1,10}\.log"
 )
 _PATCH_LEFTOVER = re.compile(r".{1,255}\.(?:orig|rej)")
+# ``cargo package`` writes the manifest as the author wrote it next to the normalized one,
+# so every published and vendored crate has one (precision audit: the Cargo registry).
+_PACKAGED_ORIGINALS = frozenset({"Cargo.toml.orig"})
 
 
 def _debug_artifact(name: str, kind: FileKind) -> str | None:
@@ -280,7 +283,7 @@ def _debug_artifact(name: str, kind: FileKind) -> str | None:
         return "heap or CPU profile"
     if _CRASH_LOG.fullmatch(name):
         return "crash or debug log"
-    if _PATCH_LEFTOVER.fullmatch(name):
+    if _PATCH_LEFTOVER.fullmatch(name) and name not in _PACKAGED_ORIGINALS:
         return "patch or merge leftover"
     return None
 
@@ -305,7 +308,8 @@ def debug_artifact(ctx: FileContext) -> Iterator[Hit]:
 
     ``core`` and ``core.<pid>`` count only as binaries, so a script named
     ``core`` is fine. Test files are skipped: patch tools keep ``.orig`` and
-    ``.rej`` fixtures.
+    ``.rej`` fixtures. ``Cargo.toml.orig`` is the original manifest ``cargo
+    package`` ships in every crate, not a leftover.
     """
     if ctx.change.status not in (FileStatus.ADDED, FileStatus.RENAMED):
         return
