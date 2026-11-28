@@ -37,12 +37,16 @@ Order of work:
    anchor stands for). Each hit's *key* is its normalized evidence, or its
    normalized line text when it has none. A new hit is dropped when an
    unused old hit of the same rule has the same key, first in the same hunk,
-   else anywhere in the file (a moved block); each old hit cancels at most
-   one new hit. :func:`normalize` strips the ends and collapses whitespace
-   runs to one space, so re-indenting does not re-report, while a changed
-   argument, string or quote does. An old hit cancels a new one only when
-   its effective severity (step 6) is at least the new hit's, so a
-   pre-existing warning that the change turns into an error is reported.
+   else anywhere in the file when the two lines also hold the same code (a
+   moved block: the line text with its comments taken out, normalized); each
+   old hit cancels at most one new hit. :func:`normalize` strips the ends and
+   collapses whitespace runs to one space, so re-indenting does not
+   re-report, while a changed argument, string or quote does. The code check
+   keeps a coarse key (``eval(variable)``) from pairing a sink the change
+   removed in one place with a different one it added in another. An old hit
+   cancels a new one only when its effective severity (step 6) is at least
+   the new hit's, so a pre-existing warning that the change turns into an
+   error is reported.
 5. Exceptions and budgets: a rule that raises (anything but
    ``KeyboardInterrupt``: ``SystemExit`` and ``GeneratorExit`` too) keeps the
    hits it yielded before, and its file becomes ``partial`` with an issue
@@ -1040,7 +1044,10 @@ class _Review:
             self.timed_out(rule, fs)
         if result.error is not None or result.overflow or result.timed_out or not old:
             return raws  # old side unknown or empty: keep every new hit
-        dropped = _match(fs, fresh, old, self.effective)
+        new_code, old_code = _CodeText(fs.ctx), _CodeText(old_ctx)
+        dropped = _match(
+            fs, fresh, old, self.effective, lambda r: new_code(r.line), lambda r: old_code(r.line)
+        )
         return [r for r in raws if id(r) not in dropped]
 
     # Runs.
@@ -1143,24 +1150,70 @@ class _Review:
                     self.raws.append(raw)
 
 
+class _CodeText:
+    """Normalized text of a line of ``ctx``'s new side with its comments taken out.
+
+    Comments come from the lexer; each one on the line becomes a space, so
+    ``a/*x*/b`` reads ``a b``. Built lazily: only a cross-hunk candidate in the
+    introduced-only filter needs it.
+    """
+
+    def __init__(self, ctx: FileContext) -> None:
+        self.ctx = ctx
+        self._spans: tuple[list[int], list[int]] | None = None
+        self._cache: dict[int, str] = {}
+
+    def __call__(self, line: int | None) -> str:
+        if line is None:
+            return ""
+        if line not in self._cache:
+            self._cache[line] = self._compute(line)
+        return self._cache[line]
+
+    def _compute(self, line: int) -> str:
+        ctx = self.ctx
+        lines, text = ctx.lines, ctx.new_text or ""
+        if not 1 <= line <= len(lines):
+            return ""
+        if self._spans is None:
+            comments = sorted((c.start, c.end) for c in ctx.comments())
+            self._spans = ([lo for lo, _ in comments], [hi for _, hi in comments])
+        starts, ends = self._spans
+        lo = ctx.line_index.line_start(line)
+        hi = lo + len(lines[line - 1])
+        parts: list[str] = []
+        pos = lo
+        # Comments do not overlap, so their ends are sorted like their starts.
+        for i in range(bisect.bisect_right(ends, lo), len(starts)):
+            if starts[i] >= hi:
+                break
+            parts.append(text[pos : max(pos, starts[i])])
+            pos = max(pos, min(ends[i], hi))
+        parts.append(text[pos:hi])
+        return normalize(" ".join(parts))
+
+
 def _match(
     fs: _FileState,
     fresh: list[_Raw],
     old: list[_Raw],
     effective: Callable[[_Raw], Severity],
+    new_code: Callable[[_Raw], str],
+    old_code: Callable[[_Raw], str],
 ) -> set[int]:
     """IDs of new raws an old raw of the same rule cancels (module docstring, step 4).
 
-    An old raw cancels only a new raw whose effective severity is at most its own.
+    In the same hunk the keys must match; across hunks (a moved block) the
+    code of the two lines (``new_code``/``old_code``) must match too. An old raw
+    cancels only a new raw whose effective severity is at most its own.
     """
     used = [False] * len(old)
     same: dict[tuple[int | None, str], deque[int]] = defaultdict(deque)
-    anywhere: dict[str, deque[int]] = defaultdict(deque)
+    anywhere: dict[tuple[str, str], deque[int]] | None = None
     old_rank = [effective(raw).rank for raw in old]
+    keys = [raw.match_key() for raw in old]
     for i, raw in enumerate(old):
-        key = raw.match_key()
-        same[(fs.hunk_of(Side.OLD, raw.line or 0), key)].append(i)
-        anywhere[key].append(i)
+        same[(fs.hunk_of(Side.OLD, raw.line or 0), keys[i])].append(i)
     dropped: set[int] = set()
     for raw in fresh:
         key = raw.match_key()
@@ -1168,7 +1221,11 @@ def _match(
         hunk = fs.hunk_of(Side.NEW, raw.line or 0)
         match = _take(same.get((hunk, key)), used, old_rank, rank) if hunk is not None else None
         if match is None:
-            match = _take(anywhere.get(key), used, old_rank, rank)
+            if anywhere is None:
+                anywhere = defaultdict(deque)
+                for i, old_raw in enumerate(old):
+                    anywhere[(keys[i], old_code(old_raw))].append(i)
+            match = _take(anywhere.get((key, new_code(raw))), used, old_rank, rank)
         if match is not None:
             used[match] = True
             dropped.add(id(raw))

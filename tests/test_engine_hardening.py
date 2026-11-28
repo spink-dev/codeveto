@@ -7,10 +7,21 @@ deterministic material in ``codeveto.rules.examples.secrets``; none is real.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
+import pytest
+
 from codeveto.engine import DefaultPolicy, EngineResult, Verdict, review
 from codeveto.model import Changeset, FileChange
 from codeveto.rules import load_rules
-from codeveto.rules.base import LINE_WINDOW_OVERLAP, MAX_LINE_CHARS, line_windows
+from codeveto.rules.base import (
+    LINE_WINDOW_OVERLAP,
+    MAX_LINE_CHARS,
+    FileContext,
+    Hit,
+    Registry,
+    line_windows,
+)
 from codeveto.rules.examples import secrets as ex
 
 REGISTRY = load_rules()
@@ -70,3 +81,84 @@ def test_url_credentials_across_a_window_edge_still_veto() -> None:
             rules = [f.rule for f in result.findings]
             assert result.verdict is Verdict.VETOED and "secrets/url-credentials" in rules, start
             assert password not in _visible(result)
+
+
+# --- Introduced-only: a coarse key pairing a removed sink with a new one ------------------
+
+_TEXT = {"title": "Demo rule", "rationale": "Because.", "hint": "Fix it."}
+
+
+def _sink_rule(reg: Registry) -> None:
+    """Reports ``eval(`` with a coarse key, as the security pack does (``eval(variable)``)."""
+
+    @reg.rule(id="demo/sink", severity="error", **_TEXT)  # type: ignore[arg-type]
+    def sink(ctx: FileContext) -> Iterator[Hit]:
+        for number, text in ctx.changed_lines():
+            column = text.find("eval(")
+            if column >= 0:
+                yield Hit(number, column=column + 1, evidence="eval(variable)")
+
+
+_OLD_VIEWS = (
+    "import subprocess\n\n\ndef legacy(cfg):\n    return eval(cfg.expr)\n\n\n"
+    "def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\n"
+    "def handler(request):\n    return 1\n"
+)
+_NEW_VIEWS = (
+    "import subprocess\n\n\n"
+    "def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\n"
+    'def handler(request):\n    return eval(request.args["q"])\n'
+)
+
+
+def test_removing_one_sink_does_not_excuse_a_different_one_added_elsewhere() -> None:
+    change = FileChange.from_texts("app/views.py", _OLD_VIEWS, _NEW_VIEWS)
+    assert len(change.hunks) == 2  # the removed eval and the added one are in different hunks
+    result = _review(change)
+    assert result.verdict is Verdict.VETOED
+    assert [(f.rule, f.line) for f in result.findings if f.rule == "security/eval"] == [
+        ("security/eval", 13)
+    ]
+    reg = Registry()
+    _sink_rule(reg)
+    changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+    synthetic = review(changeset, registry=reg, policy=DefaultPolicy())
+    assert [(f.rule, f.line) for f in synthetic.findings] == [("demo/sink", 13)]
+
+
+@pytest.mark.parametrize(
+    ("old_line", "new_line"),
+    [
+        ("x = eval(a)", "x  =  eval(a)  # moved here"),
+        ("x = eval(a)  # old note", "x = eval(a)"),
+    ],
+    ids=["comment-added", "comment-removed"],
+)
+def test_a_moved_line_with_only_comments_or_spacing_changed_is_still_moved(
+    old_line: str, new_line: str
+) -> None:
+    filler = "".join(f"k{i} = {i}\n" for i in range(12))
+    old = f"{old_line}\n{filler}"
+    new = f"{filler}{new_line}\n"
+    change = FileChange.from_texts("m.py", old, new)
+    assert len(change.hunks) == 2
+    reg = Registry()
+    _sink_rule(reg)
+    changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+    assert review(changeset, registry=reg, policy=DefaultPolicy()).findings == ()
+
+
+def test_block_comments_inside_a_moved_line_are_ignored_but_code_is_not() -> None:
+    filler = "".join(f"var k{i} = {i};\n" for i in range(12))
+    reg = Registry()
+    _sink_rule(reg)
+    for new_line, reported in (
+        ("x = eval(/* moved */ a);", False),
+        ("x = eval(/* moved */ b);", True),
+    ):
+        change = FileChange.from_texts(
+            "m.js", f"x = eval(/* old */ a);\n{filler}", f"{filler}{new_line}\n"
+        )
+        changeset = Changeset("range", None, None, None, None, "base", files=(change,))
+        findings = review(changeset, registry=reg, policy=DefaultPolicy()).findings
+        assert bool(findings) is reported, new_line
