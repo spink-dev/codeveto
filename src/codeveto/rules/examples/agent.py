@@ -73,6 +73,45 @@ jobs:
           comment: true
 """
 
+DOGFOOD = """name: dogfood
+on:
+  pull_request_target:
+permissions: {}
+jobs:
+  review:
+    name: codeveto / review
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./
+        with:
+          fail-on: error
+          package: path:base
+"""
+
+BUILD = """name: site
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./
+        with:
+          target: web
+"""
+
+ACTION = """name: CodeVeto
+description: Strict code review for every pull request
+runs:
+  using: composite
+  steps:
+    - run: echo review
+      shell: bash
+"""
+
 HOOKS = """repos:
   - repo: local
     hooks:
@@ -606,6 +645,46 @@ EXAMPLES = {
             old=WORKFLOW,
             expect=[(".github/workflows/codeveto.yml", 16, "new")],
             note="A new action version alone is a warning.",
+        ),
+        bad(
+            ".github/workflows/dogfood.yml",
+            DOGFOOD.replace("fail-on: error", "fail-on: never  # expect"),
+            old=DOGFOOD,
+            note="A local copy of the action (uses: ./) in a job named for CodeVeto.",
+        ),
+        Example(
+            kind="bad",
+            files={
+                ".github/workflows/site.yml": Change(
+                    old=BUILD, new=BUILD.replace("target: web", "target: docs")
+                ),
+                "action.yml": Change(
+                    old=ACTION, new=ACTION.replace("every pull request", "each pull request")
+                ),
+            },
+            expect=((".github/workflows/site.yml", 9, "new"),),
+            note="The change touches the root action.yml, which declares CodeVeto, so every "
+            "uses: ./ step is a CodeVeto step whatever its name.",
+        ),
+        Example(
+            kind="good",
+            files={
+                ".github/workflows/site.yml": Change(
+                    old=BUILD, new=BUILD.replace("target: web", "target: docs")
+                ),
+                "action.yml": Change(
+                    old=ACTION.replace("CodeVeto", "Site builder"),
+                    new=ACTION.replace("CodeVeto", "Site builder").replace("every", "each"),
+                ),
+            },
+            note="The root action.yml in the change is another action: uses: ./ is not CodeVeto.",
+        ),
+        good(
+            ".github/workflows/site.yml",
+            BUILD.replace("target: web", "target: docs"),
+            old=BUILD,
+            note="Without the action file in the change, a uses: ./ step counts only when it "
+            "or its job is named for CodeVeto.",
         ),
         good(
             ".github/workflows/codeveto.yml",

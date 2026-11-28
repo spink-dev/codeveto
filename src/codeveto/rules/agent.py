@@ -2164,7 +2164,28 @@ def _invocations(node: YamlNode | None) -> list[tuple[str, int]]:
     return found
 
 
-def _unit_kind(node: YamlMap) -> tuple[str | None, str | None, int | None, bool]:
+def _mentions_codeveto(node: YamlMap) -> bool:
+    """Does the mapping's ``id`` or ``name`` contain "codeveto"?"""
+    for key in ("id", "name"):
+        value = node.get(key)
+        if isinstance(value, YamlScalar) and "codeveto" in value.value.lower():
+            return True
+    return False
+
+
+def _local_unit(path: str, node: YamlMap, local: bool | None, hinted: bool) -> bool:
+    """Is ``uses: <path>`` (a local action) CodeVeto? See :func:`_local_action`."""
+    rest = path.lstrip(".").strip("/")
+    if rest:
+        return "codeveto" in rest.lower()  # ./.github/actions/codeveto and the like
+    if local is not None:
+        return local
+    return hinted or _mentions_codeveto(node)
+
+
+def _unit_kind(
+    node: YamlMap, local: bool | None, hinted: bool
+) -> tuple[str | None, str | None, int | None, bool]:
     """``(repo, ref, ref line, is a CodeVeto unit)`` of one mapping."""
     repo = ref = None
     ref_line = None
@@ -2173,7 +2194,8 @@ def _unit_kind(node: YamlMap) -> tuple[str | None, str | None, int | None, bool]
         key = entry.key_text
         value = entry.value
         if key == "uses" and isinstance(value, YamlScalar):
-            m = _CV_USES.fullmatch(value.value.strip())
+            target = value.value.strip()
+            m = _CV_USES.fullmatch(target)
             if m is not None:
                 repo, ref, ref_line, unit = (
                     m.group("repo").lower(),
@@ -2181,6 +2203,8 @@ def _unit_kind(node: YamlMap) -> tuple[str | None, str | None, int | None, bool]
                     value.start_line,
                     True,
                 )
+            elif _LOCAL_USES.fullmatch(target) and _local_unit(target, node, local, hinted):
+                repo, unit = target, True
         elif (key in _COMMAND_KEYS and _invocations(value)) or (
             key == "id" and isinstance(value, YamlScalar) and "codeveto" in value.value.lower()
         ):
@@ -2206,13 +2230,21 @@ def _collect_units(
     identity: tuple[str, ...],
     ancestors: list[tuple[tuple[str, ...], YamlMap]],
     out: list[_Unit],
+    local: bool | None,
+    hinted: bool = False,
     depth: int = 0,
 ) -> bool:
-    """Collect CodeVeto units below ``node``; return whether any was found."""
+    """Collect CodeVeto units below ``node``; return whether any was found.
+
+    ``hinted`` says that a mapping above (a job, never the file's root) has
+    "codeveto" in its key, ``id`` or ``name``.
+    """
     if depth > 64 or node is None:
         return False
     if isinstance(node, YamlMap):
-        repo, ref, ref_line, is_unit = _unit_kind(node)
+        if depth > 0 and not hinted:
+            hinted = "codeveto" in identity[-1].lower() or _mentions_codeveto(node)
+        repo, ref, ref_line, is_unit = _unit_kind(node, local, hinted)
         if is_unit:
             out.append(_Unit(identity, node, list(ancestors), repo, ref, ref_line))
             return True
@@ -2221,35 +2253,80 @@ def _collect_units(
         for entry in node.entries:
             if entry.value is not None:
                 found |= _collect_units(
-                    entry.value, (*identity, entry.key_text), chain, out, depth + 1
+                    entry.value,
+                    (*identity, entry.key_text),
+                    chain,
+                    out,
+                    local,
+                    hinted,
+                    depth + 1,
                 )
         return found
     if isinstance(node, YamlSeq):
         found = False
         ordinal = 0
+        labels: dict[str, int] = {}
         for item in node.items:
             before = len(out)
             label = _item_identity(item)
             if label is None:
                 label = f"#{ordinal}"
-            if _collect_units(item, (*identity, label), ancestors, out, depth + 1):
+            elif label in labels:  # two steps with the same action: tell them apart
+                labels[label] += 1
+                label = f"{label}#{labels[label]}"
+            else:
+                labels[label] = 0
+            if _collect_units(item, (*identity, label), ancestors, out, local, hinted, depth + 1):
                 found = True
                 if label.startswith("#"):
                     ordinal += 1
-                else:
-                    continue
             else:
                 del out[before:]
         return found
     return False
 
 
-def _units(result: YamlResult | None) -> dict[tuple[str, ...], _Unit]:
+def _units(result: YamlResult | None, local: bool | None) -> dict[tuple[str, ...], _Unit]:
     units: list[_Unit] = []
     if result is not None:
         for n, doc in enumerate(result.documents):
-            _collect_units(doc.root, (f"doc{n}",), [], units)
+            _collect_units(doc.root, (f"doc{n}",), [], units, local)
     return {u.identity: u for u in units}
+
+
+_LOCAL_USES = re.compile(r"\.{1,2}(?:/[\w./-]{0,200})?")
+_LOCAL_REFERENCE = re.compile(r"uses:[ \t]*[\"']?\.{1,2}(?:/|[\"' \t]|$)", re.MULTILINE)
+_LOCAL_ACTION_FILES = frozenset({"action.yml", "action.yaml"})
+
+
+def _declares_codeveto(text: str | None) -> bool:
+    """Does a root action file declare CodeVeto (its ``name:``, or a CodeVeto command)?"""
+    if not text:
+        return False
+    for line in text.split("\n"):
+        if line.startswith("name:") and "codeveto" in line.lower():
+            return True
+        if _CV_COMMAND.search(line):
+            return True
+    return False
+
+
+def _local_action(ctx: FileContext) -> bool | None:
+    """Is ``uses: ./`` the CodeVeto action, as far as the change shows?
+
+    When the change touches the repository's root ``action.yml`` or
+    ``action.yaml``, that file decides: either side declaring CodeVeto makes
+    ``uses: ./`` a CodeVeto step, and neither side declaring it rules it out.
+    Otherwise ``None``: the caller falls back to the step's ``id`` or
+    ``name``, or its job's key or ``name``, containing "codeveto".
+    """
+    decided: bool | None = None
+    for change in ctx.changeset.files:
+        if change.path in _LOCAL_ACTION_FILES or change.old_path in _LOCAL_ACTION_FILES:
+            if _declares_codeveto(change.old_text) or _declares_codeveto(change.new_text):
+                return True
+            decided = False
+    return decided
 
 
 def _entry_span(node: YamlMap, key: str) -> tuple[int, int] | None:
@@ -2269,9 +2346,9 @@ def _differs(old: YamlMap | None, new: YamlMap | None, key: str) -> bool:
 _MISSING = object()
 
 
-def _workflow_hits(ctx: FileContext) -> Iterator[Hit]:
-    old_units = _units(ctx.old_yaml)
-    new_units = _units(ctx.yaml)
+def _workflow_hits(ctx: FileContext, local: bool | None) -> Iterator[Hit]:
+    old_units = _units(ctx.old_yaml, local)
+    new_units = _units(ctx.yaml, local)
     for identity, old_unit in old_units.items():
         what = "/".join(identity[1:]) or "step"
         new_unit = new_units.get(identity)
@@ -2401,23 +2478,36 @@ def _hook_hits(ctx: FileContext) -> Iterator[Hit]:
         "or adding continue-on-error, lets later changes through unreviewed. A step matches "
         "its counterpart by id, action repository or position among CodeVeto steps, so "
         "renaming a step is not a change; moving the action to another repository is a "
-        "removal. A changed action version alone is a warning."
+        "removal. A changed action version alone is a warning. A local action (uses: ./) is "
+        "CodeVeto when the change touches the root action.yml or action.yaml and either side "
+        "of it declares CodeVeto (its name or a CodeVeto command); when the change leaves "
+        "that file alone, when the step's id or name, or its job's key or name, contains "
+        "'codeveto' (a heuristic). uses: ./<dir> counts when <dir> contains 'codeveto'."
     ),
     hint="Change the CodeVeto gate in its own pull request, approved by the owners of CI.",
     tags={"agent", "ci", "codeveto"},
 )
 def codeveto_workflow_changed(ctx: FileContext) -> Iterator[Hit]:
     old_text, new_text = ctx.old_text or "", ctx.new_text or ""
-    if "codeveto" not in old_text.lower() or ctx.change.status is FileStatus.ADDED:
+    if ctx.change.status is FileStatus.ADDED:
+        return
+    local = _local_action(ctx) if _LOCAL_REFERENCE.search(old_text) else None
+
+    def relevant(text: str) -> bool:
+        if "codeveto" in text.lower():
+            return True
+        return local is True and _LOCAL_REFERENCE.search(text) is not None
+
+    if not relevant(old_text):
         return
     if ctx.language == "yaml":
         for side, result in (("old", ctx.old_yaml), ("new", ctx.yaml)):
             text = old_text if side == "old" else new_text
-            if result is not None and not result.ok and "codeveto" in text.lower():
+            if result is not None and not result.ok and relevant(text):
                 raise PartialCoverage(
                     "YAML could not be read fully, so CodeVeto steps were not compared"
                 )
-        yield from _workflow_hits(ctx)
+        yield from _workflow_hits(ctx, local)
     elif _either_path(ctx, _HOOK_FILES):
         yield from _hook_hits(ctx)
 

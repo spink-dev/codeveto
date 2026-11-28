@@ -426,6 +426,85 @@ def test_codeveto_hook_script_untouched_line_is_silent() -> None:
     assert _hits("codeveto-workflow-changed", ".githooks/pre-commit", new, old) == []
 
 
+LOCAL = """name: codeveto
+on: pull_request_target
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./
+        with:
+          fail-on: error
+"""
+
+
+def _local_hits(old: str, new: str, *others: FileChange) -> list[tuple[str, int | None, str]]:
+    path = ".github/workflows/review.yml"
+    result = _review(FileChange.from_texts(path, old, new), *others)
+    return [
+        (f.path, f.line, f.side.value)
+        for f in result.findings
+        if f.rule == "agent/codeveto-workflow-changed"
+    ]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        LOCAL.replace("      - uses: ./\n", "      - name: Run CodeVeto\n        uses: ./\n"),
+        LOCAL.replace("      - uses: ./\n", "      - id: codeveto\n        uses: ./\n"),
+        LOCAL.replace("  build:\n", "  codeveto:\n"),
+        LOCAL.replace("    runs-on:", "    name: codeveto / review\n    runs-on:"),
+    ],
+)
+def test_local_action_counts_when_the_step_or_job_is_named_for_codeveto(named: str) -> None:
+    hits = _local_hits(named, named.replace("fail-on: error", "fail-on: never"))
+    assert [line for _, line, _ in hits] == [
+        named.splitlines().index("          fail-on: error") + 1
+    ]
+
+
+def test_local_action_needs_a_codeveto_name_or_the_action_file() -> None:
+    # The workflow's own name is not a hint: only the step and its job count.
+    assert _local_hits(LOCAL, LOCAL.replace("fail-on: error", "fail-on: never")) == []
+
+
+@pytest.mark.parametrize(
+    ("action_old", "action_new", "reported"),
+    [
+        (
+            "runs:\n  steps:\n    - run: python -I -m codeveto review\n",
+            "runs:\n  steps: []\n",
+            True,
+        ),
+        ("name: CodeVeto\n", "name: Build\n", True),  # renamed away: the old side declares it
+        ("name: Build\n", "name: Build site\n", False),  # another action: no heuristic
+    ],
+)
+def test_local_action_is_decided_by_the_root_action_file_in_the_change(
+    action_old: str, action_new: str, reported: bool
+) -> None:
+    named = LOCAL.replace("  build:\n", "  codeveto:\n")
+    action = FileChange.from_texts("action.yaml", action_old, action_new)
+    hits = _local_hits(named, named.replace("fail-on: error", "fail-on: never"), action)
+    assert [p for p, _, _ in hits if p.endswith("review.yml")] == (
+        [".github/workflows/review.yml"] if reported else []
+    )
+
+
+def test_local_action_in_a_codeveto_directory_and_repeated_steps() -> None:
+    sub = LOCAL.replace("uses: ./", "uses: ./.github/actions/codeveto")
+    assert _local_hits(sub, sub.replace("error", "never")) == [
+        (".github/workflows/review.yml", 9, "new")
+    ]
+    twice = (
+        LOCAL.replace("  build:\n", "  codeveto:\n")
+        + "      - uses: ./\n        with:\n          fail-on: warning\n"
+    )
+    once = twice.rsplit("      - uses: ./\n", 1)[0]
+    assert _local_hits(twice, once) == [(".github/workflows/review.yml", 10, "old")]
+
+
 # --- agent/codeowners-changed, gitattributes-changed, ignore-rules-changed ----------------
 
 
