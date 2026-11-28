@@ -6,6 +6,7 @@ import contextlib
 import random
 import re
 import signal
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -664,7 +665,7 @@ BASE = "def f(x):\n    return x\n"
 @pytest.mark.parametrize(
     ("old", "new", "fires"),
     [
-        (BASE, BASE + "type Num = int | float\n", False),
+        (BASE, BASE + "type Num = int | float\n", sys.version_info < (3, 12)),  # 3.12 syntax
         (BASE, BASE + "def (:\n", True),
         (BASE, BASE + "return 5\n", True),
         (BASE, BASE + "await f(1)\n", True),
