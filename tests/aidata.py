@@ -106,7 +106,7 @@ def changeset(
     )
 
 
-def finding(packet: Packet, side: str, line: int, **overrides: Any) -> dict[str, Any]:
+def finding(packet: Packet, side: str, line: int, /, **overrides: Any) -> dict[str, Any]:
     """A valid finding for ``(side, line)`` of ``packet`` (override any field)."""
     item = {
         "packet_id": packet.packet_id,
