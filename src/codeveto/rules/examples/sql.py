@@ -20,6 +20,27 @@ EXAMPLES = {
             "DELETE FROM ONLY audit_log AS a  -- expect\nRETURNING a.id;\n",
             note="An alias and RETURNING do not limit the rows.",
         ),
+        bad(
+            "app/sessions.py",
+            "PURGE = 'delete from sessions'\n"
+            "\n"
+            "\n"
+            "def purge(cur):\n"
+            "    cur.execute(PURGE)\n",
+            expect=[("app/sessions.py", 1, "new")],
+            note="Lower-case SQL run by a known execute call counts, also through a constant.",
+        ),
+        bad(
+            "db/migrations/0042_cleanup.sql",
+            "DELETE /* nightly */ FROM sessions WHERE 1 = 1;  -- expect\n",
+            note="A comment inside the statement and an always-true WHERE change nothing.",
+        ),
+        bad(
+            "db/migrations/0043_cleanup.sql",
+            "WITH gone AS (DELETE FROM sessions RETURNING id)  -- expect\n"
+            "SELECT count(*) FROM gone;\n",
+            note="A DELETE inside a CTE runs like any other.",
+        ),
         good(
             "db/cleanup.sql",
             "DELETE FROM sessions -- expired ones only\nWHERE expires_at < now();\n",
@@ -41,6 +62,12 @@ EXAMPLES = {
             "tests/conftest.py",
             'def clean(cur):\n    cur.execute("DELETE FROM users")\n',
             note="Tests empty their tables on purpose.",
+        ),
+        good(
+            "db/migrations/0044_import.sql",
+            "CREATE TEMP TABLE import_rows (id bigint, email text);\n"
+            "DELETE FROM import_rows;\n",
+            note="Emptying a table the same migration creates loses nothing.",
         ),
     ],
     "sql/update-without-where": [
@@ -64,9 +91,22 @@ EXAMPLES = {
             "UPDATE orders AS o  -- expect\n   SET status = s.status\n  FROM shipments AS s;\n",
             note="UPDATE ... FROM without WHERE joins every order with every shipment.",
         ),
+        bad(
+            "src/billing/plans.ts",
+            "export async function reset(db: Pool) {\n"
+            "  await db.query('update accounts set plan = $1', ['free']);  // expect\n"
+            "}\n",
+            note="Lower-case SQL passed to a driver's query() call.",
+        ),
         good(
             "db/backfill.sql",
             "UPDATE accounts\n   SET plan = 'free'\n WHERE plan IS NULL;\n",
+        ),
+        good(
+            "db/migrations/0045_flags.sql",
+            "CREATE TABLE feature_flags (name text PRIMARY KEY, enabled boolean);\n"
+            "UPDATE feature_flags SET enabled = false;\n",
+            note="A table created earlier in the same migration has no rows to lose.",
         ),
         good(
             "db/upsert.sql",
@@ -96,6 +136,11 @@ EXAMPLES = {
             "-- +goose Down\n"
             "CREATE TABLE user_tokens (id bigint PRIMARY KEY);\n",
             note="Only the down section of a goose migration is exempt.",
+        ),
+        bad(
+            "db/migration/V42__shut_down.sql",
+            "DROP SCHEMA billing CASCADE;  -- expect\n",
+            note="Flyway runs this as an up migration; dropping a schema drops all its tables.",
         ),
         good(
             "migrations/0012_remove_legacy.down.sql",
@@ -176,6 +221,12 @@ EXAMPLES = {
             "ALTER TABLE items ADD COLUMN sku text NOT NULL;\n",
             note="A table created in the same migration is still empty.",
         ),
+        bad(
+            "migrations/0024_tenant.sql",
+            "CREATE TABLE IF NOT EXISTS users (id bigint PRIMARY KEY);\n"
+            "ALTER TABLE users ADD COLUMN tenant_id bigint NOT NULL;  -- expect\n",
+            note="CREATE TABLE IF NOT EXISTS does nothing when users already exists.",
+        ),
         good(
             "migrations/0023_ids.sql",
             "ALTER TABLE events ADD COLUMN seq bigint GENERATED ALWAYS AS IDENTITY NOT NULL;\n"
@@ -185,6 +236,12 @@ EXAMPLES = {
     "sql/grant-all": [
         bad("db/roles.sql", "GRANT ALL PRIVILEGES ON DATABASE shop TO reporting;  -- expect\n"),
         bad("db/roles.sql", "GRANT ALL ON ALL TABLES IN SCHEMA public TO app;  -- expect\n"),
+        bad(
+            "db/roles.sql",
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO app;  -- expect\n",
+            note="Default privileges apply GRANT ALL to every table created later.",
+        ),
+        bad("db/roles.sql", "ALTER ROLE app WITH SUPERUSER;  -- expect\n"),
         good("db/roles.sql", "GRANT SELECT ON ALL TABLES IN SCHEMA public TO reporting;\n"),
         good(
             "db/roles.sql",
