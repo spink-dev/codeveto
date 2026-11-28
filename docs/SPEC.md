@@ -131,8 +131,8 @@ A frozen table (written in A3, before any pack) maps path patterns, extensions a
 | Class | Detection | May suppress |
 | --- | --- | --- |
 | `source` | default for code languages | — |
-| `test` | `test_*.py`, `*_test.py`, `conftest.py`, `tests/`, `*_test.go`, `*.test.*`, `*.spec.*`, `__tests__/`, `src/test/`; in-file regions: Rust `#[cfg(test)]`, Go `func Test` | style and language bug-pattern rules that opt in |
-| `workflow` | `.github/workflows/*.y*ml`, `.forgejo/workflows/`, `.gitea/workflows/`, `action.y*ml` | — |
+| `test` | `test_*.py`, `*_test.py`, `conftest.py`, `tests/`, `test/`, `*_test.go`, `*.test.*`, `*.spec.*`, `__tests__/`, `src/test/`; in-file regions: Rust `#[cfg(test)]`, Go `func Test` | style and language bug-pattern rules that opt in |
+| `workflow` | `.github/workflows/*.y*ml`, `.forgejo/workflows/*.y*ml`, `.gitea/workflows/*.y*ml`, `action.y*ml` | — |
 | `manifest` / `lockfile` | package.json, pyproject.toml, requirements*.txt, Pipfile, Cargo.toml, go.mod, Gemfile, composer.json / package-lock.json, yarn.lock, pnpm-lock.yaml, uv.lock, poetry.lock, Cargo.lock, go.sum, Gemfile.lock, composer.lock | — |
 | `docs` | `*.md`, `*.rst`, `*.txt`, `docs/` | language bug-pattern rules |
 | `generated` / `vendored` / `minified` | built-in path patterns only (`vendor/`, `third_party/`, `node_modules/`, `dist/`, `*.min.js`, `*_pb2.py`, `*.pb.go`) plus trusted config | hygiene and language bug-pattern rules |
@@ -144,7 +144,7 @@ secrets, security, agent, ci and deps always run on every text file regardless o
 
 ### 5.5 Lexers (`lexers.py`)
 
-Output spans: `StringSpan(kind: plain|raw|template|fstring|tstring|heredoc, start, end, interpolations=[spans])`, `CommentSpan(kind)`. Families: Python (version-independent hand lexer; identical output on 3.11 and 3.14, asserted in CI), C-family (JS/TS incl. regex literals and JSX text, template literals with nested interpolations, Go raw strings, Rust raw strings and lifetimes, Java/Kotlin text blocks and templates), shell and Dockerfile (quotes, heredocs), hash-comment formats, SQL, Vue/Svelte `<script>` extraction with offsets preserved. Any desync or unterminated construct makes coverage `partial`; the lexer never masks silently.
+Output spans: `StringSpan(kind: plain|raw|template|fstring|tstring|heredoc, start, end, interpolations=[spans])`, `CommentSpan(kind)`. Families: Python (version-independent hand lexer; identical output on 3.11 and 3.14, asserted in CI), C-family (JS/TS incl. regex literals and JSX text, template literals with nested interpolations, Go raw strings, Rust raw strings and lifetimes, Java/Kotlin text blocks and templates), shell and Dockerfile (quotes, heredocs), hash-comment formats, SQL, Vue/Svelte `<script>` extraction with offsets preserved. Any desync or unterminated construct makes coverage `partial`; the lexer never masks silently. JS/TS regex literals are spans (kind `regex`) and are masked like strings. Source the lexer cannot read the way the compiler does is `partial`: a Python encoding cookie other than an ASCII-compatible one (utf-8, latin-1, ascii and the like), and Java/Kotlin `\uXXXX` escapes outside strings and comments, or ones that decode to a quote, line break, `*`, `/` or `\`. A leading U+FEFF is treated as whitespace by the lexers and stripped before the `python_ast`, `json`, `toml` and `yaml` helpers parse; line numbers are unchanged.
 
 ### 5.6 Engine, verdict, fingerprints
 
@@ -382,7 +382,9 @@ on:
   pull_request_target:
   merge_group:
 permissions: {}
-concurrency: { group: codeveto-${{ github.event.pull_request.number || github.ref }}, cancel-in-progress: true }
+concurrency:   # block style: ${{ }} is not valid inside a { } flow mapping
+  group: codeveto-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   review:
     name: codeveto / review
