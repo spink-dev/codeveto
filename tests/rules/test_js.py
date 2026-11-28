@@ -190,3 +190,20 @@ def test_var_declaration_skips_declaration_files() -> None:
 def test_long_line_is_scanned_in_windows() -> None:
     text = "const s = [" + "1, " * 3000 + "a == b];\n"
     assert _hits("src/a.js", text, "js/loose-equality") == [1]
+
+
+def test_var_in_an_es5_style_file_is_reported_once() -> None:
+    # Precision audit: compiled ES5 in node_modules gave one note per var (11 per 1,000 lines).
+    es5 = "".join(f"var a{i} = require('m{i}');\n" for i in range(40)) + "module.exports = a0;\n"
+    assert _hits("lib/index.js", es5, "js/var-declaration") == [1]
+    changeset = example_changeset(good("lib/index.js", es5))
+    result = review(changeset, registry=REGISTRY, policy=DefaultPolicy(all_rules=True))
+    [found] = [f for f in result.findings if f.rule == "js/var-declaration"]
+    assert (
+        found.message == "var declarations in a file without let or const (39 more changed lines)"
+    )
+
+
+def test_var_next_to_let_or_const_is_reported_on_each_line() -> None:
+    text = "const a = 1;\nvar b = 2;\nfunction f() {\n  var c = 3;\n  return c;\n}\n"
+    assert _hits("src/a.js", text, "js/var-declaration") == [2, 4]

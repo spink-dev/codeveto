@@ -12,6 +12,7 @@ also check their statement shape.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Iterator
 
@@ -690,6 +691,7 @@ def explicit_any(ctx: FileContext) -> Iterator[Hit]:
 # --- var-declaration ----------------------------------------------------------------
 
 _VAR = re.compile(r"(?<![\w$.])var\s{1,16}[\w$\[{]")
+_BLOCK_SCOPED = re.compile(r"(?<![\w$.])(?:let|const)\s{1,16}[\w$\[{]")
 _DECLARE = re.compile(r"(?<![\w$.])declare(?![\w$])")
 
 
@@ -720,7 +722,9 @@ def _declare_lines(ctx: FileContext) -> frozenset[int]:
     scope="line",
     rationale=(
         "var is function-scoped and hoisted, so it leaks out of blocks and loops; let and "
-        "const are block-scoped and catch use before declaration."
+        "const are block-scoped and catch use before declaration. A file that declares "
+        "nothing with let or const (ES5 style, often compiled output) is reported once, not "
+        "on every line: 11 per 1,000 lines of node_modules were such files."
     ),
     hint="Use const, or let when the variable is reassigned.",
     tags={"js", "style"},
@@ -730,11 +734,17 @@ def var_declaration(ctx: FileContext) -> Iterator[Hit]:
 
     Ambient declarations are not hits: ``declare var``, ``var`` inside
     ``declare global { ... }`` or ``declare module`` blocks, and ``.d.ts``
-    files, where ``var`` is the only way to declare a global.
+    files, where ``var`` is the only way to declare a global. In a file
+    without any ``let`` or ``const`` declaration only the first changed
+    ``var`` is reported, with the count of the others.
     """
-    if not ctx.added_lines or ctx.path.endswith((".d.ts", ".d.mts", ".d.cts")):
+    if not ctx.added_lines or ctx.path.endswith(_DECLARATION_FILES):
         return
+    lines = _masked_lines(ctx)
     ambient: frozenset[int] | None = None
+    modern: bool | None = None
+    first: Hit | None = None
+    more: set[int] = set()
     for number, text in _changed_masked(ctx):
         for match in _VAR.finditer(text):
             if _DECLARE.search(text[: match.start()]):
@@ -743,4 +753,17 @@ def var_declaration(ctx: FileContext) -> Iterator[Hit]:
                 ambient = _declare_lines(ctx)
             if number in ambient:
                 continue
-            yield Hit(number, column=text.column(match.start()), evidence="var")
+            hit = Hit(number, column=text.column(match.start()), evidence="var")
+            if modern is None:
+                modern = any(_BLOCK_SCOPED.search(line) for line in lines)
+            if modern:
+                yield hit
+            elif first is None:
+                first = hit
+            elif number != first.line:
+                more.add(number)
+    if first is not None:
+        message = "var declarations in a file without let or const"
+        if more:
+            message += f" ({len(more)} more changed line{'s' if len(more) > 1 else ''})"
+        yield dataclasses.replace(first, message=message)
