@@ -108,3 +108,53 @@ C1 tests use a fake provider and recorded fixtures (no network in CI) and follow
 | --- | --- | --- |
 | E1 | README, CONTRIBUTING, SECURITY, CHANGELOG 0.1.0 (done) | Light |
 | E2 | End-to-end verification and visual review (done: wheel install and every command, JSON/SARIF schemas, MCP, hooks, init, twine check, site pages in both themes and on mobile, self-review, CI green on Linux 3.11–3.15, macOS and Windows) | orchestrator |
+
+## Phase F: popular languages (0.2.0, SPEC 14)
+
+Same worker rules as phase B. Corpora live outside the repository in the orchestrator's scratchpad (`corpora/<lang>/<project>`), read only as data. Workers never regenerate `site/src/data/` (the orchestrator does after each merge).
+
+| # | Task | Tier | Depends |
+| --- | --- | --- | --- |
+| F0 | Real-code corpora: shallow clones per language, manifest with commit IDs and sizes (≤ 2 GB) | Light | — |
+| F1 | Language table: IDs, extensions, names, shebangs, test/generated/vendored/manifest/lockfile patterns (SPEC 14.1) | Careful | — |
+| F2a | Lexers: C, C++, Objective-C, C#, Swift, Dart, Scala, Groovy, PHP (SPEC 14.2) | Heavy | F1, F0 |
+| F2b | Lexers: Ruby, Perl, Lua, R, Elixir, PowerShell, HCL (SPEC 14.2) | Heavy | F1, F0 |
+| F3a | Packs `java`, `kotlin` | Medium | F2a |
+| F3b | Pack `csharp` | Medium | F2a |
+| F3c | Pack `cpp` (C, C++, Objective-C) | Medium | F2a |
+| F3d | Pack `php` | Medium | F2a |
+| F3e | Pack `ruby` | Medium | F2b |
+| F3f | Packs `swift`, `scala`, `perl`, `elixir` | Medium | F2a, F2b |
+| F3g | Packs `groovy` (Jenkins), `powershell` | Medium | F2a, F2b |
+| F3h | Packs `terraform`, `k8s` | Careful | F2b |
+| F4a | `security` for the new languages, `security/xml-external-entities` | Careful | F2a, F2b |
+| F4b | `tests` and `hygiene` for the new languages | Medium | F2a, F2b |
+| F4c | `deps` for the new ecosystems | Careful | F1 |
+| F4d | `agent/suppression-added` syntaxes; directive and Unicode coverage of the new comment spans | Medium | F2a, F2b |
+| F5 | Precision audit of every new language (`docs/precision.md` section, partial rates, benchmark) | Heavy | F3, F4 |
+| F6 | Website, docs, README, SPEC 6.5 and CHANGELOG draft for the languages | Medium | F5 |
+| F7 | Release 0.2.0 | orchestrator | F6 |
+
+### Phase F catalogue (E error, W warning, N note)
+
+Severities are ceilings; a worker may lower one with a stated reason, never raise it.
+
+- **java**: `string-reference-equality` E (`==`/`!=` with a string literal operand), `empty-catch` W, `equals-without-hashcode` W, `print-stack-trace` N, `system-exit` N (outside `main`).
+- **kotlin**: `todo-call` E (`TODO(` outside tests), `global-scope` W, `run-blocking` W (outside tests and `main`), `empty-catch` W, `not-null-assertion` N.
+- **csharp**: `async-void` W (not event handlers), `blocking-wait` W (`.Wait()`, `.GetAwaiter().GetResult()`, `.Result` on an awaitable call), `empty-catch` W, `lock-on-this` W (`lock(this)`, `lock(typeof(...))`, a string), `not-implemented` N.
+- **cpp**: `gets` E, `memset-swapped-args` E (`memset(p, v, 0)`), `format-string` E (printf-family or `NSLog` whose format is a bare variable), `unsafe-string-function` W (`strcpy`, `strcat`, `sprintf`, `vsprintf`, `scanf("%s")` without width), `using-namespace-in-header` W, `alloca` N.
+- **php**: `preg-replace-eval` E (`/e`), `extract-superglobal` E, `include-from-input` E (superglobal in an include/require path), `removed-mysql-api` E (`mysql_*`), `debug-output` W (`var_dump`, `print_r`, `dd(`, `dump(`), `error-suppression` N (`@` before a call).
+- **ruby**: `debugger` E (`binding.pry`, `binding.irb`, `byebug`, `debugger`), `dynamic-send` E (`send`/`public_send`/`constantize`/`const_get` on `params`), `kernel-open` E (`open`/`Kernel.open` on `params` or a string starting with `|`, W for other variables), `permit-all` W (`params.permit!`), `rescue-exception` W.
+- **swift**: `force-try` W (outside tests), `ats-disabled` W (`NSAllowsArbitraryLoads` true in an `Info.plist`).
+- **scala**: `await-result` W (outside tests), `option-get` N.
+- **perl**: `two-arg-open` W, `no-strict` N (a new script or module without `use strict` or an implying pragma or module).
+- **elixir**: `string-to-atom` W (E on `params`), `io-inspect` N (outside tests).
+- **groovy**: `jenkins-shell-interpolation` E (a double-quoted `sh`/`bat`/`powershell` step interpolating `params.*`; W for other interpolation of `env.*` or untrusted values), `jenkins-credential-interpolation` E (a credential variable bound by `withCredentials` interpolated into a double-quoted step).
+- **powershell**: `invoke-expression` E (`Invoke-Expression`/`iex` on a non-literal), `download-execute` E (a download piped or passed into `iex`), `execution-policy-bypass` W, `plaintext-secure-string` W (`ConvertTo-SecureString -AsPlainText` with a literal).
+- **terraform**: `public-bucket-acl` E, `open-admin-ingress` E (`0.0.0.0/0` or `::/0` to 22, 3389 or all ports), `open-ingress` W (other ports), `public-database` E (`publicly_accessible = true`), `iam-wildcard` E (action `*` on resource `*`), `unencrypted-storage` W, `unpinned-module` W.
+- **k8s**: `privileged-container` E, `host-namespace` E (`hostNetwork`/`hostPID`/`hostIPC`), `cluster-admin-binding` E (non-system subject), `privilege-escalation` W, `run-as-root` W, `host-path-volume` W, `added-capabilities` W (`SYS_ADMIN`, `NET_ADMIN`, `ALL`), `latest-image` W (`:latest` or untagged, never a digest).
+- **security** (existing IDs, new languages): injection (`sql-interpolation`, `shell-injection`), `eval` (PHP, Ruby, Perl, Lua `load`/`loadstring`, R `eval(parse(text=))`, Elixir `Code.eval_string`, PowerShell, Groovy `Eval`/`GroovyShell`), `unsafe-deserialization` (BinaryFormatter and friends E, PHP `unserialize` on input E, Ruby `Marshal.load` E, `YAML.load` W, Elixir `binary_to_term` without `:safe` E, `XMLDecoder` E, Json.NET `TypeNameHandling` other than `None` W), `tls-verification-disabled` (C# callbacks returning true, Swift trust-all delegates, Dart `badCertificateCallback`, PHP `CURLOPT_SSL_VERIFYPEER` false, Ruby `VERIFY_NONE`, PowerShell callbacks and `-SkipCertificateCheck`), `weak-hash`, `insecure-random`, `xss-sink` (Ruby `html_safe`/`raw`, PHP echo of a superglobal, C# `Html.Raw`), `csrf-disabled`, `insecure-cookie`, `permissive-cors`, `debug-enabled`, `jwt-verification-disabled`, `request-path-traversal`, `archive-extraction`, `insecure-tempfile`, `world-writable`; new `xml-external-entities` W (Java parser factories without `disallow-doctype-decl`, C# `DtdProcessing.Parse`/an `XmlResolver`, PHP `LIBXML_NOENT`, lxml `resolve_entities=True`).
+- **tests**: `focused-test` (RSpec `fit`/`fdescribe`/`focus: true`, Dart `solo: true`, Spock `@IgnoreRest`), `skipped-test` (JUnit `@Disabled`/`@Ignore`, NUnit/MSTest `[Ignore]`, xUnit `Skip =`, RSpec `xit`/`skip`/`pending`, Minitest `skip`, PHPUnit `markTestSkipped`, `XCTSkip`, Dart `skip:`, ExUnit `@tag :skip`, Pester `-Skip`, busted `pending`, testthat `skip(`, ScalaTest `ignore`, GoogleTest `DISABLED_`), `assertion-removed`, `tautological-assertion`, `sleep-in-test`, `test-deleted`, `untested-change` and `test-env-branch` for every new language.
+- **hygiene**: `blanket-suppression` and `quality-gate-weakened` for the new linters and compilers (`@SuppressWarnings("all")`, `#pragma warning disable` without codes, `# rubocop:disable all`, `phpcs:ignoreFile`, `swiftlint:disable all`, `ignore_for_file`, `TreatWarningsAsErrors` off, `-Werror` removed, PHPStan level lowered, RuboCop cops disabled), `commented-out-code` for the new comment syntaxes.
+- **agent**: `suppression-added` learns `@SuppressWarnings`, `@Suppress`, `NOLINT`/`NOLINTNEXTLINE`, `#pragma warning disable`, `[SuppressMessage(`, `rubocop:disable`, `phpcs:ignore`, `@phpstan-ignore`, `@psalm-suppress`, `swiftlint:disable`, Dart `ignore:`/`ignore_for_file:`, Perl `## no critic`, `credo:disable`, `# nolint`, PSScriptAnalyzer `SuppressMessageAttribute`, `tfsec:ignore`, `checkov:skip`, `trivy:ignore`, `codenarc-disable`, `scalastyle:off`, `@nowarn`.
+- **deps**: `registry-override`, `insecure-registry` (http repositories, `secure-http: false`, `allowInsecureProtocol`), `url-dependency` (git sources without a pinned ref), `install-script-added` (Composer script hooks, gemspec `extensions`), `lockfile-mismatch`, `lockfile-source-changed`, `unpinned-version` (`+`, `latest.release`, open ranges, `*`, `dev-master`, `any`), `new-dependency` for Maven, Gradle, NuGet, Composer, Bundler, SwiftPM, CocoaPods, pub, Mix, CPAN, R, LuaRocks and Terraform providers and modules.
