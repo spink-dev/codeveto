@@ -729,14 +729,28 @@ def test_public_names_exist() -> None:
 # --- Additions for the engine (A3b) ----------------------------------------------
 
 
-def test_changed_lines_skip_long_lines_on_both_sides() -> None:
-    long_line = "x" * (base.MAX_LINE_CHARS + 1)
+def test_changed_lines_window_long_lines_on_both_sides() -> None:
+    size, overlap = base.MAX_LINE_CHARS, base.LINE_WINDOW_OVERLAP
+    long_line = "".join(chr(97 + i % 26) for i in range(2 * size))
     ctx = _ctx(f"keep\nold\n{long_line}\n", f"keep\nnew\n{long_line}y\nok\n")
-    assert list(ctx.changed_lines()) == [(2, "new"), (4, "ok")]
-    assert list(ctx.changed_lines(Side.OLD)) == [(2, "old")]
+    new = list(ctx.changed_lines())
+    assert [n for n, _ in new] == [2, 3, 3, 3, 4]
+    windows = [t for n, t in new if n == 3]
+    assert [w.offset for w in windows] == [0, size - overlap, 2 * (size - overlap)]
+    assert all(len(w) <= size for w in windows)
+    assert "".join(w[: size - overlap] for w in windows[:-1]) + windows[-1] == long_line + "y"
+    assert windows[1].column(0) == size - overlap + 1 and not windows[1].at_line_start
+    assert [n for n, _ in ctx.changed_lines(Side.OLD)] == [2, 3, 3, 3]
     assert ctx.long_lines == (3,)
-    exact = "x" * base.MAX_LINE_CHARS
-    assert list(_ctx(None, exact + "\n").changed_lines()) == [(1, exact)]
+    exact = "x" * size
+    [(number, text)] = list(_ctx(None, exact + "\n").changed_lines())
+    assert (number, text, text.offset, text.at_line_start, text.at_line_end) == (
+        1,
+        exact,
+        0,
+        True,
+        True,
+    )
 
 
 def test_rule_kinds_default_to_text() -> None:

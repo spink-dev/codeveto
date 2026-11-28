@@ -13,9 +13,9 @@ end of the line, so a multi-line secret redacts each of its lines.
 
 A rule that cannot fully check a file raises :class:`PartialCoverage`; the
 engine keeps the hits yielded before it and marks the file ``partial``.
-Lines longer than :data:`MAX_LINE_CHARS` are not handed to line regexes:
-iterate :meth:`FileContext.changed_lines`, which leaves them out (the engine
-marks such files ``partial``).
+Line regexes see at most :data:`MAX_LINE_CHARS` characters at a time:
+:meth:`FileContext.changed_lines` hands a longer line over as overlapping
+windows (:class:`LineText` carries each window's offset in the real line).
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ from codeveto.statements import Statement
 from codeveto.yamlish import YamlError, YamlResult
 
 __all__ = [
+    "LINE_WINDOW_OVERLAP",
     "MAX_LINE_CHARS",
     "NON_WAIVABLE_RULES",
     "REGISTRY",
@@ -62,6 +63,7 @@ __all__ = [
     "FileContext",
     "FileRule",
     "Hit",
+    "LineText",
     "PartialCoverage",
     "RedactSpan",
     "Registry",
@@ -71,13 +73,65 @@ __all__ = [
     "Severity",
     "bad",
     "good",
+    "line_windows",
     "rule",
 ]
 
 RULE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*")
 
 MAX_LINE_CHARS = 4000
-"""Longest line handed to line regexes (SPEC 5.3); longer changed lines make coverage partial."""
+"""Longest text handed to line regexes at once (SPEC 5.3); longer lines come as windows."""
+
+LINE_WINDOW_OVERLAP = 256
+"""Characters two consecutive windows of a long line share (SPEC 5.3)."""
+
+
+class LineText(str):
+    """One changed line, or one window of a line over :data:`MAX_LINE_CHARS`.
+
+    It is the text itself (a ``str``) plus where it sits in the real line:
+    ``offset`` is the 0-based index of its first character there and
+    ``line_length`` the real line's length. Report columns with
+    :meth:`column`; check :attr:`at_line_start` / :attr:`at_line_end` before
+    treating the window's ends as the line's (``^``, ``$``, ``startswith``).
+    """
+
+    offset: int
+    line_length: int
+
+    def __new__(cls, text: str, offset: int = 0, line_length: int | None = None) -> LineText:
+        value = super().__new__(cls, text)
+        value.offset = offset
+        value.line_length = len(text) + offset if line_length is None else line_length
+        return value
+
+    def column(self, index: int) -> int:
+        """1-based column in the real line of ``self[index]``."""
+        return self.offset + index + 1
+
+    @property
+    def at_line_start(self) -> bool:
+        return self.offset == 0
+
+    @property
+    def at_line_end(self) -> bool:
+        return self.offset + len(self) == self.line_length
+
+
+def line_windows(text: str) -> Iterator[LineText]:
+    """``text`` whole, or as overlapping :data:`MAX_LINE_CHARS` windows when longer."""
+    size = len(text)
+    if size <= MAX_LINE_CHARS:
+        yield LineText(text, 0, size)
+        return
+    step = MAX_LINE_CHARS - LINE_WINDOW_OVERLAP
+    start = 0
+    while True:
+        yield LineText(text[start : start + MAX_LINE_CHARS], start, size)
+        if start + MAX_LINE_CHARS >= size:
+            return
+        start += step
+
 
 NON_WAIVABLE_RULES: frozenset[str] = frozenset(
     {
@@ -571,25 +625,27 @@ class FileContext:
         """Is new-side ``line`` inside an in-file test region?"""
         return any(start <= line <= end for start, end in self.test_regions)
 
-    def changed_lines(self, side: Side | str = Side.NEW) -> Iterator[tuple[int, str]]:
+    def changed_lines(self, side: Side | str = Side.NEW) -> Iterator[tuple[int, LineText]]:
         """``(number, text)`` of each changed line on ``side``, in line order.
 
-        New side: ``added_lines``; old side: ``removed_lines``. Lines longer
-        than :data:`MAX_LINE_CHARS` are left out; line regexes must only see
-        lines from here (the engine marks a file with such lines ``partial``).
+        New side: ``added_lines``; old side: ``removed_lines``. A line longer
+        than :data:`MAX_LINE_CHARS` comes as several pairs with the same
+        number, one per overlapping window (:data:`LINE_WINDOW_OVERLAP`
+        characters shared); ``text.column(i)`` maps an index back to the real
+        column. The engine reports one finding per rule and line, so a match
+        inside an overlap counts once.
         """
         side = Side(side)
         lines = self.lines if side is Side.NEW else self.old_lines
         changed = self.added_lines if side is Side.NEW else self.removed_lines
         for number in sorted(changed):
             if number <= len(lines):
-                text = lines[number - 1]
-                if len(text) <= MAX_LINE_CHARS:
-                    yield number, text
+                for window in line_windows(lines[number - 1]):
+                    yield number, window
 
     @cached_property
     def long_lines(self) -> tuple[int, ...]:
-        """New-side changed lines longer than :data:`MAX_LINE_CHARS`, sorted."""
+        """New-side changed lines longer than :data:`MAX_LINE_CHARS` (scanned as windows)."""
         lines = self.lines
         return tuple(
             n
@@ -730,6 +786,15 @@ class Registry:
     def get(self, rule_id: str) -> Rule | None:
         return self._rules.get(rule_id)
 
+    def ids(self) -> frozenset[str]:
+        """Every registered ID."""
+        return frozenset(self._rules)
+
+    def discard(self, rule_ids: Iterable[str]) -> None:
+        """Remove these IDs (pack discovery rolls a failed pack back with it)."""
+        for rule_id in rule_ids:
+            self._rules.pop(rule_id, None)
+
     def all(self) -> tuple[Rule, ...]:
         """Every rule, sorted by ID."""
         return tuple(self._rules[k] for k in sorted(self._rules))
@@ -833,6 +898,8 @@ class Example:
     files: Mapping[str, Change]
     expect: tuple[ExpectEntry, ...] = ()
     note: str = ""
+    min_python: tuple[int, int] | None = None
+    """A bad example whose hits need this Python or newer (older ones expect none)."""
 
     def __post_init__(self) -> None:
         if self.kind not in ("bad", "good"):
@@ -871,6 +938,12 @@ class Example:
             raise ValueError("a bad Example needs at least one expected hit")
         if self.kind == "good" and self.expect:
             raise ValueError("a good Example cannot expect hits")
+        if self.min_python is not None and (
+            not isinstance(self.min_python, tuple)
+            or len(self.min_python) != 2
+            or not all(_is_int(v) for v in self.min_python)
+        ):
+            raise ValueError("Example.min_python must be a (major, minor) tuple")
 
 
 # An expectation marker closes a line. "# expect", "// expect" and "-- expect"
@@ -909,12 +982,14 @@ def bad(
     old: str | None = None,
     expect: Iterable[tuple[str, int | None, Side | str]] | None = None,
     note: str = "",
+    min_python: tuple[int, int] | None = None,
 ) -> Example:
     """A bad example for one file, with hits taken from inline expect markers.
 
     Markers in ``new`` expect new-side hits, markers in ``old`` old-side hits.
     Pass ``expect=`` instead of markers for file-level or unmarked hits; giving
-    both, or neither, raises ``ValueError``.
+    both, or neither, raises ``ValueError``. ``min_python`` marks hits that
+    only the given Python version or a newer one can produce.
     """
     new_text, new_marks = _strip_markers(new)
     old_text, old_marks = _strip_markers(old)
@@ -928,7 +1003,11 @@ def bad(
     elif not found:
         raise ValueError(f"bad example {path!r} has no expect marker and no expect=")
     return Example(
-        kind="bad", files={path: Change(old=old_text, new=new_text)}, expect=found, note=note
+        kind="bad",
+        files={path: Change(old=old_text, new=new_text)},
+        expect=found,
+        note=note,
+        min_python=min_python,
     )
 
 
