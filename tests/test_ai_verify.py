@@ -200,6 +200,42 @@ def test_url_in_text(packet: Packet, text: str) -> None:
         assert reasons(packet, finding(packet, "new", 3, **{field: value})) == ["url_in_text"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see _https://evil.example/x_",
+        "foo_https://evil.example/x",
+        "see _www.evil.example now",
+        "x _javascript:alert(1)",
+        "x javascript: alert(1)",
+        "load data:text/html,hi",
+        "[a][1] then [1]: //evil.example",
+        "see //evil.example/x",
+        "<https://evil.example>",
+        "https\N{FULLWIDTH COLON}//evil.example",
+        "ht\N{SOFT HYPHEN}tps://evil.example",
+        "s3://bucket/key is world readable",
+    ],
+)
+def test_links_after_any_boundary_are_rejected(packet: Packet, text: str) -> None:
+    """Review reproduction verify_attacks.py: GFM autolinks after ``_`` and friends."""
+    assert reasons(packet, finding(packet, "new", 3, explanation=text)) == ["url_in_text"]
+
+
+@pytest.mark.parametrize("field", ["title", "explanation", "suggestion"])
+@pytest.mark.parametrize(
+    "value", ["\N{ZERO WIDTH SPACE}", "\x01", " \t\n ", "\N{RIGHT-TO-LEFT OVERRIDE}\x7f"]
+)
+def test_bounds_are_checked_after_cleaning(packet: Packet, field: str, value: str) -> None:
+    assert reasons(packet, finding(packet, "new", 3, **{field: value})) == ["bounds"]
+
+
+def test_bounds_count_the_cleaned_text(packet: Packet) -> None:
+    padded = "x" + "\N{ZERO WIDTH SPACE}" * 200 + "y"  # 202 raw characters, "x y" when cleaned
+    [v], rejections = check(packet, finding(packet, "new", 3, title=padded))
+    assert rejections == [] and v.title == "x y"
+
+
 def test_urls_hidden_by_format_characters_are_found(packet: Packet) -> None:
     hidden = "See ht\N{ZERO WIDTH SPACE}tps:\N{SOFT HYPHEN}//example.invalid now."
     assert reasons(packet, finding(packet, "new", 3, explanation=hidden)) == ["url_in_text"]

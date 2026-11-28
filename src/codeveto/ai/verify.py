@@ -8,9 +8,10 @@ order; the first failure is its rejection reason:
 
 1. ``schema``: the finding fails the wire schema's finding object, its
    ``line`` is not an ``int`` (``type(x) is int``) or is below 1.
-2. ``bounds``: an empty or over-long ``title`` (120 characters),
-   ``explanation`` or ``suggestion`` (600); findings beyond the eighth of a
-   packet are rejected together as one ``bounds`` rejection.
+2. ``bounds``: after cleaning (control and format characters replaced,
+   whitespace collapsed, secrets redacted), an empty or over-long ``title``
+   (120 characters), ``explanation`` or ``suggestion`` (600); findings beyond
+   the eighth of a packet are rejected together as one ``bounds`` rejection.
 3. ``unknown_packet``: the finding names another packet than the response.
 4. ``path_mismatch``: the path is not the packet's path for that side.
 5. ``line_not_changed``: the line is not one of the packet's own changed
@@ -20,8 +21,11 @@ order; the first failure is its rejection reason:
 7. ``quote_mismatch``: after NFC normalization, removal of Cf characters and
    stripping ASCII spaces and tabs at both ends, the quote does not equal the
    **redacted** packet text of that line.
-8. ``url_in_text``: title, explanation or suggestion contains a URL, a
-   Markdown link or an image.
+8. ``url_in_text``: title, explanation or suggestion contains ``://``,
+   ``www.``, ``javascript:``, ``data:``/``mailto:``/``vbscript:`` URLs (after
+   any non-alphanumeric character, ``_`` included), a protocol-relative
+   ``//host.tld``, a Markdown link to a URL or path, an image or an HTML link,
+   also once format characters are removed and NFKC is applied.
 9. ``duplicate``: a verified finding already has the same ``(path, side,
    line, category)``.
 
@@ -74,12 +78,15 @@ REASONS: tuple[str, ...] = (
 
 _MIN_ALNUM = 3
 _URL = re.compile(
-    r"(?i)\b[a-z][a-z0-9+.\-]{1,30}://"  # any scheme://
-    r"|\bwww\.[a-z0-9\-]+\.[a-z]"  # www.example
-    r"|\b(?:mailto|javascript|data):\S"
+    r"://"  # any scheme, wherever it starts (a GFM autolink after "_" too)
+    r"|(?<![a-z0-9])www\."  # www. after anything but a letter or digit
+    r"|(?<![a-z0-9])javascript:"
+    r"|(?<![a-z0-9])(?:data|mailto|vbscript):\S"
+    r"|(?<![a-z0-9:/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+"  # protocol-relative //host.tld
     r"|!\["  # Markdown image
     r"|\]\(\s*(?:[a-z][a-z0-9+.\-]{0,30}:|/|#|\.{1,2}/)"  # Markdown link to a URL or path
-    r"|<\s*(?:a\s+href|img\s)"  # HTML link or image
+    r"|<\s*(?:a\s+href|img\s)",  # HTML link or image
+    re.IGNORECASE,
 )
 _UNSAFE = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 
@@ -148,6 +155,12 @@ def trivial(text: str) -> bool:
 def _without_cf(text: str) -> str:
     """``text`` without format characters (a URL split by zero-width characters shows)."""
     return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _has_link(text: str) -> bool:
+    """A URL, link or image in ``text``, also once format characters are gone and NFKC applied."""
+    bare = _without_cf(text)
+    return any(_URL.search(v) for v in (text, bare, unicodedata.normalize("NFKC", bare)))
 
 
 def _plain(text: str) -> str:
@@ -240,12 +253,16 @@ class Verifier:
         if type(line) is not int or line < 1:
             return reject("schema", "line must be an integer of at least 1")
         title, explanation, suggestion = item["title"], item["explanation"], item["suggestion"]
-        for name, value, cap in (
-            ("title", title, prompt.MAX_TITLE_CHARS),
-            ("explanation", explanation, prompt.MAX_EXPLANATION_CHARS),
-            ("suggestion", suggestion, prompt.MAX_SUGGESTION_CHARS),
+        cleaned = {
+            name: _clean(item[name], self.secrets)
+            for name in ("title", "explanation", "suggestion")
+        }
+        for name, cap in (
+            ("title", prompt.MAX_TITLE_CHARS),
+            ("explanation", prompt.MAX_EXPLANATION_CHARS),
+            ("suggestion", prompt.MAX_SUGGESTION_CHARS),
         ):
-            if not value.strip() or len(value) > cap:
+            if not 1 <= len(cleaned[name]) <= cap:
                 return reject("bounds", f"{name} must have 1 to {cap} characters")
         if item["packet_id"] != pid:
             return reject("unknown_packet", "names a different packet")
@@ -259,8 +276,7 @@ class Verifier:
             return reject("trivial_anchor", f"{side} line {line} has too little content to cite")
         if normalize_quote(item["quote"]) != normalize_quote(text):
             return reject("quote_mismatch", f"the quote does not match {side} line {line}")
-        prose = (title, explanation, suggestion)
-        if any(_URL.search(v) or _URL.search(_without_cf(v)) for v in prose):
+        if any(_has_link(v) for v in (title, explanation, suggestion)):
             return reject("url_in_text", "the text contains a URL, link or image")
         category = item["category"]
         key = (packet.path, side, line, category)
@@ -277,9 +293,9 @@ class Verifier:
             text=text,
             category=category,
             severity=item["severity"],
-            title=_clean(title, self.secrets),
-            explanation=_clean(explanation, self.secrets),
-            suggestion=_clean(suggestion, self.secrets),
+            title=cleaned["title"],
+            explanation=cleaned["explanation"],
+            suggestion=cleaned["suggestion"],
         )
 
     def response(
