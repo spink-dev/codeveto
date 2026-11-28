@@ -19,13 +19,13 @@ Supported events (SPEC 10.4, 10.5):
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from codeveto import jsonsafe
 from codeveto.publish import PublishError
 from codeveto.publish.http import validate_base_url
 
@@ -71,7 +71,9 @@ def _constant(name: str) -> Any:
 def strict_json(raw: bytes, *, what: str) -> Any:
     """Parse ``raw`` as strict JSON: UTF-8, no duplicate keys, no ``NaN``/``Infinity``."""
     try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_constant)
+        return jsonsafe.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_constant
+        )
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise PublishError(f"{what} is not strict JSON") from exc
 

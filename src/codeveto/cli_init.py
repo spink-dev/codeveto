@@ -23,7 +23,6 @@ atomically. Exit 0 on success, 2 otherwise.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import tempfile
@@ -35,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from codeveto import __version__
+from codeveto import __version__, jsonsafe
 from codeveto.cli import error_line
 
 __all__ = [
@@ -164,7 +163,7 @@ def pypi_wheel_hashes(
     if len(raw) > PYPI_MAX_BYTES:
         raise InitError(f"PyPI's answer for codeveto {version} is too large; {hint}")
     try:
-        data: Any = json.loads(raw.decode("utf-8"))
+        data: Any = jsonsafe.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise InitError(f"PyPI's answer for codeveto {version} is not JSON; {hint}") from None
     info = data.get("info") if isinstance(data, dict) else None

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from codeveto import __version__
+from codeveto import __version__, jsonsafe
 from codeveto.publish import PublishError
 
 __all__ = [
@@ -104,7 +104,7 @@ class Response:
         if not self.body.strip():
             return None
         try:
-            return json.loads(self.body.decode("utf-8"), parse_constant=_no_constant)
+            return jsonsafe.loads(self.body.decode("utf-8"), parse_constant=_no_constant)
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HttpError("the API returned invalid JSON", self.status) from exc
 

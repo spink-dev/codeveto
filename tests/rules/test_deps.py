@@ -437,3 +437,14 @@ def test_poetry_source_priority(priority: str | None, severity: str) -> None:
         text += f'priority = "{priority}"\n'
     result = _review(_change("pyproject.toml", None, text))
     assert _graded(result) == [("pyproject.toml", 3, severity)]
+
+
+def test_deeply_nested_package_json_is_invalid_json_on_every_python() -> None:
+    # Python 3.15's decoder returns a 100,000-deep structure; the rules must never see it.
+    deep = "[" * 100_000 + "]" * 100_000
+    text = '{"name": "x", "dependencies": {"a": ' + deep + "}}\n"
+    result = _review(_change("package.json", None, text))
+    assert result.issues == ()
+    assert [(f.rule, f.line) for f in result.findings] == [("config/invalid-json", 1)]
+    assert "nested deeper than 512 levels" in result.findings[0].message
+    assert [c.status for c in result.coverage] == [CoverageStatus.CHECKED]

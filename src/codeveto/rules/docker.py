@@ -10,12 +10,11 @@ commands themselves are read by the shell pack (``shell/rm-rf-variable``).
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from codeveto import lexers, statements
+from codeveto import jsonsafe, lexers, statements
 from codeveto.rules.base import FileContext, Hit, rule
 from codeveto.statements import Statement
 
@@ -441,7 +440,7 @@ def _add_sources(ins: _Instruction) -> tuple[list[tuple[str, int]], bool]:
         args = args.lstrip()
     if args.startswith("["):
         try:
-            items = json.loads(args)
+            items = jsonsafe.loads(args)
         except ValueError:
             items = None
         if isinstance(items, list) and all(isinstance(x, str) for x in items):

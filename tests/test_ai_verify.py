@@ -364,6 +364,7 @@ def test_prose_is_cleaned_and_redacted(packet: Packet) -> None:
         ('{"packet_id": "a", "findings": []} trailing', "schema"),
         (b"\xff\xfe{}", "schema"),
         ("[" * 100_000 + "]" * 100_000, "schema"),
+        ("[" * 513 + "]" * 513, "schema"),
         ('{"n": ' + "1" * 5000 + "}", "schema"),
         ('{"packet_id": "' + "a" * (300 * 1024) + '", "findings": []}', "bounds"),
     ],

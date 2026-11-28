@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from codeveto import __version__, engine
+from codeveto import __version__, engine, jsonsafe
 from codeveto import anchor as anchormod
 from codeveto import git as gitmod
 from codeveto.git import DEFAULT_LIMITS, EMPTY_TREE
@@ -295,7 +295,7 @@ def _reject_constant(name: str) -> Any:
 def strict_json(data: bytes) -> Any:
     """Parse UTF-8 JSON with no duplicate keys and no NaN or Infinity."""
     text = data.decode("utf-8")
-    return json.loads(text, object_pairs_hook=_strict_object, parse_constant=_reject_constant)
+    return jsonsafe.loads(text, object_pairs_hook=_strict_object, parse_constant=_reject_constant)
 
 
 def _unborn_moved(binding: Binding) -> bool:

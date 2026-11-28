@@ -34,7 +34,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from codeveto import languages, lexers
+from codeveto import jsonsafe, languages, lexers
 from codeveto.lexers import LineIndex
 from codeveto.rules.base import FileContext, Hit, Severity, rule
 from codeveto.yamlish import YamlError, YamlResult
@@ -107,7 +107,7 @@ def parse_json(text: str, *, jsonc: bool) -> tuple[object, JsonError | None]:
     if jsonc:
         body = strip_jsonc(body)
     try:
-        return json.loads(body), None
+        return jsonsafe.loads(body), None
     except json.JSONDecodeError as exc:
         return None, JsonError(max(exc.lineno, 1), exc.msg)
     except (ValueError, RecursionError, MemoryError) as exc:

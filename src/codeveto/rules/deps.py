@@ -20,7 +20,7 @@ import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from codeveto import yamlish
+from codeveto import jsonsafe, yamlish
 from codeveto.model import FileKind, FileStatus, git_lines
 from codeveto.rules.base import ChangeContext, FileContext, Hit, PartialCoverage, rule
 from codeveto.yamlish import YamlMap, YamlScalar, YamlSeq
@@ -83,7 +83,7 @@ def _json(text: str | None) -> object:
     if not text:
         return None
     try:
-        return json.loads(text.removeprefix("﻿"))
+        return jsonsafe.loads(text.removeprefix("﻿"))
     except (ValueError, RecursionError):
         return None
 

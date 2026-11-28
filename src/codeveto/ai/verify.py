@@ -39,14 +39,13 @@ written by CodeVeto (counts and numbers), never copied from the response.
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from codeveto import redact, schema
+from codeveto import jsonsafe, redact, schema
 from codeveto.ai import prompt
 from codeveto.ai.packets import Packet
 
@@ -123,7 +122,7 @@ def parse(raw: str | bytes, *, limit: int = prompt.MAX_RESPONSE_BYTES) -> object
     except UnicodeDecodeError:
         raise ResponseError("schema", "the response is not UTF-8") from None
     try:
-        return json.loads(
+        return jsonsafe.loads(
             text.removeprefix("\N{ZERO WIDTH NO-BREAK SPACE}"),
             object_pairs_hook=_no_duplicates,
             parse_constant=_no_constant,

@@ -21,7 +21,6 @@ windows (:class:`LineText` carries each window's offset in the real line).
 from __future__ import annotations
 
 import ast
-import json as _json
 import re
 import tomllib
 import warnings
@@ -33,6 +32,7 @@ from types import MappingProxyType
 from typing import Literal, TypeVar
 
 from codeveto import embedded as _embedded
+from codeveto import jsonsafe as _jsonsafe
 from codeveto import languages as _languages
 from codeveto import lexers as _lexers
 from codeveto import statements as _statements
@@ -438,11 +438,11 @@ class FileContext:
 
     @cached_property
     def _json(self) -> tuple[object, ParseError | None]:
-        return _parse(self._change.new_text, _json.loads)
+        return _parse(self._change.new_text, _jsonsafe.loads)
 
     @cached_property
     def _old_json(self) -> tuple[object, ParseError | None]:
-        return _parse(self._change.old_text, _json.loads)
+        return _parse(self._change.old_text, _jsonsafe.loads)
 
     @property
     def json(self) -> object:

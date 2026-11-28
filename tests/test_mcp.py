@@ -410,6 +410,7 @@ def test_submit_ai_review_caps_the_responses_document(
         b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":Infinity}}',
         b'{"jsonrpc":"2.0","id":1,"method":"\xff"}',
         b"[" * 100_000,
+        b"[" * 100_000 + b"]" * 100_000,  # parses on Python 3.15 without the limit
     ],
 )
 def test_malformed_json_is_a_parse_error(raw: bytes) -> None:

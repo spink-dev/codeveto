@@ -226,6 +226,15 @@ def test_event_payload_must_be_strict_json(tmp_path: Path) -> None:
         strict_json(b'{"a": Infinity}', what="x")
 
 
+def test_deeply_nested_event_payload_is_not_strict_json(tmp_path: Path) -> None:
+    # Python 3.15's decoder returns a 100,000-deep list; every version must refuse it.
+    path = tmp_path / "event.json"
+    path.write_text('{"repository": ' + "[" * 100_000 + "]" * 100_000 + "}")
+    env = {"GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_PATH": str(path), "GITHUB_REPOSITORY": REPO}
+    with pytest.raises(PublishError, match="strict JSON"):
+        read_event(env, "github")
+
+
 # --- diffs ----------------------------------------------------------------------------
 
 

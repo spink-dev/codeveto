@@ -26,13 +26,13 @@ import base64
 import binascii
 import hashlib
 import itertools
-import json
 import math
 import re
 import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
+from codeveto import jsonsafe
 from codeveto.rules.base import FileContext, Hit, rule
 
 # --- Shared value checks ----------------------------------------------------------
@@ -513,7 +513,7 @@ PYPI_TOKEN = Provider(
 def _b64json(segment: str) -> object:
     try:
         raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
-        return json.loads(raw.decode("utf-8"))
+        return jsonsafe.loads(raw.decode("utf-8"))
     except (binascii.Error, ValueError, UnicodeDecodeError, RecursionError):
         return None
 
