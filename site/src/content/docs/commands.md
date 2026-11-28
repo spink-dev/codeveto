@@ -112,7 +112,7 @@ Hint: Pass values as query parameters (placeholders) or use the query builder.
 
 Pack:       security
 Scope:      line
-Languages:  go, java, javascript, kotlin, python, typescript
+Languages:  csharp, dart, elixir, go, groovy, java, javascript, kotlin, lua, perl, php, powershell, python, r, ruby, scala, swift, typescript
 Classes:    all text files
 Tags:       cwe-89, security
 Default:    enabled

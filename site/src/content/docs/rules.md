@@ -1,6 +1,6 @@
 ---
 title: How rules work
-description: Changed lines only, the introduced-only filter, severities, file classes and the rule packs, and how to propose a new rule.
+description: Changed lines only, the introduced-only filter, severities, file classes, languages and the rule packs, and how to propose a new rule.
 section: Reference
 order: 4
 ---
@@ -41,7 +41,7 @@ A rule's catalogue severity is its maximum. A single hit may carry a lower sever
 
 ## File classes
 
-Every changed file gets a language (`python`, `javascript`, `typescript`, `go`, `rust`, `java`, `kotlin`, `shell`, `dockerfile`, `sql`, `yaml`, `json`, `jsonc`, `toml`, `markdown` or `text`) and exactly one class, chosen in this order:
+Every changed file gets a language (`python`, `javascript`, `typescript`, `go`, `rust`, `java`, `kotlin`, `shell`, `dockerfile`, `sql`, `c`, `cpp`, `objc`, `csharp`, `scala`, `groovy`, `swift`, `dart`, `php`, `ruby`, `perl`, `lua`, `r`, `elixir`, `powershell`, `hcl`, `yaml`, `json`, `jsonc`, `toml`, `markdown` or `text`; see [Languages](#languages)) and exactly one class, chosen in this order:
 
 | Class | Detected by | Rules it skips |
 | --- | --- | --- |
@@ -56,23 +56,75 @@ Every changed file gets a language (`python`, `javascript`, `typescript`, `go`, 
 | `config` | YAML, JSON, JSONC and TOML otherwise | none |
 | `text` | everything else | none |
 
+The patterns above are examples. Each ecosystem adds its own conventions: `*Test.java`, `*Tests.cs`, `*_spec.rb` and `t/*.t` are tests, `Carthage/Checkouts/`, `.build/`, `.terraform/` and `*.g.dart` are generated or vendored, `pom.xml`, `build.gradle`, `*.csproj` and `mix.exs` are manifests, and `gradle.lockfile`, `Package.resolved` and `mix.lock` are lockfiles.
+
 The `secrets`, `security`, `agent`, `ci` and `deps` packs run on every text file whatever its class. In-file markers such as `@generated` or `DO NOT EDIT`, and `.gitattributes`, never change a class: adding such a marker raises `hygiene/generated-file-edited`, and every rule still runs. `.vue` and `.svelte` files take the language of their `<script>` block.
+
+## Languages
+
+| Language | Detected by | Language pack | Also |
+| --- | --- | --- | --- |
+| Python | `.py`, `.pyi`, `.pyw`, `python` shebang | `python` | `security`, `sql` |
+| JavaScript, TypeScript | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `node` shebang | `js` | `security`, `sql` |
+| Java | `.java` | `java` | `security`, `sql` |
+| Kotlin | `.kt`, `.kts` | `kotlin` | `security`, `sql` |
+| Scala | `.scala`, `.sc`, `.sbt` | `scala` | `security` |
+| Groovy, Gradle, Jenkins | `.groovy`, `.gradle`, `Jenkinsfile` | `groovy` | `security` |
+| C# | `.cs`, `.csx` | `csharp` | `security` |
+| C, C++, Objective-C | `.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.m`, `.mm` | `cpp` | `security` |
+| Go | `.go` | `go` | `security`, `sql` |
+| Rust | `.rs` | `rust` | `sql` |
+| Swift | `.swift` | `swift` | `security` |
+| PHP | `.php`, `.phtml` | `php` | `security` |
+| Ruby | `.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`, `Podfile` | `ruby` | `security` |
+| Perl | `.pl`, `.pm`, `.t`, `cpanfile` | `perl` | `security` |
+| Elixir | `.ex`, `.exs` | `elixir` | `security` |
+| PowerShell | `.ps1`, `.psm1`, `.psd1` | `powershell` | `security` |
+| Dart, Lua, R | `.dart`; `.lua`, `.rockspec`; `.r`, `.R` | none | `security` |
+| Shell | `.sh`, `.bash`, `.zsh`, `.bats`, shell shebangs | `shell` | `security` |
+| SQL | `.sql` | `sql` | |
+| Dockerfile | `Dockerfile`, `Containerfile`, `*.dockerfile` | `docker` | `shell` |
+| Terraform | `.tf`, `.tfvars`, `.hcl` | `terraform` | |
+| Kubernetes | YAML documents with a top-level `apiVersion` and `kind` | `k8s` | `config` |
+| YAML, JSON, TOML | `.yml`, `.yaml`, `.json`, `.jsonc`, `.toml` | `config` | `ci` for workflows |
+
+The `secrets`, `agent`, `deps`, `tests` and `hygiene` packs run on every language where their rules apply. A Helm chart template (a YAML file under a `templates` directory that holds `{{ ... }}` actions) is not read as YAML: the `config` YAML rules and `k8s` skip it, every text rule still runs, and its coverage is `partial` without making the review `incomplete`.
 
 ## Packs
 
 | Pack | Rules | Covers |
 | --- | --- | --- |
 | `secrets` | 18 | Credentials by provider format, private keys, credential files, `.env` files with real values, URL credentials, high-entropy assignments. Values are always redacted; known dummy values are downgraded to notes. |
-| `security` | 18 | Injection and unsafe calls across languages: SQL, shell, eval, deserialization, TLS verification, archive extraction, XSS sinks, CSRF, cookies, JWT, CORS, debug mode, weak hashes, insecure randomness, permissions. |
+| `security` | 19 | Injection and unsafe calls across languages: SQL, shell, eval, deserialization, XML external entities, TLS verification, archive extraction, XSS sinks, CSRF, cookies, JWT, CORS, debug mode, weak hashes, insecure randomness, permissions. |
 | `agent` | 15 | Instructions aimed at AI reviewers, injection phrases, hidden Unicode, confusable identifiers, agent instruction and tool settings, auto-approval, CodeVeto config and gate changes, `CODEOWNERS`, `.gitattributes`, ignore rules, added suppressions. |
 | `ci` | 17 | GitHub Actions and Forgejo workflows: untrusted checkout, script injection, unpinned actions and images, permissions, persisted credentials, inherited secrets, untrusted artifacts, `curl \| sh`, secret echo, disabled checks. |
 | `deps` | 10 | Install scripts, Git and URL dependencies, registry overrides, lockfile source changes, manifest and lockfile mismatch, submodules, unpinned versions, new dependencies. |
 | `tests` | 9 | Focused and skipped tests, removed or tautological assertions, deleted tests, test-environment branches in source, lowered coverage thresholds, source changed without tests. |
-| `python`, `js`, `go`, `rust`, `shell`, `docker`, `sql` | 20, 11, 4, 7, 3, 4, 7 | Language bug patterns. |
+| `python` | 20 | Python bug patterns. |
+| `js` | 11 | JavaScript, TypeScript, JSX and TSX bug patterns. |
+| `java` | 5 | Java bug patterns. |
+| `kotlin` | 5 | Kotlin bug patterns, including coroutines. |
+| `scala` | 2 | Scala bug patterns. |
+| `groovy` | 2 | Shell and credential interpolation in Jenkins pipelines, and Groovy bug patterns. |
+| `csharp` | 5 | C# bug patterns: async, locking and exception handling. |
+| `cpp` | 6 | C, C++ and Objective-C: unsafe C library calls, format strings and header hygiene. |
+| `go` | 4 | Go bug patterns. |
+| `rust` | 7 | Rust bug patterns. |
+| `swift` | 2 | Swift bug patterns and App Transport Security settings. |
+| `php` | 6 | Code execution, superglobal misuse, removed APIs and debug output in PHP. |
+| `ruby` | 5 | Debuggers, dynamic dispatch on request data and other Ruby bug patterns. |
+| `perl` | 2 | Perl bug patterns. |
+| `elixir` | 2 | Atom exhaustion and debug output in Elixir. |
+| `powershell` | 4 | `Invoke-Expression`, download-and-run, execution policy bypasses and plain-text secrets. |
+| `shell` | 3 | Shell script bug patterns. |
+| `sql` | 7 | Destructive and risky SQL statements, in `.sql` files and in code. |
+| `docker` | 4 | Risky Dockerfile and Containerfile instructions. |
+| `terraform` | 7 | Public buckets and databases, open admin ports, wildcard IAM, unencrypted storage and unpinned modules. |
+| `k8s` | 8 | Kubernetes manifests: privileged containers, host namespaces and paths, root users, added capabilities, `cluster-admin` bindings and unpinned images. |
 | `config` | 6 | JSON, JSONC, TOML and YAML syntax and duplicate keys. |
 | `hygiene` | 14 | Conflict markers, NUL bytes in source, debug artifacts, large and binary files, symlinks, TODOs, blanket suppressions, weakened lint and type gates, generated and minified edits, the executable bit. |
 
-That is 163 rules in 15 packs in CodeVeto 0.1.0; `codeveto rules` prints the current count. Rule IDs (`<pack>/<name>`) are permanent.
+That is 225 rules in 29 packs in CodeVeto 0.2.0; `codeveto rules` prints the current count. Rule IDs (`<pack>/<name>`) are permanent.
 
 Every rule but one is on by default: `python/print-call` is off until you list it in `[rules] enable`. Six rules that protect the review itself are [non-waivable](/docs/trust-model/#non-waivable-rules).
 
