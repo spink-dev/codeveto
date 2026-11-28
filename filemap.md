@@ -45,7 +45,7 @@
 - `src/codeveto/model.py` — frozen change model: Side, FileStatus, FileKind, Hunk, FileChange (+ `from_texts` difflib builder), Changeset; `git_lines`, `deletion_points`
 - `src/codeveto/worktree.py` — worktree mode: private index copy, anchor-only ignore rules, descriptor-relative O_NOFOLLOW reads, private blobs and tree, staged-only content check, `ignored-locally` flag
 - `src/codeveto/rules/__init__.py` — pack auto-discovery with rollback: `load_rules`, `pack_names`, `PackError`
-- `src/codeveto/rules/<pack>.py` — rule packs, one file per pack (merged: config, hygiene, js, python, sql, tests); `rules/config.py` is the config-file pack, unrelated to `codeveto/config.py`
+- `src/codeveto/rules/<pack>.py` — rule packs, one file per pack (merged: config, docker, go, hygiene, js, python, rust, shell, sql, tests); `rules/config.py` is the config-file pack, unrelated to `codeveto/config.py`
 - `src/codeveto/rules/examples/` — rule examples as data, `EXAMPLES` dict per pack keyed by rule ID; `load_examples`, `example_changeset`
 - `src/codeveto/rules/base.py` — frozen rule API: Severity, Scope, Hit, RuleMeta, Rule, Registry/`@rule`, Change/Example/`bad`/`good`, FileContext, ChangeContext
 - `src/codeveto/data/` — package data shipped in the wheel: `report-v1.schema.json`
