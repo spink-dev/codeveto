@@ -59,7 +59,7 @@ on:
   pull_request_target:
     types: [opened, synchronize]
 permissions: {}
-concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }
+concurrency: ci-${{ github.ref }}
 env:
   FORCE_COLOR: "1"   # colour
 jobs:
@@ -103,7 +103,7 @@ def test_github_workflow() -> None:
         "pull_request_target": {"types": ["opened", "synchronize"]},
     }
     assert data["permissions"] == {}
-    assert data["concurrency"] == {"group": "ci-${{ github.ref }}", "cancel-in-progress": "true"}
+    assert data["concurrency"] == "ci-${{ github.ref }}"
     assert data["env"] == {"FORCE_COLOR": "1"}
     job = data["jobs"]["test"]  # type: ignore[index]
     assert job["strategy"]["matrix"] == {
@@ -224,6 +224,54 @@ def test_block_scalars_with_indicators() -> None:
     }
 
 
+def test_folded_scalar_keeps_leading_breaks() -> None:
+    assert value("k: >-\n\n  a\n") == {"k": "\na"}
+    assert value("k: >\n  a\n\n\n  b\n") == {"k": "a\n\nb\n"}
+    assert value("k: >\n  a\n    more\n  b\n") == {"k": "a\n  more\nb\n"}
+
+
+def test_trailing_comma_in_flow_is_fine() -> None:
+    assert value("a: [1, 2,]\nb: {x: 1,}\n") == {"a": ["1", "2"], "b": {"x": "1"}}
+
+
+def test_byte_order_mark_is_not_part_of_a_key() -> None:
+    result = ok("\ufeffa: 1\nb: 2\n")
+    root_map = result.documents[0].root
+    assert isinstance(root_map, YamlMap)
+    assert root_map.keys() == ("a", "b")
+    assert root_map.entry("b").key_line == 2  # type: ignore[union-attr]
+
+
+def test_scalar_line_maps() -> None:
+    text = (
+        "lit: |2\n"  # 1
+        "    indented\n"  # 2
+        "\n"  # 3
+        "  base\n"  # 4
+        "plain: one\n"  # 5
+        "  two\n"  # 6
+        'dq: "a\n'  # 7
+        '  b"\n'  # 8
+        "fold: >\n"  # 9
+        "  x\n"  # 10
+        "  y\n"  # 11
+    )
+    doc = root(text)
+    assert isinstance(doc, YamlMap)
+    lit = doc.get("lit")
+    assert isinstance(lit, YamlScalar) and lit.value == "  indented\n\nbase\n"
+    assert [lit.line_of(i) for i in (0, 10, 11, 12)] == [2, 2, 3, 4]
+    plain = doc.get("plain")
+    assert isinstance(plain, YamlScalar) and plain.value == "one two"
+    assert [plain.line_of(0), plain.line_of(4)] == [5, 6]
+    dq = doc.get("dq")
+    assert isinstance(dq, YamlScalar) and dq.value == "a b"
+    assert [dq.line_of(0), dq.line_of(2)] == [7, 8]
+    fold = doc.get("fold")
+    assert isinstance(fold, YamlScalar) and fold.value == "x y\n"
+    assert [fold.line_of(0), fold.line_of(2)] == [10, 11]
+
+
 def test_block_scalar_in_sequence() -> None:
     assert value("- |\n  x\n- >-\n  y\n  z\n") == ["x\n", "y z"]
 
@@ -264,12 +312,22 @@ def test_flow_collections() -> None:
     }
 
 
-def test_github_expressions_inside_flow_collections() -> None:
-    text = "c: { group: ci-${{ github.ref }}, x: [${{ a }}, b] }\nd: ${{ x }}\n"
-    assert value(text) == {
-        "c": {"group": "ci-${{ github.ref }}", "x": ["${{ a }}", "b"]},
-        "d": "${{ x }}",
-    }
+@pytest.mark.parametrize(
+    "text",
+    [
+        "c: { group: ci-${{ github.ref }}, x: 1 }\n",
+        "x: [${{ a }}, b]\n",
+        "x: {a: ${{ b }} }\n",
+        "with: {ref: ${{ github.head_ref }}}\n",
+    ],
+)
+def test_github_expressions_inside_flow_collections_are_unsupported(text: str) -> None:
+    # GitHub reads them, YAML does not: partial coverage, not an error.
+    assert "${{ }} expression inside a flow collection" in unsupported(text)
+
+
+def test_github_expressions_in_block_style_are_plain() -> None:
+    assert value("d: ${{ x }}\nrun: echo ${{ y }}\n") == {"d": "${{ x }}", "run": "echo ${{ y }}"}
 
 
 def test_multiple_documents() -> None:
@@ -363,6 +421,17 @@ def test_same_key_in_different_mappings_is_fine() -> None:
         ("- a: b: c\n", 1, "key-in-value"),
         ("a: some text\n  more: here\n", 2, "key-in-value"),
         ("a: 'q': 1\n", 1, "key-in-value"),
+        ("a: [,]\n", 1, "flow-entry"),
+        ("a: {,}\n", 1, "flow-entry"),
+        ("a: [a, , b]\n", 1, "flow-entry"),
+        ("x: %foo\n", 1, "indicator"),
+        ("a: @x\n", 1, "indicator"),
+        ("a: `x\n", 1, "indicator"),
+        ("x: [@a]\n", 1, "indicator"),
+        ("a: &a1 &a2 x\n", 1, "properties"),
+        ("a: !!str !!int 1\n", 1, "properties"),
+        ("a: &x\n  &y b\n", 2, "properties"),
+        ("x: [&a &b c]\n", 1, "properties"),
     ],
 )
 def test_hard_errors(text: str, line: int, code: str) -> None:
@@ -391,8 +460,8 @@ def test_error_skips_only_its_document() -> None:
         ("a: [[x]: 1]\n", "complex key"),
         ('"multi\n line": 1\n', "multi-line implicit key"),
         ("a: - b\n", "block sequence entry"),
-        ("a: @x\n", "reserved indicator"),
-        ("a: `x\n", "reserved indicator"),
+        ("x: [a, ? b]\n", "explicit key ('? ') in a flow collection"),
+        ("x: {? a: b}\n", "explicit key ('? ') in a flow collection"),
         ('a: "\\q"\n', "invalid escape"),
         ("a: |x\n", "block scalar header"),
         ("a: 1\nb\n", "expected a mapping key"),

@@ -29,6 +29,7 @@ A document with an error or an unsupported construct is left out of
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass, field
 
@@ -64,8 +65,9 @@ class YamlScalar:
 
     ``style`` is ``plain``, ``single``, ``double``, ``literal`` or ``folded``.
     For a block scalar, ``start_line`` is the header line and ``content_line``
-    the first body line (``None`` for an empty body); a literal body's line
-    ``k`` (0-based) is file line ``content_line + k``.
+    the first non-empty body line (``None`` for an empty body). ``line_map``
+    holds ``(offset in value, file line)`` pairs where each source line's text
+    starts, so :meth:`line_of` maps any offset of ``value`` to its line.
     """
 
     value: str
@@ -75,6 +77,14 @@ class YamlScalar:
     tag: str | None = None
     anchor: str | None = None
     content_line: int | None = None
+    line_map: tuple[tuple[int, int], ...] = ()
+
+    def line_of(self, offset: int) -> int:
+        """1-based file line of ``value[offset]`` (exact for literal block scalars)."""
+        if not self.line_map:
+            return self.start_line
+        k = bisect.bisect_right(self.line_map, (offset, 1 << 62)) - 1
+        return self.line_map[max(k, 0)][1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,26 +232,13 @@ class _Limit(Exception):
 
 
 _KEY_INDICATOR = re.compile(r":(?:[ \t]|$)|[ \t]#")
+_RESERVED = frozenset("@`%")
 _FLOW_PLAIN_STOP = re.compile(r"[,\[\]{}]|:(?:[ \t,\[\]{}]|$)|[ \t]#")
 
 
 def _flow_plain_end(row: str, k: int) -> int | None:
-    """Where a plain scalar in a flow collection stops (``None``: end of row).
-
-    A GitHub Actions expression (``${{ ... }}``) is one opaque token, so its
-    braces do not end the scalar, as GitHub's reader accepts.
-    """
+    """Where a plain scalar in a flow collection stops (``None``: end of row)."""
     m = _FLOW_PLAIN_STOP.search(row, k)
-    x = row.find("${{", k)
-    while m is not None and 0 <= x < m.start():
-        close = row.find("}}", x + 3)
-        if close < 0:
-            break
-        k = close + 2
-        if m.start() < k:
-            m = _FLOW_PLAIN_STOP.search(row, k)
-        if x < k:
-            x = row.find("${{", k)
     return None if m is None else m.start()
 
 
@@ -313,6 +310,32 @@ class _Parser:
 
     def error_at(self, li: int, code: str, message: str) -> _Stop:
         return _Stop(li + 1, code=code, message=message)
+
+    def properties(
+        self, row: str, col: int, li: int, props: tuple[str | None, str | None], stops: str
+    ) -> tuple[tuple[str | None, str | None], int]:
+        """Anchor and tag tokens at ``col``; a node may have one of each."""
+        tag, anchor = props
+        while col < len(row) and row[col] in "&!":
+            stop = col
+            while stop < len(row) and row[stop] not in stops:
+                stop += 1
+            token = row[col:stop]
+            if token.startswith("&"):
+                if anchor is not None:
+                    raise self.error_at(li, "properties", "a node has two anchors")
+                anchor = token[1:]
+                self.doc.anchors.append((anchor, li + 1))
+            else:
+                if tag is not None:
+                    raise self.error_at(li, "properties", "a node has two tags")
+                tag = token
+            col = self.skip_space(row, stop)
+        return (tag, anchor), col
+
+    def check_plain_start(self, li: int, c: str) -> None:
+        if c in _RESERVED:
+            raise self.error_at(li, "indicator", f"{c!r} cannot start a plain scalar")
 
     def skip_blank(self) -> int | None:
         """Advance to the next content line (not blank, not only a comment)."""
@@ -485,19 +508,8 @@ class _Parser:
                 raise self.error_at(li, "key-in-value", "mapping key where a value is required")
             # Properties on the first key's line belong to that key.
             return self.block_map(li, col, props)
+        props, col = self.properties(row, col, li, props, " \t")
         tag, anchor = props
-        while col < len(row) and row[col] in "&!":
-            stop = col
-            while stop < len(row) and row[stop] not in " \t":
-                stop += 1
-            token = row[col:stop]
-            if token.startswith("&"):
-                anchor = token[1:]
-                self.doc.anchors.append((anchor, li + 1))
-            else:
-                tag = token
-            col = self.skip_space(row, stop)
-        props = (tag, anchor)
         if self.rest_empty(row, col):
             self.i = li + 1
             self.enter(li + 1)
@@ -523,8 +535,7 @@ class _Parser:
             return node
         if c == "?" and (col + 1 == len(row) or row[col + 1] in " \t"):
             raise self.unsupported_at(li, "explicit mapping key ('? ')")
-        if c in "@`":
-            raise self.unsupported_at(li, f"reserved indicator {c!r}")
+        self.check_plain_start(li, c)
         if c == "*":
             stop = col + 1
             while stop < len(row) and row[stop] not in " \t,[]{}":
@@ -602,21 +613,11 @@ class _Parser:
     def parse_key(self, li: int, col: int) -> tuple[YamlScalar | YamlAlias, int]:
         """The key at ``(li, col)``; return it and the column after its ``:``."""
         row = self.lines[li]
-        tag = anchor = None
-        while col < len(row) and row[col] in "&!":
-            stop = col
-            while stop < len(row) and row[stop] not in " \t":
-                stop += 1
-            token = row[col:stop]
-            if token.startswith("&"):
-                anchor = token[1:]
-                self.doc.anchors.append((anchor, li + 1))
-            else:
-                tag = token
-            col = self.skip_space(row, stop)
+        (tag, anchor), col = self.properties(row, col, li, (None, None), " \t")
         if col >= len(row):
             raise self.unsupported_at(li, "empty mapping key")
         c = row[col]
+        self.check_plain_start(li, c)
         self.count()
         key: YamlScalar | YamlAlias
         if c in "\"'":
@@ -731,6 +732,8 @@ class _Parser:
         cut = _KEY_INDICATOR.search(row, col)
         first = row[col : cut.start() if cut is not None else len(row)].rstrip(" \t")
         parts = [first]
+        line_map = [(0, li + 1)]
+        length = len(first)
         last = li
         blank = 0
         j = li + 1
@@ -749,7 +752,10 @@ class _Parser:
                 if found is not None and found.group()[0] == ":":
                     raise self.error_at(j, "key-in-value", "mapping key where a value is required")
                 text = line[ind : found.start() if found is not None else len(line)].strip(" \t")
-                parts.append("\n" * blank if blank else " ")
+                sep = "\n" * blank if blank else " "
+                parts.append(sep)
+                line_map.append((length + len(sep), j + 1))
+                length += len(sep) + len(text)
                 parts.append(text)
                 blank = 0
                 last = j
@@ -759,7 +765,9 @@ class _Parser:
         self.i = last + 1
         self.count()
         tag, anchor = props
-        return YamlScalar("".join(parts), "plain", li + 1, last + 1, tag, anchor)
+        return YamlScalar(
+            "".join(parts), "plain", li + 1, last + 1, tag, anchor, line_map=tuple(line_map)
+        )
 
     def block_scalar(
         self, li: int, col: int, parent: int, props: tuple[str | None, str | None]
@@ -803,7 +811,16 @@ class _Parser:
             j += 1
         kept = body[: (last_content - li)] if first_content is not None else []
         trailing = len(body) - len(kept)
-        value = "\n".join(kept) if style == "literal" else _fold(kept)
+        # Body line k (0-based) is file line li + 2 + k.
+        if style == "literal":
+            value = "\n".join(kept)
+            line_map: list[tuple[int, int]] = []
+            length = 0
+            for k_line, text in enumerate(kept):
+                line_map.append((length, li + 2 + k_line))
+                length += len(text) + 1
+        else:
+            value, line_map = _fold(kept, li + 2)
         if kept:
             if chomp == "+":
                 value += "\n" * (1 + trailing)
@@ -820,6 +837,7 @@ class _Parser:
             tag,
             anchor,
             None if first_content is None else first_content + 1,
+            tuple(line_map),
         )
 
     # Scalars and flow collections.
@@ -830,6 +848,7 @@ class _Parser:
         """A quoted scalar from ``(li, col)``; return it and where it ends."""
         q = self.lines[li][col]
         out: list[str] = []
+        marks = [(0, li + 1)]  # (index into out, file line) where each line starts
         j = li
         k = col + 1
         pending_break = False
@@ -838,6 +857,7 @@ class _Parser:
             if pending_break:
                 k = self.skip_space(row, 0)
                 pending_break = False
+                marks.append((len(out), j + 1))
             if q == "'":
                 close = row.find("'", k)
                 if close >= 0 and row.startswith("''", close):
@@ -896,7 +916,12 @@ class _Parser:
         self.count()
         tag, anchor = props
         style = "single" if q == "'" else "double"
-        return YamlScalar("".join(out), style, li + 1, j + 1, tag, anchor), j, end_col
+        offsets = [0]
+        for piece in out:
+            offsets.append(offsets[-1] + len(piece))
+        line_map = tuple((offsets[min(i, len(out))], line) for i, line in marks)
+        scalar = YamlScalar("".join(out), style, li + 1, j + 1, tag, anchor, line_map=line_map)
+        return scalar, j, end_col
 
     def escape(self, row: str, at: int, li: int) -> tuple[str, int]:
         ch = row[at + 1]
@@ -932,8 +957,7 @@ class _Parser:
                 k += 1
                 break
             if c == ",":
-                k += 1
-                continue
+                raise self.error_at(j, "flow-entry", "empty entry in a flow collection")
             if c in "]}":
                 raise self.unsupported_at(j, f"mismatched {c!r} in a flow collection")
             key_line = j
@@ -1015,18 +1039,12 @@ class _Parser:
         row = self.lines[j]
         tag = anchor = None
         while row[k] in "&!":
-            stop = k
-            while stop < len(row) and row[stop] not in " \t,[]{}":
-                stop += 1
-            token = row[k:stop]
-            if token.startswith("&"):
-                anchor = token[1:]
-                self.doc.anchors.append((anchor, j + 1))
-            else:
-                tag = token
+            (tag, anchor), stop = self.properties(row, k, j, (tag, anchor), " \t,[]{}")
             j, k = self.flow_space(j, stop, start)
             row = self.lines[j]
         c = row[k]
+        if c == "?" and (k + 1 >= len(row) or row[k + 1] in " \t,[]{}"):
+            raise self.unsupported_at(j, "explicit key ('? ') in a flow collection")
         if c in "[{":
             node, j, k = self.flow(j, k, (tag, anchor))
             return node, j, k
@@ -1042,10 +1060,17 @@ class _Parser:
             return YamlAlias(row[k + 1 : stop], j + 1, j + 1, tag, anchor), j, stop
         if c in ",]}":
             return self.empty((tag, anchor), j + 1), j, k
+        self.check_plain_start(j, c)
+        if row.startswith("${{", k) or "${{" in row[k : (_flow_plain_end(row, k) or len(row)) + 2]:
+            # GitHub reads ${{ }} here; YAML does not (its braces are flow
+            # indicators), so the structure is not certain: partial coverage.
+            raise self.unsupported_at(j, "${{ }} expression inside a flow collection")
         first = j
         found = _flow_plain_end(row, k)
         stop = len(row) if found is None else found
         parts = [row[k:stop].rstrip(" \t")]
+        line_map = [(0, j + 1)]
+        length = len(parts[0])
         # A plain scalar in a flow collection may go on over line breaks.
         while found is None:
             nj = j + 1
@@ -1061,34 +1086,49 @@ class _Parser:
             found = _flow_plain_end(row, nk)
             stop = len(row) if found is None else found
             parts.append(row[nk:stop].rstrip(" \t"))
+            line_map.append((length + 1, j + 1))
+            length += 1 + len(parts[-1])
         self.count()
         text = " ".join(parts)
-        return YamlScalar(text, "plain", first + 1, j + 1, tag, anchor), j, stop
+        scalar = YamlScalar(text, "plain", first + 1, j + 1, tag, anchor, line_map=tuple(line_map))
+        return scalar, j, stop
 
 
-def _fold(lines: list[str]) -> str:
-    """Folded block scalar body: single breaks become spaces, except around
-    more-indented or empty lines."""
+def _fold(lines: list[str], first_line: int) -> tuple[str, list[tuple[int, int]]]:
+    """Fold a ``>`` body (lines with indentation removed, ``""`` when empty).
+
+    A break between two text lines becomes a space; one followed by empty
+    lines becomes those lines' breaks; breaks around more-indented lines are
+    kept; leading empty lines are kept. Returns the text and its line map.
+    """
     out: list[str] = []
-    prev_more = False
-    for i, line in enumerate(lines):
-        more = line.startswith((" ", "\t"))
-        if i:
-            if not line:
-                out.append("\n")
-                prev_more = False
-                continue
-            if more or prev_more or out[-1].endswith("\n"):
-                out.append("\n" if not out[-1].endswith("\n") or more or prev_more else "")
-            else:
-                out.append(" ")
+    line_map: list[tuple[int, int]] = []
+    length = 0
+    prev: str | None = None
+    breaks = 0
+    for index, line in enumerate(lines):
+        if not line.strip(" \t"):
+            breaks += 1
+            continue
+        if prev is None:
+            sep = "\n" * breaks
+        elif not prev.startswith((" ", "\t")) and not line.startswith((" ", "\t")):
+            sep = "\n" * breaks if breaks else " "
+        else:
+            sep = "\n" * (breaks + 1)
+        out.append(sep)
+        length += len(sep)
+        line_map.append((length, first_line + index))
         out.append(line)
-        prev_more = more
-    return "".join(out)
+        length += len(line)
+        prev = line
+        breaks = 0
+    return "".join(out), line_map
 
 
 def parse(text: str) -> YamlResult:
-    """Read ``text``; never raises."""
+    """Read ``text``; never raises. One leading byte order mark is ignored."""
+    text = text.removeprefix("\ufeff")
     if len(text) > MAX_BYTES or (
         len(text) * 4 > MAX_BYTES and len(text.encode("utf-8", "surrogateescape")) > MAX_BYTES
     ):
