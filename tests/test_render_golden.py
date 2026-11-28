@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from reportdata import OIDS, spec_example_report, synthetic_run
 
-from codeveto import report
+from codeveto import __version__, report
 from codeveto.render import FORMATS, RenderOptions, get_renderer, render
 from codeveto.render import safe as safe_mod
 
@@ -201,7 +201,7 @@ def test_json_of_a_clean_report_is_byte_stable() -> None:
 
 
 SYNTHETIC_TEXT = """\
-codeveto 0.1.0 · 4f1c2a9..9be03d1 · 3 files · 3 rules · 0.00s
+codeveto VERSION · 4f1c2a9..9be03d1 · 3 files · 3 rules · 0.00s
 
 src/a.py
   2 + y = FORBIDDEN
@@ -222,7 +222,8 @@ def test_text_of_an_engine_run_with_a_fake_registry() -> None:
         *synthetic_run(), started=0.0, environ={"CODEVETO_DETERMINISTIC": "1"}
     )
     assert built["target"]["base"] == OIDS["base"]
-    assert render("text", built) == SYNTHETIC_TEXT
+    # A real engine run reports the installed version.
+    assert render("text", built) == SYNTHETIC_TEXT.replace("VERSION", __version__, 1)
     agent = render("agent", built)
     assert agent.splitlines()[0] == "src/a.py:2 demo/forbidden-word error Forbidden word"
 

@@ -145,8 +145,9 @@ def test_init_github_refuses_a_tag_pin_unless_asked(
     assert "--allow-tag" in capsys.readouterr().err
     assert not target.exists()
     assert main(["init", "github", "--repo", str(tmp_path), "--allow-tag"]) == 0
-    assert "@v0.1 # a movable tag" in target.read_text()
-    assert "movable v0.1 tag" in capsys.readouterr().out
+    minor = ".".join(__version__.split(".")[:2])
+    assert f"@v{minor} # a movable tag" in target.read_text()
+    assert f"movable v{minor} tag" in capsys.readouterr().out
     sha = "d" * 40
     assert main(["init", "github", "--repo", str(tmp_path), "--force", "--action-sha", sha]) == 0
     assert f"spink-dev/codeveto@{sha} # v{__version__}" in target.read_text()
