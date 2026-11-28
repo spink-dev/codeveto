@@ -250,7 +250,9 @@ class _Expr:
     """For each non-literal value, the literal text right before it (its SQL position)."""
 
 
-_CONST_PATH = re.compile(r"\A\s*(?:[A-Za-z_$][\w$]{0,63}\s*\.\s*){0,6}[A-Z][A-Z0-9_]{1,63}\s*\Z")
+_CONST_PATH = re.compile(
+    r"\A\s*(?:[A-Za-z_$][\w$]{0,63}\s*\.\s*){0,6}_{0,2}[A-Z][A-Z0-9_]{1,63}\s*\Z"
+)
 _NUMERIC_EXPR = re.compile(
     r"\A\s*(?:\d{1,20}|(?:int|float|len|bool|Number|parseInt|parseFloat|BigInt)\s*\(.{0,300}\))\s*\Z",
     re.S,
@@ -310,9 +312,10 @@ def _expr(f: _File, view: _View, a: int, b: int) -> _Expr:
     return _Expr("".join(parts), " ".join(literal), strings, contexts)
 
 
-_SQL_IDENTIFIER_POSITION = re.compile(
-    r"(?:\b(?:from|into|update|join|table|exists|index|view|schema|database|truncate)\s+"
-    r"(?:[\w\"`\[\]]{1,64}\.)?[\"`\[]?|\w[\"`\]]?\.[\"`\[]?|[`\[])\Z",
+_SQL_VALUE_POSITION = re.compile(
+    r"(?:[=<>(,'%+*/|-]|\b(?:like|ilike|in|is|between|and|or|not|where|on|by|limit|offset|"
+    r"values|set|then|when|else|select|having|returning|case|any|all|default|top|regexp)\b)"
+    r"\s{0,8}[\"'`]?[%]?\Z",
     re.I,
 )
 _SQL_FIELD = re.compile(
@@ -320,9 +323,15 @@ _SQL_FIELD = re.compile(
 )
 
 
-def _identifier_only(contexts: list[str]) -> bool:
-    """Do all values sit where SQL expects a table or schema name (not a value)?"""
-    return bool(contexts) and all(_SQL_IDENTIFIER_POSITION.search(c) for c in contexts)
+def _structural_only(contexts: list[str]) -> bool:
+    """Do all values sit where SQL expects a name or a clause, none where it expects a value?
+
+    A value position follows an operator, a quote, ``(``, ``,`` or a keyword
+    such as ``WHERE``, ``AND``, ``LIKE``, ``LIMIT``, ``VALUES``, ``SET`` or
+    ``ORDER BY``. Anything else (``FROM {table}``, ``"DELETE FROM t " + where``)
+    is a table name or a clause the program composes from its own parts.
+    """
+    return bool(contexts) and not any(_SQL_VALUE_POSITION.search(c) for c in contexts)
 
 
 def _context(seen: str) -> str:
@@ -750,7 +759,7 @@ _PY_NUMERIC_CALLS = frozenset({"int", "float", "len", "bool", "abs", "round"})
 
 
 def _py_name_is_constant(name: str) -> bool:
-    return bool(re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", name))
+    return bool(re.fullmatch(r"_{0,2}[A-Z][A-Z0-9_]{1,63}", name))
 
 
 def _py_literal(node: ast.AST, env: _PyEnv | None, depth: int = 0) -> bool:
@@ -1144,7 +1153,7 @@ _SQL_SINKS["kotlin"] = _SQL_SINKS["java"]
 
 
 def _sql_expr_kind(e: _Expr) -> tuple[str, bool] | None:
-    """``(kind, identifier_only)`` when ``e`` is SQL built from non-literal values."""
+    """``(kind, structural_only)`` when ``e`` is SQL built from non-literal values."""
     kind = _kind(e)
     if kind not in _BUILT or not _sql_shaped(e.literal):
         return None
@@ -1152,7 +1161,7 @@ def _sql_expr_kind(e: _Expr) -> tuple[str, bool] | None:
         contexts = _format_contexts(e.literal)
     else:
         contexts = e.contexts
-    return kind, _identifier_only(contexts)
+    return kind, _structural_only(contexts)
 
 
 def _sql_text(f: _File) -> Iterator[Hit]:
@@ -1188,14 +1197,14 @@ def _sql_text(f: _File) -> Iterator[Hit]:
 
 
 def _sql_hit(
-    f: _File, offset: int, ranges: list[tuple[int, int]], name: str, kind: str, identifier: bool
+    f: _File, offset: int, ranges: list[tuple[int, int]], name: str, kind: str, structural: bool
 ) -> Hit | None:
-    if identifier:
+    if structural:
         return f.hit(
             offset,
             ranges,
-            f"Table or schema name built by {kind} reaches {name}()",
-            f"{name}({kind}, identifier)",
+            f"SQL name or clause built by {kind} reaches {name}()",
+            f"{name}({kind}, structural)",
             weak=True,
         )
     return f.hit(offset, ranges, f"SQL built by {kind} reaches {name}()", f"{name}({kind})")
@@ -1210,7 +1219,7 @@ def _sql_binding_kind(f: _File, pieces: list[_Piece]) -> tuple[str, bool] | None
         added = [e for e in exprs[1:] if _kind(e) in _BUILT]
         if added:
             contexts = [c for e in added for c in e.contexts]
-            return "concatenation via a variable", _identifier_only(contexts)
+            return "concatenation via a variable", _structural_only(contexts)
     return None
 
 
@@ -1230,12 +1239,12 @@ _PY_SQL_FUNCS = frozenset({"text", "RawSQL", "read_sql", "read_sql_query"})
 
 
 def _py_sql_kind(node: ast.AST, env: _PyEnv, depth: int = 0) -> tuple[str, bool] | None:
-    """``(kind, identifier_only)`` when ``node`` is SQL built from non-literal values."""
+    """``(kind, structural_only)`` when ``node`` is SQL built from non-literal values."""
     built = _py_built(node, env)
     if built is not None:
         if not _sql_shaped(_py_text(node)):
             return None
-        return built, _identifier_only(_py_contexts(node, env))
+        return built, _structural_only(_py_contexts(node, env))
     if isinstance(node, ast.Name) and depth < 2:
         values = env.get(node.id) or []
         for v in values:
@@ -1253,7 +1262,7 @@ def _py_sql_kind(node: ast.AST, env: _PyEnv, depth: int = 0) -> tuple[str, bool]
                 contexts = [
                     c for v in added for c in _py_contexts(v, env, prefix=_py_text(values[0]))
                 ]
-                return "concatenation via a variable", _identifier_only(contexts)
+                return "concatenation via a variable", _structural_only(contexts)
     return None
 
 
@@ -1333,6 +1342,11 @@ def sql_interpolation(ctx: FileContext) -> Iterator[Hit]:
     (JS/TS), ``Exec``/``Query``/``QueryRow``/``Prepare`` and their ``Context``
     forms (Go), ``executeQuery``/``prepareStatement``/``createQuery``/
     ``createNativeQuery``/JdbcTemplate methods (Java/Kotlin).
+
+    Error when a value lands where SQL expects a value (after an operator, a
+    quote, ``(``, ``,`` or ``WHERE``/``AND``/``LIKE``/``LIMIT``/``VALUES``/
+    ``SET``/``ORDER BY``...); warning when every value is a name or clause the
+    program composes (``FROM {table}``, ``"DELETE FROM t " + where``).
 
     Ignores: parameterised calls (the SQL itself constant), tagged templates
     (``sql`...```, Prisma ``$queryRaw``), query builders, constant strings,
