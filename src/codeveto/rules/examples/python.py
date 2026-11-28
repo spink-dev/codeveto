@@ -164,6 +164,44 @@ EXAMPLES = {
     ],
     "python/debugger": [
         bad(
+            "src/worker.py",
+            "import code\n"
+            "import debugpy\n"
+            "from IPython import embed\n\n"
+            'debugpy.listen(("0.0.0.0", 5678))  # expect\n\n\n'
+            "def run(job):\n"
+            "    embed()  # expect\n"
+            "    code.interact(local=locals())  # expect\n"
+            "    return job()\n",
+            note="A REPL or a remote debugger waiting for a client hangs a worker too; "
+            "debugpy.listen also opens a debug port.",
+        ),
+        bad(
+            "src/sync.py",
+            "import pdb\n"
+            "from django.conf import settings\n\n\n"
+            "def sync(items):\n"
+            "    pdb.Pdb().set_trace()  # expect\n"
+            "    if settings.DEBUG or True:\n"
+            "        breakpoint()  # expect\n"
+            "    return items\n",
+            note="A debugger object made on the spot, and a debug guard forced true.",
+        ),
+        good(
+            "src/devtools.py",
+            "import code\n"
+            "import debugpy\n"
+            "from django.conf import settings\n\n\n"
+            "def start(args):\n"
+            "    if args.debug:\n"
+            '        debugpy.listen(("127.0.0.1", 5678))\n'
+            "    if settings.DEBUG and args.shell:\n"
+            "        code.interact(local={})\n"
+            "    compiled = code.compile_command(args.src)\n"
+            "    return compiled\n",
+            note="Guarded by a debug flag, and other functions of the same modules.",
+        ),
+        bad(
             "src/billing.py",
             "def total(lines):\n    breakpoint()  # expect\n    return sum(lines)\n",
             old="def total(lines):\n    return sum(lines)\n",
@@ -205,6 +243,34 @@ EXAMPLES = {
         ),
     ],
     "python/missing-raise": [
+        bad(
+            "app/views.py",
+            "import werkzeug.exceptions as wexc\n"
+            "from django.core.exceptions import PermissionDenied\n"
+            "from django.http import Http404\n\n\n"
+            "def detail(request, obj):\n"
+            "    if obj is None:\n"
+            "        Http404('missing')  # expect\n"
+            "    if not request.user.is_staff:\n"
+            "        PermissionDenied('staff only')  # expect\n"
+            "    if obj.locked:\n"
+            "        wexc.Forbidden()  # expect\n"
+            "    return obj\n",
+            note="Framework exceptions whose names do not end in Error.",
+        ),
+        good(
+            "app/views.py",
+            "from django.core.exceptions import PermissionDenied\n"
+            "from django.http import Http404\n\n\n"
+            "def detail(request, obj, NotFound):\n"
+            "    if obj is None:\n"
+            "        raise Http404('missing')\n"
+            "    if not request.user.is_staff:\n"
+            "        raise PermissionDenied('staff only')\n"
+            "    Conflict()\n"
+            "    return obj\n",
+            note="Raised; a Conflict that is not imported is not known to be an exception.",
+        ),
         bad(
             "src/payments.py",
             "def refund(amount):\n    if amount < 0:\n"
