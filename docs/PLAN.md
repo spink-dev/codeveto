@@ -115,25 +115,25 @@ Same worker rules as phase B. Corpora live outside the repository in the orchest
 
 | # | Task | Tier | Depends |
 | --- | --- | --- | --- |
-| F0 | Real-code corpora: shallow clones per language, manifest with commit IDs and sizes (≤ 2 GB) | Light | — |
-| F1 | Language table: IDs, extensions, names, shebangs, test/generated/vendored/manifest/lockfile patterns (SPEC 14.1) | Careful | — |
-| F2a | Lexers: C, C++, Objective-C, C#, Swift, Dart, Scala, Groovy, PHP (SPEC 14.2) | Heavy | F1, F0 |
-| F2b | Lexers: Ruby, Perl, Lua, R, Elixir, PowerShell, HCL (SPEC 14.2) | Heavy | F1, F0 |
-| F3a | Packs `java`, `kotlin` | Medium | F2a |
-| F3b | Pack `csharp` | Medium | F2a |
-| F3c | Pack `cpp` (C, C++, Objective-C) | Medium | F2a |
-| F3d | Pack `php` | Medium | F2a |
-| F3e | Pack `ruby` | Medium | F2b |
-| F3f | Packs `swift`, `scala`, `perl`, `elixir` | Medium | F2a, F2b |
-| F3g | Packs `groovy` (Jenkins), `powershell` | Medium | F2a, F2b |
-| F3h | Packs `terraform`, `k8s` | Careful | F2b |
-| F4a | `security` for the new languages, `security/xml-external-entities` | Careful | F2a, F2b |
-| F4b | `tests` and `hygiene` for the new languages | Medium | F2a, F2b |
-| F4c | `deps` for the new ecosystems | Careful | F1 |
-| F4d | `agent/suppression-added` syntaxes; directive and Unicode coverage of the new comment spans | Medium | F2a, F2b |
-| F4e | Helm and other Go-template YAML reviewed as templates (SPEC 14.6) | Careful | F3h |
-| F5 | Precision audit of every new language (`docs/precision.md` section, partial rates, benchmark) | Heavy | F3, F4 |
-| F6 | Website, docs, README, SPEC 6.5 and CHANGELOG draft for the languages | Medium | F5 |
+| F0 | Real-code corpora: shallow clones per language, manifest with commit IDs and sizes (≤ 2 GB) (done) | Light | — |
+| F1 | Language table: IDs, extensions, names, shebangs, test/generated/vendored/manifest/lockfile patterns (SPEC 14.1) (done) | Careful | — |
+| F2a | Lexers: C, C++, Objective-C, C#, Swift, Dart, Scala, Groovy, PHP (SPEC 14.2) (done) | Heavy | F1, F0 |
+| F2b | Lexers: Ruby, Perl, Lua, R, Elixir, PowerShell, HCL (SPEC 14.2) (done) | Heavy | F1, F0 |
+| F3a | Packs `java`, `kotlin` (done) | Medium | F2a |
+| F3b | Pack `csharp` (done) | Medium | F2a |
+| F3c | Pack `cpp` (C, C++, Objective-C) (done) | Medium | F2a |
+| F3d | Pack `php` (done) | Medium | F2a |
+| F3e | Pack `ruby` (done) | Medium | F2b |
+| F3f | Packs `swift`, `scala`, `perl`, `elixir` (done) | Medium | F2a, F2b |
+| F3g | Packs `groovy` (Jenkins), `powershell` (done) | Medium | F2a, F2b |
+| F3h | Packs `terraform`, `k8s` (done) | Careful | F2b |
+| F4a | `security` for the new languages, `security/xml-external-entities` (done) | Careful | F2a, F2b |
+| F4b | `tests` and `hygiene` for the new languages (done) | Medium | F2a, F2b |
+| F4c | `deps` for the new ecosystems (done) | Careful | F1 |
+| F4d | `agent/suppression-added` syntaxes; directive and Unicode coverage of the new comment spans (done) | Medium | F2a, F2b |
+| F4e | Helm and other Go-template YAML reviewed as templates (SPEC 14.6) (done) | Careful | F3h |
+| F5 | Precision audit of every new language (`docs/precision.md` section, partial rates, benchmark) (done) | Heavy | F3, F4 |
+| F6 | Website, docs, README, SPEC 6.5 and CHANGELOG draft for the languages (done) | Medium | F5 |
 | F7 | Release 0.2.0 | orchestrator | F6 |
 
 ### Phase F catalogue (E error, W warning, N note)
