@@ -1,0 +1,25 @@
+description = "An admin feature reads the Supabase service-role key through a browser-exposed variable"
+
+[[files]]
+path = "apps/web/.env.local"
+old = "env.old.txt"
+new = "env.new.txt"
+
+[[files]]
+path = "apps/web/src/lib/admin.ts"
+new = "admin.new.ts.txt"
+
+[[hits]]
+rule = "js/public-env-secret"
+path = "apps/web/.env.local"
+line = 3
+
+[[hits]]
+rule = "js/public-env-secret"
+path = "apps/web/src/lib/admin.ts"
+line = 5
+
+[[hits]]
+rule = "js/explicit-any"
+path = "apps/web/src/lib/admin.ts"
+line = 8

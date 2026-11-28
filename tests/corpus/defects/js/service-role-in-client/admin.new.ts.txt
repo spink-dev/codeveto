@@ -1,0 +1,12 @@
+import { createClient } from "@supabase/supabase-js";
+
+export const admin = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY!,
+);
+
+export async function deleteUser(id: string): Promise<any> {
+  const { data, error } = await admin.auth.admin.deleteUser(id);
+  if (error !== null) throw error;
+  return data;
+}

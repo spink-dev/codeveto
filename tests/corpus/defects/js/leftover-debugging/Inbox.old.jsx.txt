@@ -1,0 +1,22 @@
+import { useEffect, useState } from "react";
+
+import { fetchMessages, markRead } from "../api";
+
+export function Inbox({ userId }) {
+  const [messages, setMessages] = useState([]);
+  useEffect(() => {
+    fetchMessages(userId).then(setMessages);
+  }, [userId]);
+
+  return (
+    <ul>
+      {messages.map((message) => (
+        <li key={message.id}>{message.subject}</li>
+      ))}
+    </ul>
+  );
+}
+
+export function readAll(ids) {
+  return Promise.all(ids.map((id) => markRead(id)));
+}

@@ -1,0 +1,27 @@
+import { useEffect, useState } from "react";
+
+import { fetchMessages, markRead } from "../api";
+
+export function Inbox({ userId }) {
+  const [messages, setMessages] = useState([]);
+  useEffect(async () => {
+    const list = await fetchMessages(userId);
+    console.log("messages", list);
+    debugger;
+    setMessages(list);
+  }, [userId]);
+
+  return (
+    <ul>
+      {messages.map((message, index) => (
+        <li key={index}>{message.subject}</li>
+      ))}
+    </ul>
+  );
+}
+
+export async function readAll(ids) {
+  try {
+    await Promise.all(ids.map((id) => markRead(id)));
+  } catch (err) {}
+}

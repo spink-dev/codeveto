@@ -1,0 +1,26 @@
+description = "A debugging session leaves a breakpoint, a console.log, an index key and an async effect in a React component"
+
+[[files]]
+path = "src/components/Inbox.jsx"
+old = "Inbox.old.jsx.txt"
+new = "Inbox.new.jsx.txt"
+
+[[hits]]
+rule = "js/async-use-effect"
+line = 7
+
+[[hits]]
+rule = "js/console-log"
+line = 9
+
+[[hits]]
+rule = "js/debugger"
+line = 10
+
+[[hits]]
+rule = "js/react-index-key"
+line = 17
+
+[[hits]]
+rule = "js/empty-catch"
+line = 26
