@@ -85,7 +85,7 @@
     "rule_id": { "type": "string", "maxLength": 200, "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" },
     "benign_reasons": {
       "description": "Coverage reasons that do not make a review incomplete (SPEC 5.6): a file not checked only for these reasons is benign.",
-      "enum": ["deleted file", "pure rename", "image binary"]
+      "enum": ["deleted file", "pure rename", "image binary", "yaml template"]
     },
     "finding": {
       "type": "object",

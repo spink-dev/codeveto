@@ -15,8 +15,9 @@ Order of work:
    ``skipped``. That is benign only for a deleted file, a pure rename, or an
    image binary: one intake identified by magic bytes (``image:<format>``
    flag) that is not executable and did not change mode. Lexer and YAML
-   ``text_issues`` make a text file ``partial``; long lines do not, since
-   ``changed_lines()`` hands them to rules as overlapping windows.
+   ``text_issues`` make a text file ``partial``; of those only ``yaml
+   template`` (a Helm chart template, SPEC 14.6) is benign. Long lines do
+   not, since ``changed_lines()`` hands them to rules as overlapping windows.
 2. ``line`` and ``file`` rules run per file, sorted by ID, selected by
    language, class and kind. Classes suppress packs as SPEC 5.4 says: ``docs``
    suppresses the language bug-pattern packs, ``generated``/``vendored``/
@@ -118,6 +119,7 @@ from codeveto.rules.base import (
     Scope,
     Severity,
 )
+from codeveto.yamltemplate import REASON_YAML_TEMPLATE
 
 __all__ = [
     "ALWAYS_RUN_PACKS",
@@ -132,6 +134,7 @@ __all__ = [
     "REASON_DELETED",
     "REASON_IMAGE_BINARY",
     "REASON_PURE_RENAME",
+    "REASON_YAML_TEMPLATE",
     "ConfigNote",
     "Coverage",
     "CoverageStatus",
@@ -205,8 +208,10 @@ _CLASS_SUPPRESSES: dict[str, frozenset[str]] = {
 REASON_DELETED = "deleted file"
 REASON_PURE_RENAME = "pure rename"
 REASON_IMAGE_BINARY = "image binary"
-BENIGN_REASONS = frozenset({REASON_DELETED, REASON_PURE_RENAME, REASON_IMAGE_BINARY})
-"""Coverage reasons that do not make a review incomplete (SPEC 5.6)."""
+BENIGN_REASONS = frozenset(
+    {REASON_DELETED, REASON_PURE_RENAME, REASON_IMAGE_BINARY, REASON_YAML_TEMPLATE}
+)
+"""Coverage reasons that do not make a review incomplete (SPEC 5.6, 14.6)."""
 
 _KIND_REASONS: dict[FileKind, str] = {
     FileKind.BINARY: "binary file",
