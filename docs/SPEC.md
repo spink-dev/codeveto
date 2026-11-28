@@ -184,7 +184,7 @@ Overlap ownership: `ci/` owns workflow `run:` blocks; `shell/` owns `.sh` files 
 
 ### 6.3 Non-waivable rules
 
-`agent/reviewer-config-weakened`, `agent/reviewer-directive`, `agent/hidden-unicode`, `agent/suppression-added`, `agent/codeveto-workflow-changed`, `secrets/private-key`. Repository config cannot disable, ignore or downgrade them; attempting it is a config error (`incomplete`). Only user config or CLI flags can.
+`agent/reviewer-config-weakened`, `agent/reviewer-directive`, `agent/hidden-unicode`, `agent/suppression-added`, `agent/codeveto-workflow-changed`, `secrets/private-key`. Repository config cannot disable or downgrade them (config error, `incomplete`); it may only path-ignore them for specific, non-catch-all paths (fixtures), and every such ignore is listed in the report (`config_notes`) and in the text header. User config and CLI flags are unrestricted.
 
 ### 6.4 Precision
 
@@ -223,7 +223,7 @@ Local anchor resolution: `--anchor <full 40/64-hex OID>` if given; else the merg
 Rules:
 
 - Strict schema: unknown keys, wrong types, unknown rule IDs or malformed TOML → `incomplete` with a precise message.
-- Repository config may: raise `fail_on` strictness (`note`/`warning`), set `fail_on = "error"`, disable or downgrade waivable rules, add `[[ignore]]` entries with specific paths and specific rule IDs or a single pack (`secrets/*`), set `[ai] enabled = false`, `[ai] required = true`, `[ai] blocking = true`, and lower limits and AI budgets. It may **not**: set `fail_on = "never"`, set `allow_inline_ignores`, ignore with a path glob matching everything or rules `*`, touch non-waivable rules, enable a network AI provider (needs `--ai` or user config), set endpoints, keys, models' base URLs, binaries or output paths, or raise any limit.
+- Repository config may: raise `fail_on` strictness (`note`/`warning`), set `fail_on = "error"`, disable or downgrade waivable rules, add `[[ignore]]` entries with specific paths (rules may be specific IDs, a pack such as `secrets/*`, or `*` when the paths are specific fixture locations), set `[ai] enabled = false`, `[ai] required = true`, `[ai] blocking = true`, and lower limits and AI budgets. It may **not**: set `fail_on = "never"`, set `allow_inline_ignores`, ignore with a catch-all path glob (`**`, `*`, `**/*` or one matching every changed file), disable or downgrade non-waivable rules, enable a network AI provider (needs `--ai` or user config), set endpoints, keys, models' base URLs, binaries or output paths, or raise any limit.
 - `--no-repo-config` ignores layer 2.
 - Repository text is only ever data. It is never interpolated into a system prompt or used to select behaviour.
 
