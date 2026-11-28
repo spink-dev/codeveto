@@ -1825,10 +1825,22 @@ def _py_import_alts(tree: ast.Module) -> dict[str, frozenset[str]]:
     return {k: frozenset(v) for k, v in names.items()}
 
 
-def _py_module_values(tree: ast.Module) -> dict[str, ast.expr]:
-    """Module-level names bound once by a plain assignment and never rebound or shadowed."""
+class _PyModule(dict[str, ast.expr]):
+    """Module constants, plus the values of assignments that run unconditionally."""
+
+    straight: frozenset[int] = frozenset()
+
+
+def _py_module_values(tree: ast.Module) -> _PyModule:
+    """Module-level names bound once by a plain assignment and never rebound or shadowed.
+
+    ``straight`` holds the value nodes of assignments made directly in a
+    module or function body (not under ``if``, ``try``, loops or ``with``):
+    only those are trusted when a scope binding is followed.
+    """
     stores: dict[str, int] = {}
     params: set[str] = set()
+    straight: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             stores[node.id] = stores.get(node.id, 0) + 1
@@ -1836,7 +1848,12 @@ def _py_module_values(tree: ast.Module) -> dict[str, ast.expr]:
             params.add(node.arg)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             params.update(node.names)
-    out: dict[str, ast.expr] = {}
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+            for stmt in node.body:
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                    straight.add(id(stmt.value))
+    out = _PyModule()
+    out.straight = frozenset(straight)
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target, value = node.targets[0], node.value
@@ -1852,9 +1869,16 @@ def _py_module_values(tree: ast.Module) -> dict[str, ast.expr]:
 def _py_values(
     node: ast.AST, env: _PyEnv | None, module: dict[str, ast.expr], depth: int = 0
 ) -> list[ast.AST]:
-    """What a name may hold (its scope's bindings, else a module constant); the node otherwise."""
+    """What a name holds: its scope binding if made unconditionally, else a module constant.
+
+    Returns ``[node]`` when the name cannot be followed (a parameter, a
+    binding made under a branch or loop, or anything not a name).
+    """
     if isinstance(node, ast.Name) and depth < 3:
         values = env.get(node.id) if env is not None else None
+        straight = getattr(module, "straight", None)
+        if values and straight is not None and not all(id(v) in straight for v in values):
+            return [node]
         if not values and node.id in module:
             values = [module[node.id]]
         if values:

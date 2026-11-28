@@ -844,3 +844,16 @@ def test_crypto_rules(rule: str, path: str, new: str, count: int) -> None:
 )
 def test_electron(path: str, new: str, expected: list[tuple[int, str]]) -> None:
     assert _hits("electron-insecure-webpreferences", path, new) == expected
+
+
+def test_branch_bindings_are_not_followed() -> None:
+    src = (
+        "import ssl\n\ndef ctx(ca_certs):\n    if ca_certs is not None:\n"
+        "        cert_reqs = ssl.CERT_REQUIRED\n    else:\n        cert_reqs = ssl.CERT_NONE\n"
+        "    return _context(cert_reqs=cert_reqs, cafile=ca_certs)\n"
+    )
+    assert _hits("tls-verification-disabled", "app/tls.py", src) == []
+    straight = (
+        "import ssl\n\ndef ctx():\n    reqs = ssl.CERT_NONE\n    return _context(cert_reqs=reqs)\n"
+    )
+    assert _hits("tls-verification-disabled", "app/tls.py", straight) == [(5, "error")]
