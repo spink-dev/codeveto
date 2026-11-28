@@ -6,12 +6,12 @@ import ast
 import re
 import textwrap
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from codeveto import languages, lexers, yamlish
 from codeveto.git import FLAG_IMAGE_PREFIX, FLAG_MODE_CHANGE, FLAG_NUL_BYTES
 from codeveto.lexers import CommentSpan
-from codeveto.model import FileKind, FileStatus, git_lines
+from codeveto.model import FileKind, FileStatus, Side, git_lines
 from codeveto.rules.base import FileContext, Hit, Severity, line_windows, rule
 from codeveto.rules.config import json_keys, parse_json
 
@@ -178,6 +178,15 @@ def _added_line_with(ctx: FileContext, needles: tuple[str, ...]) -> int | None:
     """First added line that contains one of ``needles``."""
     lines = ctx.lines
     for number in sorted(ctx.added_lines):
+        if number <= len(lines) and any(n in lines[number - 1] for n in needles):
+            return number
+    return None
+
+
+def _removed_line_with(ctx: FileContext, needles: tuple[str, ...]) -> int | None:
+    """First removed (old-side) line that contains one of ``needles``."""
+    lines = ctx.old_lines
+    for number in sorted(ctx.removed_lines):
         if number <= len(lines) and any(n in lines[number - 1] for n in needles):
             return number
     return None
@@ -450,13 +459,116 @@ _GO_BLANKET = re.compile(r" ?nolint\b(?!:)")
 _RUST_BLANKET = re.compile(
     r"#!?\[[ \t]{0,4}allow[ \t]{0,4}\([ \t]{0,4}(?:warnings|clippy::all)[ \t]{0,4}\)[ \t]{0,4}\]"
 )
+_REASON = r"[ \t]{0,8}(?:--[^\n]{0,500})?"
+_NOLINT = re.compile(r"^[ \t]{0,8}(?P<e>NOLINT(?:NEXTLINE|BEGIN)?)\b(?![ \t]{0,4}\()")
+# Suppressions written in comments (matched against each comment line's content).
+_COMMENT_BLANKETS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "c": (_NOLINT,),
+    "cpp": (_NOLINT,),
+    "objc": (_NOLINT,),
+    "csharp": (re.compile(r"^[ \t]{0,8}(?P<e>ReSharper[ \t]{1,4}disable[ \t]{1,4}All)\b"),),
+    "ruby": (
+        re.compile(
+            r"^[ \t]{0,8}(?P<e>rubocop[ \t]{0,4}:[ \t]{0,4}(?:disable|todo)[ \t]{1,4}all)\b"
+        ),
+    ),
+    "php": (
+        re.compile(r"(?:^|[ \t*])(?P<e>phpcs:ignoreFile)\b"),
+        re.compile(rf"(?:^|[ \t*])(?P<e>phpcs:(?:disable|ignore))\b{_REASON}[ \t*]{{0,16}}$"),
+        re.compile(r"(?:^|[ \t*])(?P<e>@codingStandardsIgnore(?:File|Start|Line))\b"),
+        re.compile(r"(?:^|[ \t*])(?P<e>@phpstan-ignore-(?:next-)?line)\b"),
+        re.compile(r"(?:^|[ \t*])(?P<e>@psalm-suppress[ \t]{1,4}all)\b"),
+    ),
+    "swift": (
+        re.compile(
+            r"(?:^|[ \t])(?P<e>(?:swiftlint|swiftformat):disable(?::next|:this|:previous)?"
+            r"[ \t]{1,4}all)\b"
+        ),
+    ),
+    "dart": (
+        re.compile(
+            r"^[ \t]{0,8}(?P<e>ignore(?:_for_file)?[ \t]{0,4}:[ \t]{0,4}type[ \t]{0,4}="
+            r"[ \t]{0,4}lint)\b"
+        ),
+    ),
+    "perl": (re.compile(r"^#?[ \t]{0,8}(?P<e>no[ \t]{1,4}critic)\b(?![ \t]{0,4}[(\"'q])"),),
+    "elixir": (
+        re.compile(
+            r"^[ \t]{0,8}(?P<e>credo:disable-for-(?:this-file|next-line|previous-line"
+            r"|lines:-?\d{1,6}))[ \t]{0,8}$"
+        ),
+    ),
+    "r": (re.compile(r"^[ \t]{0,8}(?P<e>nolint(?:[ \t]{1,4}start)?)[ \t]{0,8}$"),),
+    "lua": (
+        re.compile(r"^[ \t]{0,8}(?P<e>luacheck:[ \t]{0,4}(?:push[ \t]{1,4})?ignore)[ \t]{0,8}$"),
+        re.compile(
+            r"^-?[ \t]{0,8}(?P<e>@diagnostic[ \t]{1,4}disable(?:-next-line|-line)?)[ \t]{0,8}$"
+        ),
+    ),
+    "scala": (re.compile(r"^[ \t]{0,8}(?P<e>(?:scalastyle|scalafix):off)[ \t]{0,8}$"),),
+    "groovy": (re.compile(r"^[ \t]{0,8}(?P<e>codenarc-disable(?:-line)?)[ \t]{0,8}$"),),
+}
+_SUPPRESS_ALL = re.compile(
+    r"@SuppressWarnings[ \t]{0,4}\([ \t]{0,4}(?:value[ \t]{0,4}=[ \t]{0,4})?[{\[]?[ \t]{0,4}"
+    r"(?P<q>[\"'])(?P<e>all)(?P=q)"
+)
+_PRAGMA_ALL = re.compile(
+    r"^[ \t]{0,40}#[ \t]{0,4}pragma[ \t]{1,4}(?:clang|GCC)[ \t]{1,4}diagnostic[ \t]{1,4}ignored"
+    r"[ \t]{1,4}\"(?P<e>-Weverything|-Wall|-Wextra)\""
+)
+# Suppressions written in code (matched against the line; the match must start in code).
+_CODE_BLANKETS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "java": (_SUPPRESS_ALL,),
+    "groovy": (
+        _SUPPRESS_ALL,
+        re.compile(
+            r"@SuppressWarnings[ \t]{0,4}\([ \t]{0,4}\[?[ \t]{0,4}(?P<q>[\"'])(?P<e>CodeNarc)(?P=q)"
+        ),
+    ),
+    "kotlin": (
+        re.compile(
+            r"@(?:file:)?Suppress[ \t]{0,4}\([ \t]{0,4}(?P<q>\")(?P<e>warnings|ktlint)(?P=q)"
+        ),
+    ),
+    "scala": (re.compile(r"(?<![\w.])(?P<e>@nowarn)\b(?![ \t]{0,4}\([ \t]{0,4}[^) \t])"),),
+    "csharp": (
+        re.compile(
+            r"^[ \t]{0,40}(?P<e>#[ \t]{0,4}pragma[ \t]{1,4}warning[ \t]{1,4}disable)[ \t]{0,40}(?://|$)"
+        ),
+    ),
+    "c": (_PRAGMA_ALL,),
+    "cpp": (_PRAGMA_ALL,),
+    "objc": (_PRAGMA_ALL,),
+}
 
 
 @rule(
     id="hygiene/blanket-suppression",
     severity="warning",
     title="Blanket lint or type suppression",
-    languages={"python", "javascript", "typescript", "go", "rust"},
+    languages={
+        "python",
+        "javascript",
+        "typescript",
+        "go",
+        "rust",
+        "java",
+        "kotlin",
+        "c",
+        "cpp",
+        "objc",
+        "csharp",
+        "scala",
+        "groovy",
+        "swift",
+        "dart",
+        "php",
+        "ruby",
+        "perl",
+        "lua",
+        "r",
+        "elixir",
+    },
     scope="line",
     rationale=(
         "A suppression without a specific code silences every current and future finding "
@@ -477,11 +589,58 @@ def blanket_suppression(ctx: FileContext) -> Iterator[Hit]:
     ``eslint-disable`` comments without rule names and ``@ts-nocheck``; Go
     ``//nolint`` without linters; Rust ``#![allow(warnings)]`` and
     ``allow(clippy::all)``. Suppressions that name their codes are fine.
+
+    The 0.2.0 languages: Java and Groovy ``@SuppressWarnings("all")``
+    (Groovy also ``"CodeNarc"``, which silences every CodeNarc rule), Kotlin
+    ``@Suppress("warnings")`` and ``@Suppress("ktlint")``; C, C++ and
+    Objective-C clang-tidy ``NOLINT``/``NOLINTNEXTLINE``/``NOLINTBEGIN``
+    without checks and ``#pragma clang|GCC diagnostic ignored
+    "-Weverything"`` (or ``-Wall``, ``-Wextra``); C# ``#pragma warning
+    disable`` without codes and ``// ReSharper disable All``; Scala
+    ``@nowarn`` without a filter and ``scalastyle:off``/``scalafix:off``
+    without rules; Groovy ``codenarc-disable`` without rules; Swift
+    ``swiftlint:disable all`` (and ``:next``/``:this``/``:previous``,
+    ``swiftformat``); Dart ``ignore_for_file: type=lint``; PHP
+    ``phpcs:ignoreFile``, ``phpcs:disable``/``phpcs:ignore`` without
+    sniffs, ``@codingStandardsIgnore*``, ``@phpstan-ignore-line`` and
+    ``@phpstan-ignore-next-line``, ``@psalm-suppress all``; Ruby
+    ``rubocop:disable all``; Perl ``## no critic`` without policies; Elixir
+    ``credo:disable-for-*`` without a check; R ``# nolint`` (and ``nolint
+    start``) without linters; Lua ``luacheck: ignore`` without codes and
+    ``---@diagnostic disable`` without diagnostics.
     """
     added = ctx.added_lines
     if not added:
         return
     language = ctx.language
+    code_patterns = _CODE_BLANKETS.get(language, ())
+    if code_patterns:
+        masked = git_lines(ctx.masked_code)
+        for number, text in ctx.changed_lines():
+            row = masked[number - 1] if number <= len(masked) else ""
+            window = row[text.offset : text.offset + len(text)]
+            for pattern in code_patterns:
+                if pattern.pattern.startswith("^") and not text.at_line_start:
+                    continue
+                m = pattern.search(text)
+                if m is None:
+                    continue
+                found = m.group()
+                start = m.start() + len(found) - len(found.lstrip())
+                if start < len(window) and window[start] == text[start]:
+                    yield Hit(number, column=text.column(start), evidence=" ".join(found.split()))
+                    break
+    comment_patterns = _COMMENT_BLANKETS.get(language, ())
+    if comment_patterns:
+        for _, number, part in _comment_lines(ctx):
+            if number not in added:
+                continue
+            for pattern in comment_patterns:
+                m = pattern.search(part[:4000])
+                if m:
+                    yield Hit(number, evidence=" ".join(m.group("e").split()))
+                    break
+        return
     if language == "rust":
         masked = git_lines(ctx.masked_code)
         for number in sorted(added):
@@ -726,6 +885,23 @@ def quality_gate_weakened(ctx: FileContext) -> Iterator[Hit]:
       ``"off"`` or ``0``.
     - mypy (``mypy.ini``, ``.mypy.ini``, ``setup.cfg``, ``pyproject.toml``):
       ``ignore_errors`` newly true, globally or for a module.
+    - MSBuild (``*.csproj``, ``*.props``, ``*.targets``, ``*.vbproj``,
+      ``*.fsproj``): ``TreatWarningsAsErrors`` (and the MSBuild and code
+      analysis variants) no longer true, codes new in ``NoWarn``,
+      ``<Nullable>enable</Nullable>`` gone.
+    - Compiler flags in build files (CMake, Make, Meson, autoconf, Bazel,
+      Gradle, sbt, SwiftPM, ``.xcconfig``; comments skipped): fewer
+      ``-Werror``, ``/WX``, ``-warnings-as-errors``, ``-Xfatal-warnings``,
+      ``allWarningsAsErrors = true``, ``SWIFT_TREAT_WARNINGS_AS_ERRORS =
+      YES``, ``CMAKE_COMPILE_WARNING_AS_ERROR ON`` or ``werror=true`` than
+      before, or a new ``-Wno-error``/``/WX-``.
+    - PHPStan (``phpstan.neon[.dist]``): ``level`` lowered or removed; Psalm
+      (``psalm.xml[.dist]``): ``errorLevel`` raised.
+    - RuboCop (``.rubocop.yml``): a cop newly ``Enabled: false``, or
+      ``AllCops: DisabledByDefault: true``. SwiftLint (``.swiftlint.yml``): a
+      rule new in ``disabled_rules``. Dart (``analysis_options.yaml``): an
+      ``analyzer.errors`` code set to ``ignore``, a lint set to ``false``,
+      ``strict-casts``/``strict-inference``/``strict-raw-types`` turned off.
     """
     if ctx.new_text is None or (not ctx.added_lines and not ctx.deletion_points):
         return
@@ -741,6 +917,304 @@ def quality_gate_weakened(ctx: FileContext) -> Iterator[Hit]:
         for section, line in sorted(_ini_ignores(ctx.new_text).items()):
             if section not in old:
                 yield Hit(line, message=f"mypy ignore_errors turned on in [{section}]")
+    if _extension(name) in _MSBUILD_EXTENSIONS:
+        yield from _msbuild_weakened(ctx)
+    if _werror_file(name):
+        yield from _werror_weakened(ctx)
+    if name in _PHPSTAN_FILES:
+        yield from _level_weakened(ctx, _PHPSTAN_LEVEL, "PHPStan level", lower_is_weaker=True)
+    elif name in _PSALM_FILES:
+        yield from _level_weakened(ctx, _PSALM_LEVEL, "Psalm errorLevel", lower_is_weaker=False)
+    elif name in _RUBOCOP_FILES:
+        yield from _yaml_weakened(ctx, _rubocop_off, "RuboCop cop {} disabled")
+    elif name in _SWIFTLINT_FILES:
+        yield from _yaml_weakened(ctx, _swiftlint_off, "SwiftLint rule {} disabled")
+    elif name in _DART_ANALYSIS:
+        yield from _yaml_weakened(ctx, _dart_off, "Dart analyzer {} turned off")
+
+
+# --- Weakened gates of the 0.2.0 ecosystems ---------------------------------------------------
+
+_MSBUILD_EXTENSIONS = frozenset({".csproj", ".vbproj", ".fsproj", ".props", ".targets"})
+_WARN_AS_ERROR = re.compile(
+    r"<(?P<k>TreatWarningsAsErrors|MSBuildTreatWarningsAsErrors|CodeAnalysisTreatWarningsAsErrors)"
+    r"(?:[ \t][^>\n]{0,200})?>[ \t]{0,8}(?P<v>[^<\n]{0,40})<"
+)
+_NO_WARN = re.compile(r"<NoWarn(?:[ \t][^>\n]{0,200})?>(?P<v>[^<\n]{0,2000})</NoWarn>")
+_NULLABLE = re.compile(r"<Nullable>[ \t]{0,8}(?P<v>\w{1,20})[ \t]{0,8}</Nullable>")
+_XML_COMMENT = re.compile(r"<!--.{0,4000}?-->")
+
+
+def _msbuild_values(text: str | None) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """``(warnings-as-errors keys set true, NoWarn codes, Nullable values)`` with lines."""
+    strict: dict[str, int] = {}
+    codes: dict[str, int] = {}
+    nullable: dict[str, int] = {}
+    for number, line in enumerate(git_lines(text), start=1):
+        line = _XML_COMMENT.sub("", line[:4000])
+        for m in _WARN_AS_ERROR.finditer(line):
+            if m.group("v").strip().lower() == "true":
+                strict.setdefault(m.group("k"), number)
+        for m in _NO_WARN.finditer(line):
+            for code in re.split(r"[;,\s]{1,8}", m.group("v")):
+                if code and not code.startswith("$("):
+                    codes.setdefault(code, number)
+        for m in _NULLABLE.finditer(line):
+            nullable.setdefault(m.group("v").lower(), number)
+    return strict, codes, nullable
+
+
+def _msbuild_weakened(ctx: FileContext) -> Iterator[Hit]:
+    """``TreatWarningsAsErrors`` switched off, NoWarn codes added, nullable checks disabled."""
+    if not ctx.old_text:
+        return
+    old_strict, old_codes, old_nullable = _msbuild_values(ctx.old_text)
+    new_strict, new_codes, new_nullable = _msbuild_values(ctx.new_text)
+    for key in sorted(set(old_strict) - set(new_strict)):
+        line = _added_line_with(ctx, (key,))
+        message = f"MSBuild {key} turned off"
+        if line is not None:
+            yield Hit(line, message=message)
+        elif old_strict[key] in ctx.removed_lines:
+            yield Hit(old_strict[key], side=Side.OLD, message=message)
+    added = sorted(set(new_codes) - set(old_codes))
+    if added:
+        line = new_codes[added[0]]
+        yield Hit(line, message="MSBuild NoWarn now ignores " + ", ".join(added[:10]))
+    if "enable" in old_nullable and "enable" not in new_nullable:
+        line = _added_line_with(ctx, ("<Nullable>",))
+        message = "C# nullable reference type checks turned off"
+        if line is not None:
+            yield Hit(line, message=message)
+        elif old_nullable["enable"] in ctx.removed_lines:
+            yield Hit(old_nullable["enable"], side=Side.OLD, message=message)
+
+
+_WERROR_NAMES = frozenset(
+    {
+        "CMakeLists.txt",
+        "Makefile",
+        "makefile",
+        "GNUmakefile",
+        "meson.build",
+        "meson_options.txt",
+        "configure.ac",
+        "configure.in",
+        ".bazelrc",
+        "Package.swift",
+        "build.sbt",
+    }
+)
+_WERROR_SUFFIXES = (".cmake", ".mk", ".gradle", ".gradle.kts", ".xcconfig", ".sbt")
+_STRICT_FLAGS = re.compile(
+    r"(?<![\w-])(?P<k>-Werror|/WX|-warnings-as-errors|-Xfatal-warnings|-Wconf:any:e(?:rror)?"
+    r"|-Werror-all)(?![\w=:-])"
+    r"|(?P<b>allWarningsAsErrors|warningsAsErrors|(?:SWIFT|GCC)_TREAT_WARNINGS_AS_ERRORS"
+    r"|CMAKE_COMPILE_WARNING_AS_ERROR|werror)\b[ \t]{0,4}(?:[=(]|\.set\(|[ \t])[ \t]{0,4}"
+    r"(?P<v>true|YES|ON|1)\b"
+)
+_LOOSE_FLAGS = re.compile(r"(?<![\w-])(?P<k>-Wno-error|/WX-)(?![\w=-])")
+
+
+def _werror_file(name: str) -> bool:
+    return name in _WERROR_NAMES or name.endswith(_WERROR_SUFFIXES)
+
+
+def _without_comments(text: str, name: str) -> tuple[str, ...]:
+    """Lines of ``text`` with comments blanked and strings kept."""
+    lines = git_lines(text)
+    if name.endswith((".gradle", ".gradle.kts", ".sbt", "build.sbt", "Package.swift")):
+        language = languages.language_of(name)
+        spans = lexers.lex(text, language, path=name)
+        chars = list(text)
+        for span in lexers.flatten(spans)[1]:
+            for i in range(span.start, span.end):
+                if chars[i] != "\n":
+                    chars[i] = " "
+        return git_lines("".join(chars))
+    marker = "//" if name.endswith(".xcconfig") else "#"
+    out: list[str] = []
+    for line in lines:
+        cut = line.find(marker)
+        if name in ("configure.ac", "configure.in") and line.lstrip().startswith("dnl"):
+            cut = 0
+        out.append(line if cut < 0 else line[:cut])
+    return tuple(out)
+
+
+def _flags(text: str | None, name: str, pattern: re.Pattern[str]) -> dict[str, list[int]]:
+    found: dict[str, list[int]] = {}
+    if not text:
+        return found
+    for number, line in enumerate(_without_comments(text, name), start=1):
+        for m in pattern.finditer(line[:4000]):
+            key = m.group("k") or m.group("b")
+            found.setdefault(key, []).append(number)
+    return found
+
+
+def _werror_weakened(ctx: FileContext) -> Iterator[Hit]:
+    """Warnings-as-errors flags removed or ``-Wno-error`` added in build files."""
+    if not ctx.old_text:
+        return
+    name = _basename(ctx.path)
+    old_name = _basename(ctx.old_path or ctx.path)
+    old = _flags(ctx.old_text, old_name, _STRICT_FLAGS)
+    new = _flags(ctx.new_text, name, _STRICT_FLAGS)
+    for key in sorted(old):
+        lost = len(old[key]) - len(new.get(key, []))
+        if lost <= 0:
+            continue
+        removed = [n for n in old[key] if n in ctx.removed_lines]
+        line = _added_line_with(ctx, (key,))
+        message = f"Warnings-as-errors setting {key} removed or turned off"
+        if line is not None:
+            yield Hit(line, message=message)
+        elif removed:
+            yield Hit(removed[0], side=Side.OLD, message=message)
+    old_loose = _flags(ctx.old_text, old_name, _LOOSE_FLAGS)
+    for key, lines in sorted(_flags(ctx.new_text, name, _LOOSE_FLAGS).items()):
+        if len(lines) > len(old_loose.get(key, [])):
+            line = next((n for n in lines if n in ctx.added_lines), None)
+            if line is not None:
+                yield Hit(line, message=f"Warnings-as-errors switched off with {key}")
+
+
+_PHPSTAN_FILES = frozenset({"phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"})
+_PSALM_FILES = frozenset({"psalm.xml", "psalm.xml.dist", "psalm.dist.xml"})
+_PHPSTAN_LEVEL = re.compile(r"^[ \t]{1,40}level[ \t]{0,4}:[ \t]{0,4}(?P<v>\d{1,2}|max)\b")
+_PSALM_LEVEL = re.compile(r"(?<![\w-])errorLevel[ \t]{0,4}=[ \t]{0,4}[\"'](?P<v>\d{1,2})[\"']")
+_MAX_LEVEL = 10.0
+
+
+def _level(text: str | None, pattern: re.Pattern[str]) -> tuple[float, int] | None:
+    for number, line in enumerate(git_lines(text), start=1):
+        if line.lstrip().startswith("#"):
+            continue
+        m = pattern.search(line[:4000])
+        if m:
+            value = m.group("v")
+            return (_MAX_LEVEL if value == "max" else float(value)), number
+    return None
+
+
+def _level_weakened(
+    ctx: FileContext, pattern: re.Pattern[str], what: str, *, lower_is_weaker: bool
+) -> Iterator[Hit]:
+    before = _level(ctx.old_text, pattern)
+    if before is None:
+        return
+    after = _level(ctx.new_text, pattern)
+    if after is None:
+        if before[1] in ctx.removed_lines:
+            yield Hit(before[1], side=Side.OLD, message=f"{what} removed")
+        return
+    weaker = after[0] < before[0] if lower_is_weaker else after[0] > before[0]
+    if weaker:
+        old, new = (int(v) for v in (before[0], after[0]))
+        yield Hit(
+            after[1],
+            message=f"{what} lowered from {old} to {new}"
+            if lower_is_weaker
+            else f"{what} raised from {old} to {new}",
+        )
+
+
+_RUBOCOP_FILES = frozenset({".rubocop.yml", ".rubocop.yaml"})
+_SWIFTLINT_FILES = frozenset({".swiftlint.yml", ".swiftlint.yaml"})
+_DART_ANALYSIS = frozenset({"analysis_options.yaml", "analysis_options.yml"})
+_STRICT_DART = ("strict-casts", "strict-inference", "strict-raw-types")
+
+
+def _yaml_root(ctx: FileContext, *, old: bool) -> object:
+    result = ctx.old_yaml if old else ctx.yaml
+    if result is None or not result.ok or not result.documents:
+        return None
+    return yamlish.to_python(result.documents[0].root)
+
+
+def _yaml_bool(value: object) -> bool | None:
+    """A YAML 1.2 core boolean (``yamlish`` keeps scalars as strings)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.strip().lower())
+    return None
+
+
+def _rubocop_off(data: object) -> dict[str, tuple[str, ...]]:
+    """``{cop: needles}`` of cops (and ``AllCops.DisabledByDefault``) switched off."""
+    found: dict[str, tuple[str, ...]] = {}
+    if not isinstance(data, dict):
+        return found
+    for key, value in data.items():
+        if not isinstance(value, dict):
+            continue
+        if key == "AllCops" and _yaml_bool(value.get("DisabledByDefault")) is True:
+            found["AllCops.DisabledByDefault"] = ("DisabledByDefault",)
+        elif "/" in str(key) and _yaml_bool(value.get("Enabled")) is False:
+            found[str(key)] = (f"{key}:",)
+    return found
+
+
+def _swiftlint_off(data: object) -> dict[str, tuple[str, ...]]:
+    rules = _get(data, "disabled_rules")
+    if not isinstance(rules, list):
+        return {}
+    return {str(r): (str(r),) for r in rules if isinstance(r, str)}
+
+
+def _dart_off(data: object) -> dict[str, tuple[str, ...]]:
+    found: dict[str, tuple[str, ...]] = {}
+    errors = _get(data, "analyzer", "errors")
+    if isinstance(errors, dict):
+        for code, level in errors.items():
+            if level == "ignore":
+                found[f"error {code}"] = (f"{code}:",)
+    rules = _get(data, "linter", "rules")
+    if isinstance(rules, dict):
+        for name, value in rules.items():
+            if _yaml_bool(value) is False:
+                found[f"lint {name}"] = (f"{name}:",)
+    language = _get(data, "analyzer", "language")
+    if isinstance(language, dict):
+        for key in _STRICT_DART:
+            if _yaml_bool(language.get(key)) is False:
+                found[key] = (f"{key}:",)
+    return found
+
+
+def _strict_dart(data: object) -> set[str]:
+    language = _get(data, "analyzer", "language")
+    if not isinstance(language, dict):
+        return set()
+    return {k for k in _STRICT_DART if _yaml_bool(language.get(k)) is True}
+
+
+def _yaml_weakened(
+    ctx: FileContext, off: Callable[[object], dict[str, tuple[str, ...]]], message: str
+) -> Iterator[Hit]:
+    """Entries ``off`` reports on the new side and not on the old one."""
+    new = _yaml_root(ctx, old=False)
+    if new is None:
+        return
+    old = _yaml_root(ctx, old=True) if ctx.old_text else {}
+    if ctx.old_text and old is None:
+        return  # the old side did not parse: nothing to compare with
+    before = off(old)
+    for name, needles in sorted(off(new).items()):
+        if name in before:
+            continue
+        line = _added_line_with(ctx, needles)
+        if line is not None:
+            yield Hit(line, message=message.format(name))
+    if off is _dart_off:
+        for key in sorted(_strict_dart(old) - _strict_dart(new)):
+            if key in off(new):
+                continue  # reported above as turned off
+            line = _removed_line_with(ctx, (f"{key}:",))
+            if line is not None:
+                yield Hit(line, side=Side.OLD, message=f"Dart analyzer {key} removed")
 
 
 # --- Generated and minified files ----------------------------------------------------------
@@ -927,9 +1401,40 @@ def todo_added(ctx: FileContext) -> Iterator[Hit]:
             yield Hit(number, evidence=" ".join(part[m.start() : m.start() + 200].split()))
 
 
-_CODE_COMMENT_LANGUAGES = frozenset(
-    {"python", "javascript", "typescript", "go", "rust", "java", "kotlin"}
+_C_COMMENT_LANGUAGES = frozenset(
+    {"c", "cpp", "objc", "csharp", "scala", "groovy", "swift", "dart", "php", "perl", "hcl"}
 )
+_SCRIPT_COMMENT_LANGUAGES = frozenset({"ruby", "lua", "r", "elixir", "powershell"})
+_CODE_COMMENT_LANGUAGES = (
+    frozenset({"python", "javascript", "typescript", "go", "rust", "java", "kotlin"})
+    | _C_COMMENT_LANGUAGES
+    | _SCRIPT_COMMENT_LANGUAGES
+)
+# Comment contents that start a documentation line, not code: roxygen (#'), LuaLS (---),
+# Perl::Critic and comment banners (##), Ruby rdoc directives (#:), PowerShell help (.X).
+_DOC_STARTS: dict[str, tuple[str, ...]] = {
+    "r": ("'",),
+    "lua": ("-",),
+    "perl": ("#",),
+    "ruby": (":", "#"),
+    "powershell": (".",),
+    "elixir": ("#",),
+    "hcl": ("#",),
+    "php": ("#",),
+}
+_SCRIPT_KEYWORD = re.compile(
+    r"(?:def|defp|defmodule|defstruct|end|elsif|elseif|else|unless|if|local|function|return"
+    r"|require|import|alias|use|case|when|while|until|for|foreach|param|repeat|fn|library"
+    r"|puts|raise|yield|begin|rescue|ensure|class|module|break|next|throw)\b"
+)
+_SCRIPT_ASSIGN = re.compile(
+    r"^[@$]{0,2}[A-Za-z_][\w.:\[\]'\"$]{0,80}[ \t]{0,4}(?:=|<-|\+=|-=|\|\|=|:=)[ \t]{0,4}[^\s=]"
+)
+_SCRIPT_OPEN = re.compile(
+    r"(?:\{|\bdo(?:[ \t]{0,4}\|[^|\n]{0,200}\|)?|\bthen|\bfunction[ \t]{0,4}\([^)\n]{0,200}\)"
+    r"|->)$"
+)
+_CMDLET = re.compile(r"[A-Z][a-z]{1,20}-[A-Z]\w{1,60}\b")
 _C_HARD_END = (";", "{", "}")
 _C_SOFT_END = (")", ",", "(", "[", "]", "=>", "&&", "||")
 _C_KEYWORD = re.compile(
@@ -994,11 +1499,66 @@ def _c_code(lines: list[str]) -> bool:
     return hard
 
 
+def _script_code(lines: list[str], language: str) -> bool:
+    """Do ``lines`` (Ruby, Lua, R, Elixir, PowerShell) read as code?
+
+    Every line must start with a keyword, assign, call (``name(...)``), open
+    or close a block (``do``, ``then``, ``function()``, ``{``, ``}``,
+    ``end``), continue a pipeline, or (PowerShell) start with a variable or
+    cmdlet; at least one must assign or open or close a block; and none may
+    read as a sentence.
+    """
+    hard = False
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if _PROSE.search(line) or ". " in line or line.endswith((":", ".")):
+            return False
+        closes = line.startswith("}") or line == "end"
+        if closes or _SCRIPT_ASSIGN.match(line) or _SCRIPT_OPEN.search(line):
+            hard = True
+        elif not (
+            _SCRIPT_KEYWORD.match(line)
+            or (line.endswith((")", "]", ",")) and "(" in line)
+            or line.startswith(("|>", "%>%", "|"))
+            or (language == "powershell" and (line.startswith("$") or _CMDLET.match(line)))
+        ):
+            return False
+    return hard
+
+
+def _indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def _doc_example(contents: list[str], lo: int, hi: int) -> bool:
+    """Is ``contents[lo:hi]`` an example indented under prose (rdoc, YARD, Javadoc style)?
+
+    The example lines are all indented by two or more spaces, and either
+    deeper than the prose lines around them or part of a run that is
+    indented throughout (the middle of a long example).
+    """
+    inner = [_indent_of(c) for c in contents[lo:hi] if c.strip()]
+    outer = [_indent_of(c) for c in contents[:lo] + contents[hi:] if c.strip()]
+    if not inner or min(inner) < 2:
+        return False
+    return not outer or min(outer) >= 2 or min(inner) > min(outer)
+
+
 _TRIM = 3
 """Prose lines at either end of a run that are tried without (a heading, a TODO)."""
 
 
-def _code_window(contents: list[str], python: bool) -> tuple[int, int] | None:
+def _reads_as_code(part: list[str], language: str) -> bool:
+    if language == "python":
+        return _python_code("\n".join(part))
+    if language in _SCRIPT_COMMENT_LANGUAGES:
+        return _script_code(part, language)
+    return _c_code(part)
+
+
+def _code_window(contents: list[str], language: str) -> tuple[int, int] | None:
     """The widest ``[lo, hi)`` slice of three or more lines that reads as code."""
     size = len(contents)
     for trim in range(min(2 * _TRIM, size - 3) + 1):
@@ -1006,8 +1566,7 @@ def _code_window(contents: list[str], python: bool) -> tuple[int, int] | None:
             hi = size - (trim - lo)
             if trim - lo > _TRIM or hi - lo < 3:
                 continue
-            part = contents[lo:hi]
-            if _python_code("\n".join(part)) if python else _c_code(part):
+            if _reads_as_code(contents[lo:hi], language):
                 return lo, hi
     return None
 
@@ -1035,20 +1594,32 @@ def commented_out_code(ctx: FileContext) -> Iterator[Hit]:
     and none reads as a sentence. Up to three prose lines at either end of a
     run (a heading, a TODO) are left out of it. Doc comments (``///``,
     ``/** */``), doctests and fenced examples never count.
+
+    The 0.2.0 languages: C, C++, Objective-C, C#, Scala, Groovy, Swift,
+    Dart, PHP, Perl and HCL use the C-family test (``#`` comments too where
+    the language has them); Ruby, Lua, R, Elixir and PowerShell, whose
+    statements end without ``;``, use a script test (see
+    :func:`_script_code`). Roxygen ``#'``, LuaLS ``---``, Perl ``##``, rdoc
+    ``#:`` and PowerShell ``.HELP`` lines are documentation, and in the
+    script languages so is an example indented under a prose line of the
+    same comment (rdoc and YARD style).
     """
     if not ctx.added_lines:
         return
-    python = ctx.language == "python"
+    language = ctx.language
+    doc_starts = (">>>", "```", "/", "!", *_DOC_STARTS.get(language, ()))
     for run in _line_comment_runs(ctx):
         numbers = [n for n, _ in run]
         if not any(n in ctx.added_lines for n in numbers):
             continue
         contents = [c for _, c in run]
-        if any(c.lstrip().startswith((">>>", "```", "/", "!")) for c in contents):
+        if any(c.lstrip().startswith(doc_starts) for c in contents):
             continue
-        found = _code_window(contents, python)
+        found = _code_window(contents, language)
         if found is not None:
             lo, hi = found
+            if language in _SCRIPT_COMMENT_LANGUAGES and _doc_example(contents, lo, hi):
+                continue
             if any(n in ctx.added_lines for n in numbers[lo:hi]):
                 evidence = " ".join(" ".join(contents[lo:hi]).split())[:300]
                 yield Hit(numbers[lo], end_line=numbers[hi - 1], evidence=evidence)
