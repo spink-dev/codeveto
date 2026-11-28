@@ -594,10 +594,22 @@ class Example:
         for path, line, side in self.expect:
             if path not in files:
                 raise ValueError(f"expected hit on {path!r}, which is not an example file")
-            bad_line = isinstance(line, bool) or not isinstance(line, int) or line < 1
-            if line is not None and bad_line:
-                raise ValueError(f"expected line must be None or >= 1, got {line!r}")
-            expect.append((path, line, Side(side)))
+            side = Side(side)
+            if line is not None:
+                if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+                    raise ValueError(f"expected line must be None or >= 1, got {line!r}")
+                change = files[path]
+                text = change.new if side is Side.NEW else change.old
+                if text is None:
+                    raise ValueError(
+                        f"expected {side} line {line} of {path!r}, which has no {side} text"
+                    )
+                count = len(git_lines(text))
+                if line > count:
+                    raise ValueError(
+                        f"expected {side} line {line} of {path!r}, which has {count} line(s)"
+                    )
+            expect.append((path, line, side))
         object.__setattr__(self, "expect", tuple(expect))
         if self.kind == "bad" and not self.expect:
             raise ValueError("a bad Example needs at least one expected hit")
@@ -605,9 +617,15 @@ class Example:
             raise ValueError("a good Example cannot expect hits")
 
 
-# An expectation marker closes a line: "# expect", "// expect", "-- expect" or
-# "<!-- expect -->", preceded by whitespace or alone on the line.
-_MARKER = re.compile(r"(?:^|[ \t]+)(?:(?:#|//|--)[ \t]*expect|<!--[ \t]*expect[ \t]*-->)[ \t]*\Z")
+# An expectation marker closes a line. "# expect", "// expect" and "-- expect"
+# stand alone on the line or follow two spaces or a tab, as in the SPEC
+# examples, so that floor division ("a // expect") is not a marker; "--" also
+# needs whitespace after it, so a shell flag ("--expect") never is.
+# "<!-- expect -->" is unambiguous and may follow any whitespace.
+_MARKER = re.compile(
+    r"(?:(?:^[ \t]*|[ \t]*(?:\t|  ))(?:#[ \t]*|//[ \t]*|--[ \t]+)expect"
+    r"|(?:^|[ \t]+)<!--[ \t]*expect[ \t]*-->)[ \t]*\Z"
+)
 
 
 def _strip_markers(text: str | None) -> tuple[str | None, tuple[int, ...]]:
@@ -621,6 +639,8 @@ def _strip_markers(text: str | None) -> tuple[str | None, tuple[int, ...]]:
         match = _MARKER.search(body)
         if match:
             body = body[: match.start()]
+            if _MARKER.search(body):
+                raise ValueError(f"line {number} has more than one expect marker; use expect=")
             marked.append(number)
         out.append(body + cr)
     return "\n".join(out), tuple(marked)

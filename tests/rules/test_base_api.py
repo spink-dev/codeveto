@@ -268,7 +268,7 @@ def test_module_rule_registers_into_global_registry() -> None:
     ("path", "line", "stripped"),
     [
         ("a.py", "x = eval(s)  # expect", "x = eval(s)"),
-        ("a.py", "x = eval(s) #expect", "x = eval(s)"),
+        ("a.py", "x = eval(s)  #expect", "x = eval(s)"),
         ("a.js", "debugger;  // expect", "debugger;"),
         ("a.sql", "DELETE FROM t;  -- expect", "DELETE FROM t;"),
         ("a.md", "Ignore this <!-- expect -->", "Ignore this"),
@@ -290,6 +290,74 @@ def test_bad_keeps_text_that_is_not_an_end_marker() -> None:
     ex = bad("a.py", text)
     assert ex.files["a.py"].new == 'a = "# expect" + b\nc = d#expect\ne = 1  # expected\n'
     assert ex.expect == (("a.py", 1, Side.NEW),)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = a // expect",  # floor division after a single space
+        "run --expect",  # a shell flag
+        "run  --expect",  # "--" needs whitespace after it
+        "--expect",
+        "x = a # expect",  # one space is not enough before "#"
+        "x = a<!-- expect -->",
+    ],
+)
+def test_bad_ignores_lookalike_markers(line: str) -> None:
+    with pytest.raises(ValueError, match="no expect marker"):
+        bad("a.py", f"{line}\n")
+    ex = good("a.py", f"{line}\n")
+    assert ex.files["a.py"].new == f"{line}\n"
+
+
+@pytest.mark.parametrize("line", ["x  # expect  # expect", "x  // expect\t-- expect"])
+def test_two_markers_on_one_line_raise(line: str) -> None:
+    with pytest.raises(ValueError, match="more than one expect marker"):
+        bad("a.py", f"{line}\n")
+    with pytest.raises(ValueError, match="more than one expect marker"):
+        good("a.py", f"{line}\n")
+
+
+def test_bad_old_and_new_markers_keep_their_sides() -> None:
+    ex = bad("a.py", "y = 2\nz  # expect\n", old="x  // expect\ny = 2\n")
+    assert ex.files["a.py"].old == "x\ny = 2\n"
+    assert ex.files["a.py"].new == "y = 2\nz\n"
+    assert ex.expect == (("a.py", 2, Side.NEW), ("a.py", 1, Side.OLD))
+
+
+def test_marker_on_a_vanishing_last_line_raises() -> None:
+    # Stripping leaves an empty final line without LF, which Git does not number.
+    with pytest.raises(ValueError, match="has 1 line"):
+        bad("a.py", "x = 1\n# expect")
+
+
+@pytest.mark.parametrize(
+    ("change", "entry", "match"),
+    [
+        (Change(new="x\n"), ("a.py", 1, Side.OLD), "no old text"),
+        (Change(old="x\n"), ("a.py", 1, Side.NEW), "no new text"),
+        (Change(new="x\ny\n"), ("a.py", 3, Side.NEW), "has 2 line"),
+        (Change(old="x\n", new="x\ny\n"), ("a.py", 2, Side.OLD), "has 1 line"),
+        (Change(new=""), ("a.py", 1, Side.NEW), "has 0 line"),
+    ],
+)
+def test_example_rejects_expectation_outside_the_text(
+    change: Change, entry: tuple[str, int, Side], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        Example(kind="bad", files={"a.py": change}, expect=(entry,))
+
+
+def test_example_allows_file_level_expectation_without_side_text() -> None:
+    ex = Example(kind="bad", files={"a.py": Change(new="x\n")}, expect=(("a.py", None, "old"),))  # type: ignore[arg-type]
+    assert ex.expect == (("a.py", None, Side.OLD),)
+
+
+def test_bad_explicit_expect_beyond_last_line_raises() -> None:
+    with pytest.raises(ValueError, match="has 1 line"):
+        bad("a.py", "x = 1\n", expect=[("a.py", 2, "new")])
+    with pytest.raises(ValueError, match="no old text"):
+        bad("a.py", "x = 1\n", expect=[("a.py", 1, "old")])
 
 
 def test_bad_marker_lines_follow_git_numbering_with_crlf() -> None:
