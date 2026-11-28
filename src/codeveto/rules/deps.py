@@ -7,6 +7,14 @@ lockfile in a text-named file), text formats (``requirements*.txt``,
 ``.npmrc``, ``pip.conf``, ``.gitmodules``) line by line. Parsed values only
 locate their lines through bounded per-line patterns.
 
+The 0.2.0 ecosystems: XML manifests and registry files (Maven, NuGet) go
+through :func:`xml_read`, a bounded reader that never expands entities;
+build scripts and code-like manifests (Gradle, ``Package.swift``,
+``Podfile``, ``mix.exs``, ``cpanfile``, rockspecs, Terraform) are read line
+by line through :func:`code_events` without being evaluated, so computed
+values are skipped; ``pubspec.yaml`` and ``pubspec.lock`` use ``yamlish``;
+R ``DESCRIPTION`` is read as DCF.
+
 Most rules are ``line`` rules with ``evidence`` (the engine drops findings
 that already existed on the old side); the rules that compare old and new
 themselves are ``file`` or ``change`` rules.
@@ -14,6 +22,9 @@ themselves are ``file`` or ``change`` rules.
 
 from __future__ import annotations
 
+import bisect
+import dataclasses
+import hashlib
 import json
 import re
 import tomllib
@@ -51,7 +62,26 @@ MANIFESTS = {
     "Cargo.toml": "cargo",
     "go.mod": "go",
     "Gemfile": "ruby",
+    "pom.xml": "maven",
+    "build.gradle": "gradle",
+    "build.gradle.kts": "gradle",
+    "settings.gradle": "gradle",
+    "settings.gradle.kts": "gradle",
+    "Directory.Packages.props": "nuget",
+    "packages.config": "nuget",
+    "Package.swift": "swift",
+    "Podfile": "cocoapods",
+    "pubspec.yaml": "pub",
+    "mix.exs": "hex",
+    "cpanfile": "cpan",
+    "DESCRIPTION": "r",
 }
+# Manifests named by suffix: the kind manifest_kind() returns and the ecosystem.
+_MANIFEST_SUFFIXES = (
+    (".csproj", "csproj", "nuget"),
+    (".rockspec", "rockspec", "luarocks"),
+    (".tf", "terraform", "terraform"),
+)
 LOCKFILES = {
     "package-lock.json": "npm",
     "npm-shrinkwrap.json": "npm",
@@ -65,15 +95,53 @@ LOCKFILES = {
     "go.sum": "go",
     "Gemfile.lock": "ruby",
     "composer.lock": "composer",
+    "gradle.lockfile": "gradle",
+    "packages.lock.json": "nuget",
+    "Package.resolved": "swift",
+    "Podfile.lock": "cocoapods",
+    "pubspec.lock": "pub",
+    "mix.lock": "hex",
+    "cpanfile.snapshot": "cpan",
+    "renv.lock": "r",
+    ".terraform.lock.hcl": "terraform",
 }
+_GRADLE_SCRIPTS = frozenset(
+    {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+)
 
 
 def manifest_kind(path: str) -> str | None:
-    """The manifest format of ``path`` (``requirements`` for requirements files)."""
+    """The manifest format of ``path``.
+
+    The file name for named manifests; ``requirements`` for requirements
+    files, ``build.gradle`` for every Gradle build or settings script,
+    ``csproj``, ``rockspec`` and ``terraform`` (``*.tf``) for those suffixes.
+    """
     name = _base(path)
+    if name in _GRADLE_SCRIPTS:
+        return "build.gradle"
     if name in MANIFESTS:
         return name
+    for suffix, kind, _eco in _MANIFEST_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return kind
     return "requirements" if _is_requirements(path) else None
+
+
+def manifest_ecosystem(path: str) -> str | None:
+    """The ecosystem of a manifest path (requirements files excluded), else ``None``."""
+    name = _base(path)
+    if name in MANIFESTS:
+        return MANIFESTS[name]
+    for suffix, _kind, eco in _MANIFEST_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return eco
+    return None
+
+
+def lockfile_ecosystem(path: str) -> str | None:
+    """The ecosystem of a lockfile path, else ``None``."""
+    return LOCKFILES.get(_base(path))
 
 
 # --- Small parsing helpers -------------------------------------------------------------
@@ -245,6 +313,378 @@ def json_locate(keys: list[tuple[int, str, int]], section: str, name: str) -> in
     return None
 
 
+_JSON_STRING_FIELD = re.compile(
+    r'\s{0,80}"([A-Za-z_][\w-]{0,60})"\s{0,5}:\s{0,5}"((?:[^"\\\n]|\\.){0,4000})"'
+)
+
+
+def json_string_lines(lines: tuple[str, ...], field: str) -> list[tuple[int, str]]:
+    """``(line, value)`` of each line that holds ``"field": "string"`` (value unescaped)."""
+    out: list[tuple[int, str]] = []
+    for number, line in enumerate(lines, start=1):
+        m = _JSON_STRING_FIELD.match(line)
+        if m is not None and m.group(1) == field:
+            try:
+                out.append((number, json.loads('"' + m.group(2) + '"')))
+            except ValueError:
+                continue
+    return out
+
+
+# --- XML ---------------------------------------------------------------------------------
+#
+# pom.xml, settings.xml, *.csproj, Directory.Packages.props, packages.config and
+# nuget.config are read by this small reader rather than xml.etree or any other
+# parser that expands entities: it never expands a declared entity (only the five
+# predefined ones and character references), never fetches anything, and runs in
+# linear time with a depth limit. A document that declares entities could hide a
+# value behind one, so it is reported as partial coverage; so is a document the
+# reader could not finish (an unterminated tag, comment or section).
+
+_XML_NAME = re.compile(r"\s{0,5}([A-Za-z_][\w.:-]{0,200})")
+_XML_ATTR = re.compile(
+    r"([A-Za-z_][\w.:-]{0,200})\s{0,20}=\s{0,20}(?:\"([^\"]{0,20000})\"|'([^']{0,20000})')"
+)
+_XML_REF = re.compile(r"&(#x[0-9A-Fa-f]{1,6}|#[0-9]{1,7}|lt|gt|amp|quot|apos);")
+_XML_ENTITIES = {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "apos": "'"}
+_XML_MAX_DEPTH = 256
+
+
+def _xml_unescape(text: str) -> str:
+    def one(m: re.Match[str]) -> str:
+        ref = m.group(1)
+        if ref.startswith("#x"):
+            code = int(ref[2:], 16)
+        elif ref.startswith("#"):
+            code = int(ref[1:])
+        else:
+            return _XML_ENTITIES[ref]
+        return chr(code) if 0 < code <= 0x10FFFF else m.group(0)
+
+    return _XML_REF.sub(one, text) if "&" in text else text
+
+
+@dataclass(slots=True, eq=False)
+class XmlNode:
+    """One element: local name (prefix dropped), attributes, direct text and lines."""
+
+    name: str
+    attrs: dict[str, str]
+    line: int
+    end: int
+    children: list[XmlNode]
+    text: str = ""
+    text_line: int = 0
+
+    def child(self, name: str) -> XmlNode | None:
+        for node in self.children:
+            if node.name == name:
+                return node
+        return None
+
+    def all(self, name: str) -> list[XmlNode]:
+        return [node for node in self.children if node.name == name]
+
+    def value(self, name: str) -> tuple[str, int] | None:
+        """Stripped text and line of the first child ``name``."""
+        node = self.child(name)
+        if node is None:
+            return None
+        return node.text.strip(), node.text_line or node.line
+
+    def walk(self, depth: int = 0) -> Iterator[XmlNode]:
+        yield self
+        if depth < _XML_MAX_DEPTH:
+            for node in self.children:
+                yield from node.walk(depth + 1)
+
+
+@dataclass(frozen=True, slots=True)
+class XmlDoc:
+    root: XmlNode | None
+    problem: str | None
+
+
+def _xml_scan_to(text: str, start: int, brackets: bool) -> int:
+    """Index of the ``>`` closing a tag or declaration (quotes and ``[...]`` skipped), or -1."""
+    quote = ""
+    depth = 0
+    for i in range(start, len(text)):
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote = c
+        elif brackets and c == "[":
+            depth += 1
+        elif brackets and c == "]":
+            depth -= 1
+        elif c == ">" and depth <= 0:
+            return i
+        elif c == "<" and not brackets:
+            return -1
+    return -1
+
+
+def xml_read(text: str) -> XmlDoc:
+    """Read an XML document into :class:`XmlNode` elements (see the section comment)."""
+    text = text.removeprefix("﻿")
+    newlines = [i for i, c in enumerate(text) if c == "\n"]
+
+    def line_at(pos: int) -> int:
+        return bisect.bisect_left(newlines, pos) + 1
+
+    top = XmlNode("#document", {}, 1, 1, [])
+    stack = [top]
+    pos = 0
+    problem: str | None = None
+
+    def add_text(chunk: str, at: int) -> None:
+        node = stack[-1]
+        if node is top or not chunk:
+            return
+        if not node.text_line and chunk.strip():
+            lead = len(chunk) - len(chunk.lstrip())
+            node.text_line = line_at(at + lead)
+        node.text += chunk
+
+    while pos < len(text):
+        lt = text.find("<", pos)
+        if lt < 0:
+            add_text(_xml_unescape(text[pos:]), pos)
+            break
+        if lt > pos:
+            add_text(_xml_unescape(text[pos:lt]), pos)
+        if text.startswith("<!--", lt):
+            end = text.find("-->", lt + 4)
+            if end < 0:
+                problem = "XML comment not closed"
+                break
+            pos = end + 3
+        elif text.startswith("<![CDATA[", lt):
+            end = text.find("]]>", lt + 9)
+            if end < 0:
+                problem = "XML CDATA section not closed"
+                break
+            add_text(text[lt + 9 : end], lt + 9)
+            pos = end + 3
+        elif text.startswith("<?", lt):
+            end = text.find("?>", lt + 2)
+            if end < 0:
+                problem = "XML processing instruction not closed"
+                break
+            pos = end + 2
+        elif text.startswith("<!", lt):
+            end = _xml_scan_to(text, lt + 2, brackets=True)
+            if end < 0:
+                problem = "XML declaration not closed"
+                break
+            if "<!ENTITY" in text[lt:end]:
+                problem = "XML entity declarations are not expanded"
+            pos = end + 1
+        elif text.startswith("</", lt):
+            end = text.find(">", lt + 2)
+            if end < 0:
+                problem = "XML end tag not closed"
+                break
+            name = text[lt + 2 : end].strip().rsplit(":", 1)[-1]
+            for k in range(len(stack) - 1, 0, -1):
+                if stack[k].name == name:
+                    for node in stack[k:]:
+                        node.end = line_at(end)
+                    del stack[k:]
+                    break
+            pos = end + 1
+        else:
+            m = _XML_NAME.match(text, lt + 1)
+            if m is None or m.start(1) != lt + 1:
+                add_text("<", lt)  # a stray '<' in text
+                pos = lt + 1
+                continue
+            end = _xml_scan_to(text, lt + 1, brackets=False)
+            if end < 0:
+                problem = "XML tag not closed"
+                break
+            tag = text[m.end(1) : end]
+            closed = tag.rstrip().endswith("/")
+            attrs = {
+                a.group(1).rsplit(":", 1)[-1]: _xml_unescape(
+                    a.group(2) if a.group(2) is not None else a.group(3)
+                )
+                for a in _XML_ATTR.finditer(tag)
+            }
+            line = line_at(lt)
+            node = XmlNode(m.group(1).rsplit(":", 1)[-1], attrs, line, line_at(end), [])
+            if len(stack) > _XML_MAX_DEPTH:
+                problem = "XML nested too deeply"
+                break
+            stack[-1].children.append(node)
+            if not closed:
+                stack.append(node)
+            pos = end + 1
+    if problem is None and len(stack) > 1:
+        problem = "XML element not closed"
+    root = next(iter(top.children), None)
+    return XmlDoc(root, problem)
+
+
+# --- Code-like manifests (Gradle, HCL, Swift, Lua, Ruby) ------------------------------------
+#
+# Build scripts are code: they are read line by line, never evaluated. A walker
+# strips comments, keeps string literals whole and splits each line at the braces
+# outside strings, so readers see block structure. Anything computed (a variable
+# version, a helper function that adds a repository, a loop) is not seen.
+
+
+@dataclass(frozen=True, slots=True)
+class CodeEvent:
+    """``open`` (a ``{``), ``close`` (a ``}``) or ``text`` (code between braces)."""
+
+    kind: str
+    line: int
+    text: str
+
+
+def code_events(
+    lines: tuple[str, ...], *, slash: bool = True, hash_comments: bool = False, lua: bool = False
+) -> Iterator[CodeEvent]:
+    """Comment-free code split at braces; ``open`` events carry the code before the brace.
+
+    ``slash``: ``//`` and ``/* */`` comments; ``hash_comments``: ``#`` comments; ``lua``:
+    ``--`` and ``--[[ ]]`` comments and ``[[ ]]`` long strings. Strings in ``'``,
+    ``"`` and their tripled forms are kept; braces inside them do not count. HCL heredocs
+    (``<<EOF``) are skipped.
+    """
+    block_end = ""  # inside a block comment or long string: its terminator
+    block_keep = False  # a long string (kept) rather than a comment (dropped)
+    triple = ""  # inside a triple-quoted string: its delimiter
+    heredoc = ""
+    for number, line in enumerate(lines, start=1):
+        if heredoc:
+            if line.strip() == heredoc:
+                heredoc = ""
+            continue
+        buf: list[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if block_end:
+                end = line.find(block_end, i)
+                if end < 0:
+                    if block_keep:
+                        buf.append(line[i:])
+                    i = n
+                    break
+                if block_keep:
+                    buf.append(line[i : end + len(block_end)])
+                i = end + len(block_end)
+                block_end = ""
+                continue
+            if triple:
+                end = line.find(triple, i)
+                if end < 0:
+                    buf.append(line[i:])
+                    i = n
+                    break
+                buf.append(line[i : end + 3])
+                i = end + 3
+                triple = ""
+                continue
+            c = line[i]
+            if c in "\"'":
+                if line.startswith(c * 3, i):
+                    end = line.find(c * 3, i + 3)
+                    if end < 0:
+                        buf.append(line[i:])
+                        triple = c * 3
+                        i = n
+                        break
+                    buf.append(line[i : end + 3])
+                    i = end + 3
+                    continue
+                j = i + 1
+                while j < n and line[j] != c:
+                    j += 2 if line[j] == "\\" else 1
+                buf.append(line[i : j + 1])
+                i = j + 1
+                continue
+            if slash and line.startswith("//", i):
+                break
+            if slash and line.startswith("/*", i):
+                block_end, block_keep = "*/", False
+                buf.append(" ")
+                i += 2
+                continue
+            if hash_comments and c == "#":
+                break
+            if lua and line.startswith("--", i):
+                m = re.match(r"--\[(=*)\[", line[i : i + 40])
+                if m is None:
+                    break
+                block_end, block_keep = "]" + m.group(1) + "]", False
+                i += m.end()
+                continue
+            if lua and c == "[":
+                m = re.match(r"\[(=*)\[", line[i : i + 40])
+                if m is not None:
+                    block_end, block_keep = "]" + m.group(1) + "]", True
+                    buf.append(line[i : i + m.end()])
+                    i += m.end()
+                    continue
+            if c in "{}":
+                yield CodeEvent("text", number, "".join(buf))
+                buf = []
+                yield CodeEvent("open" if c == "{" else "close", number, "")
+                i += 1
+                continue
+            if hash_comments and c == "<" and line.startswith("<<", i):
+                m = re.match(r"<<-?\s{0,5}([A-Za-z_]\w{0,60})\s{0,40}\Z", line[i : i + 120])
+                if m is not None and i + m.end() >= n:
+                    heredoc = m.group(1)
+                    buf.append('""')
+                    break
+            buf.append(c)
+            i += 1
+        yield CodeEvent("text", number, "".join(buf))
+
+
+_BLOCK_NAME = re.compile(
+    r"(?:^|\W)([A-Za-z_][\w-]{0,100})\s{0,10}((?:\"[^\"]{0,300}\"\s{0,10}){0,3})"
+    r"(=\s{0,10})?(?:\([^()]{0,300}\)\s{0,10})?\Z"
+)
+
+
+@dataclass(slots=True, eq=False)
+class Block:
+    """A ``{...}`` block: the identifier before it, its string labels, ``name = {`` or not."""
+
+    name: str
+    labels: tuple[str, ...]
+    attr: bool
+    head: str
+    line: int
+    end: int = 0
+    data: dict[str, object] = dataclasses.field(default_factory=dict)
+
+
+def block_of(head: str, line: int) -> Block:
+    """The block a ``{`` opens, named from the code before it on its line."""
+    tail = head[-400:].rstrip()
+    m = _BLOCK_NAME.search(tail)
+    if m is None:
+        return Block("", (), False, tail, line)
+    labels = tuple(re.findall(r"\"([^\"]{0,300})\"", m.group(2) or ""))
+    return Block(m.group(1), labels, m.group(3) is not None, tail, line)
+
+
+_STRING = re.compile(r"\"((?:[^\"\\\n]|\\.){0,4000})\"|'((?:[^'\\\n]|\\.){0,4000})'")
+
+
+def _string_value(m: re.Match[str]) -> str:
+    return m.group(1) if m.group(1) is not None else m.group(2)
+
+
 # --- Dependencies ------------------------------------------------------------------------
 
 
@@ -253,8 +693,15 @@ class Dep:
     """One dependency declaration.
 
     ``kind`` is ``version`` (from a registry), ``url``, ``git``, ``path``
-    (local or workspace) or ``source`` (an override that does not declare
-    a dependency itself, like ``tool.uv.sources``).
+    (local or workspace) or ``source-*`` (an override that does not declare
+    a dependency itself, like ``tool.uv.sources``). ``git-pinned`` is a Git
+    source pinned to a tag or commit in an ecosystem whose Git sources are
+    reported only when unpinned (SwiftPM, CocoaPods, pub, Mix, CPAN, R,
+    Terraform). ``line``..``end`` are the lines that name the dependency
+    (``end`` only when they span lines); ``spec_line``..``spec_end`` are
+    where its version or source is written when that is elsewhere, and
+    ``spec_from`` the line of the Maven property it comes from. ``override`` marks a forced
+    resolution (pub ``dependency_overrides``, Mix ``override: true``).
     """
 
     ecosystem: str
@@ -263,6 +710,11 @@ class Dep:
     spec: str
     kind: str
     line: int | None
+    end: int | None = None
+    override: bool = False
+    spec_line: int | None = None
+    spec_end: int | None = None
+    spec_from: int | None = None
 
     @property
     def key(self) -> str:
@@ -540,10 +992,26 @@ _GEM = re.compile(r"\s{0,40}gem\s{1,10}[\"']([^\"']{1,200})[\"'](.{0,2000})")
 _GEM_VERSION = re.compile(r"\s{0,10},\s{0,10}[\"']([^\"']{1,100})[\"']")
 
 
+_GEM_BLOCK = re.compile(
+    r"(\s{0,40})(git|github|path)\s{1,10}\(?\s{0,5}[\"'][^\"']{1,2000}[\"'].{0,2000}\bdo\s{0,10}(?:\|[^|]{0,100}\|)?\s{0,10}\Z"
+)
+
+
 def _gemfile_deps(lines: tuple[str, ...]) -> list[Dep]:
+    """``gem`` lines; gems inside ``git``/``github``/``path ... do`` blocks take that kind."""
     out: list[Dep] = []
+    block: tuple[str, str] | None = None  # (indent, kind) of the open git/path block
     for number, raw in enumerate(lines, start=1):
-        m = _GEM.match(_strip_hash_comment(raw))
+        code = _strip_hash_comment(raw)
+        if block is None:
+            b = _GEM_BLOCK.match(code.rstrip())
+            if b is not None:
+                block = (b.group(1), "path" if b.group(2) == "path" else "git")
+                continue
+        elif code.strip() == "end" and code[: len(code) - len(code.lstrip())] == block[0]:
+            block = None
+            continue
+        m = _GEM.match(code)
         if m is None:
             continue
         rest = m.group(2)
@@ -551,6 +1019,8 @@ def _gemfile_deps(lines: tuple[str, ...]) -> list[Dep]:
             kind = "git"
         elif re.search(r"\bpath\s{0,3}(?::|=>)", rest):
             kind = "path"
+        elif block is not None:
+            kind = block[1]
         else:
             kind = "version"
         versions = []
@@ -565,11 +1035,972 @@ def _gemfile_deps(lines: tuple[str, ...]) -> list[Dep]:
     return out
 
 
+_BRANCH_REFS = frozenset(
+    {"main", "master", "develop", "development", "dev", "trunk", "head", "latest", "stable"}
+)
+
+
+def _pinned_ref(ref: str | None) -> bool:
+    """A Git ref that names a tag or commit (not empty and not a usual branch name)."""
+    return bool(ref and ref.strip()) and ref.strip().lower() not in _BRANCH_REFS
+
+
+def code_lines(lines: tuple[str, ...], **kw: bool) -> list[str]:
+    """Each line without comments (strings and braces kept), from :func:`code_events`."""
+    out = [""] * len(lines)
+    for event in code_events(lines, **kw):
+        piece = event.text if event.kind == "text" else "{" if event.kind == "open" else "}"
+        out[event.line - 1] += piece
+    return out
+
+
+def _gather(code: list[str], start: int, col: int, open_: str, close: str) -> tuple[str, int]:
+    """The bracketed text opening at ``code[start][col]`` and its last line (at most 40 lines).
+
+    Brackets inside ``"..."`` and ``'...'`` strings do not count.
+    """
+    depth = 0
+    parts: list[str] = []
+    stop = min(start + 40, len(code))
+    for index in range(start, stop):
+        text = code[index][col:] if index == start else code[index]
+        i = 0
+        n = len(text)
+        while i < n:
+            c = text[i]
+            if c in "\"'":
+                j = i + 1
+                while j < n and text[j] != c:
+                    j += 2 if text[j] == "\\" else 1
+                i = j + 1
+                continue
+            if c == open_:
+                depth += 1
+            elif c == close:
+                depth -= 1
+                if depth == 0:
+                    parts.append(text[: i + 1])
+                    return " ".join(parts), index + 1
+            i += 1
+        parts.append(text)
+    return " ".join(parts), stop
+
+
+# --- Maven (pom.xml) -----------------------------------------------------------------------
+
+_MAVEN_PROPERTY = re.compile(r"\$\{([\w.-]{1,200})\}")
+_OPEN_RANGE = re.compile(r"[\[(][^\[\]()]{0,200},\s{0,10}[)\]]\s{0,10}\Z")
+
+
+def _maven_props(root: XmlNode) -> dict[str, tuple[str, int]]:
+    props: dict[str, tuple[str, int]] = {}
+    for node in root.all("properties"):
+        for prop in node.children:
+            props.setdefault(prop.name, (prop.text.strip(), prop.text_line or prop.line))
+    for key in ("version", "groupId"):
+        value = root.value(key)
+        if value is not None:
+            props.setdefault(f"project.{key}", value)
+    return props
+
+
+def _maven_resolve(value: str, props: dict[str, tuple[str, int]]) -> tuple[str, int | None]:
+    """A ``${property}`` resolved through the pom's own properties (and the line it came from)."""
+    line = None
+    for _ in range(5):
+        m = _MAVEN_PROPERTY.fullmatch(value.strip())
+        if m is None or m.group(1) not in props:
+            break
+        value, line = props[m.group(1)]
+    return value, line
+
+
+def _maven_deps(lines: tuple[str, ...]) -> list[Dep]:
+    root = xml_read("\n".join(lines)).root
+    if root is None or root.name != "project":
+        return []
+    props = _maven_props(root)
+    own_group = props.get("project.groupId", ("", 0))[0]
+    out: list[Dep] = []
+    for parent in root.walk():
+        if parent.name not in ("dependencies", "plugins", "extensions"):
+            continue
+        for node in parent.children:
+            if node.name not in ("dependency", "plugin", "extension"):
+                continue
+            artifact = node.value("artifactId")
+            if artifact is None or not artifact[0]:
+                continue
+            group = node.value("groupId")
+            group_text = group[0] if group else ""
+            if not group_text and node.name == "plugin":
+                group_text = "org.apache.maven.plugins"
+            group_text = _maven_resolve(group_text, props)[0]
+            version = node.value("version")
+            spec, spec_from = _maven_resolve(version[0], props) if version else ("", None)
+            scope = node.value("scope")
+            kind = "version"
+            raw_version = version[0] if version else ""
+            if (scope and scope[0] == "system") or raw_version in (
+                "${project.version}",
+                "${version}",
+            ):
+                kind = "path"  # a local jar, or a module of this build
+            elif own_group and group_text == own_group and not raw_version:
+                kind = "path"
+            out.append(
+                Dep(
+                    "maven",
+                    parent.name,
+                    f"{group_text}:{artifact[0]}",
+                    spec,
+                    kind,
+                    min(group[1], artifact[1]) if group else artifact[1],
+                    end=max(group[1], artifact[1]) if group else None,
+                    spec_line=version[1] if version else None,
+                    spec_from=spec_from,
+                )
+            )
+    return out
+
+
+def _maven_unpinned(spec: str) -> bool:
+    s = spec.strip()
+    if not s or "${" in s or "$(" in s:
+        return False
+    upper = s.upper()
+    return (
+        upper in ("LATEST", "RELEASE") or upper.endswith("-SNAPSHOT") or bool(_OPEN_RANGE.search(s))
+    )
+
+
+# --- NuGet (*.csproj, Directory.Packages.props, packages.config) ---------------------------
+
+
+def _nuget_deps(lines: tuple[str, ...], kind: str) -> list[Dep]:
+    root = xml_read("\n".join(lines)).root
+    if root is None:
+        return []
+    out: list[Dep] = []
+    wanted = (
+        {"package"}
+        if kind == "packages.config"
+        else {"PackageVersion", "GlobalPackageReference"}
+        if kind == "Directory.Packages.props"
+        else {"PackageReference"}
+    )
+    if kind == "packages.config" and root.name != "packages":
+        return []
+    for node in root.walk():
+        if node.name not in wanted:
+            continue
+        name = node.attrs.get("id" if kind == "packages.config" else "Include", "").strip()
+        if not name or "$(" in name or "@(" in name:
+            continue
+        version = node.attrs.get("version" if kind == "packages.config" else "Version") or (
+            node.attrs.get("VersionOverride")
+        )
+        spec_line = node.line
+        child = node.value("Version")
+        if not version and child is not None:
+            version, spec_line = child
+        out.append(
+            Dep(
+                "nuget",
+                node.name,
+                name,
+                (version or "").strip(),
+                "version",
+                node.line,
+                spec_line=spec_line,
+            )
+        )
+    return out
+
+
+def _nuget_unpinned(spec: str) -> bool:
+    s = spec.strip()
+    if not s or "$(" in s:
+        return False
+    return "*" in s or bool(_OPEN_RANGE.search(s))
+
+
+# --- Gradle (build.gradle, build.gradle.kts, settings.gradle) ------------------------------
+
+_GRADLE_DEFAULT_REPOS = frozenset({"mavenCentral", "google", "gradlePluginPortal", "jcenter"})
+_GRADLE_DEFAULT_CALL = re.compile(r"\b(mavenCentral|google|gradlePluginPortal|jcenter)\s{0,5}\(")
+_GRADLE_LOCAL = re.compile(r"\bmavenLocal\s{0,5}\(")
+_GRADLE_REPO_CALL = re.compile(
+    r"\b(?:maven|ivy)\s{0,5}\(\s{0,5}(?:url\s{0,5}[=:]\s{0,5})?(?:uri\s{0,5}\(\s{0,5})?"
+    r"[\"']([^\"'\s]{1,2000})[\"']"
+)
+_GRADLE_URL = re.compile(
+    r"\b(?:url|setUrl|artifactUrls)\s{0,10}(?:=\s{0,10}|\(\s{0,10}|\s{1,10})"
+    r"(?:uri\s{0,5}\(\s{0,5}|new\s{1,5}URI\s{0,5}\(\s{0,5}|URI\s{0,5}\(\s{0,5})?"
+    r"[\"']([^\"'\s]{1,2000})[\"']"
+)
+_GRADLE_INSECURE = re.compile(
+    r"\b(?:is)?[aA]llowInsecureProtocol\s{0,10}(?:=\s{0,10}|\(\s{0,10}|\s{1,10})true\b"
+)
+_GRADLE_DEP = re.compile(
+    r"(?:^|[\s(,;])([A-Za-z_]\w{0,80})\s{0,10}\(?\s{0,10}"
+    r"(?:(?:platform|enforcedPlatform|testFixtures)\s{0,5}\(\s{0,5})?"
+    r"(\"(?:[^\"\\\n]|\\.){1,500}\"|'(?:[^'\\\n]|\\.){1,500}')"
+)
+_GRADLE_COORD = re.compile(
+    r"([\w.\-]{1,200}):([\w.\-]{1,200})(?::([^:@\s\"']{1,200}))?(?::[\w.\-]{1,100})?(?:@\w{1,20})?"
+)
+_GRADLE_MAP = re.compile(
+    r"\bgroup\s{0,5}[:=]\s{0,5}[\"']([\w.\-]{1,200})[\"']\s{0,5},\s{0,5}"
+    r"name\s{0,5}[:=]\s{0,5}[\"']([\w.\-]{1,200})[\"']"
+    r"(?:\s{0,5},\s{0,5}version\s{0,5}[:=]\s{0,5}[\"']([^\"']{1,200})[\"'])?"
+)
+_GRADLE_PLUGIN = re.compile(
+    r"\b(?:id\s{0,5}\(?\s{0,5}[\"']([\w.\-]{1,200})[\"']\s{0,5}\)?|"
+    r"kotlin\s{0,5}\(\s{0,5}\"([\w.\-]{1,100})\"\s{0,5}\))\s{0,5}"
+    r"version\s{0,5}\(?\s{0,5}[\"']([^\"']{1,200})[\"']"
+)
+_GRADLE_NOT_CONFIG = frozenset(
+    {
+        "project",
+        "projects",
+        "files",
+        "fileTree",
+        "exclude",
+        "because",
+        "id",
+        "version",
+        "println",
+        "print",
+        "logger",
+        "require",
+        "prefer",
+        "strictly",
+        "reject",
+        "group",
+        "module",
+        "uri",
+        "file",
+        "property",
+        "findProperty",
+        "getProperty",
+        "named",
+        "register",
+        "create",
+        "getByName",
+        "maybeCreate",
+        "apply",
+        "from",
+        "plugin",
+        "alias",
+        "rootProject",
+        "include",
+        "includeBuild",
+        "mavenBom",
+        "throw",
+        "error",
+        "warn",
+        "info",
+        "set",
+        "add",
+    }
+)
+
+
+def _gradle(lines: tuple[str, ...]) -> tuple[list[Dep], list[Setting]]:
+    """Dependencies, plugins and repositories of a Gradle script (Groovy or Kotlin DSL).
+
+    Dependencies are string coordinates (``"group:name:version"``, also inside
+    ``platform(...)``) and map notation in ``dependencies`` blocks, and plugins
+    with a ``version`` in ``plugins`` blocks; catalogue accessors
+    (``libs.x``), ``project(...)`` and computed coordinates are skipped. A
+    repository is a ``maven``/``ivy`` block or call under ``repositories``
+    (never under ``publishing``); it serves only the modules that name it when
+    it has a ``content`` filter, sits in ``exclusiveContent``, or follows a
+    default repository in the same block (Gradle asks repositories in order).
+    """
+    deps: list[Dep] = []
+    settings: list[Setting] = []
+    stack: list[Block] = []
+    head = ""
+
+    def find(name: str) -> Block | None:
+        for block in reversed(stack):
+            if block.name == name:
+                return block
+        return None
+
+    def under(*names: str) -> bool:
+        return any(block.name in names for block in stack)
+
+    for event in code_events(lines):
+        number = event.line
+        if event.kind == "open":
+            block = block_of(head, number)
+            repos = find("repositories")
+            if repos is not None and not under("publishing", "uploadArchives"):
+                if block.name in _GRADLE_DEFAULT_REPOS:
+                    repos.data["default"] = True
+                elif block.name in ("maven", "ivy"):
+                    block.data["repo"] = True
+                    block.data["scoped"] = bool(repos.data.get("default")) or under(
+                        "exclusiveContent"
+                    )
+                    block.data["urls"] = []
+                elif block.name in ("content", "mavenContent", "filter"):
+                    repo = next((b for b in reversed(stack) if b.data.get("repo")), None)
+                    if repo is not None:
+                        repo.data["scoped"] = True
+            stack.append(block)
+            head = ""
+            continue
+        if event.kind == "close":
+            if stack:
+                block = stack.pop()
+                for line, url in block.data.get("urls", ()):  # type: ignore[union-attr]
+                    if not _placeholder(url):
+                        settings.append(
+                            Setting(line, "maven url", url, "url", bool(block.data["scoped"]))
+                        )
+            head = ""
+            continue
+        text = event.text
+        head = text
+        if not text.strip():
+            continue
+        repos = find("repositories")
+        if repos is not None and not under("publishing", "uploadArchives"):
+            repo = next((b for b in reversed(stack) if b.data.get("repo")), None)
+            if _GRADLE_LOCAL.search(text):
+                settings.append(Setting(number, "mavenLocal", "mavenLocal()", "name", level="note"))
+            first_default = _GRADLE_DEFAULT_CALL.search(text)
+            for m in _GRADLE_REPO_CALL.finditer(text):
+                scoped = (
+                    bool(repos.data.get("default"))
+                    or (first_default is not None and first_default.start() < m.start())
+                    or under("exclusiveContent")
+                )
+                if not _placeholder(m.group(1)):
+                    settings.append(Setting(number, "maven url", m.group(1), "url", scoped))
+            if repo is not None:
+                for m in _GRADLE_URL.finditer(text):
+                    repo.data["urls"].append((number, m.group(1)))  # type: ignore[union-attr]
+            if _GRADLE_INSECURE.search(text):
+                settings.append(Setting(number, "allowInsecureProtocol", "true", "insecure"))
+            if first_default is not None:
+                repos.data["default"] = True
+        if under("dependencies") and not under("publishing"):
+            for m in _GRADLE_DEP.finditer(text):
+                if m.group(1) in _GRADLE_NOT_CONFIG:
+                    continue
+                coord = _GRADLE_COORD.fullmatch(m.group(2)[1:-1])
+                if coord is None:
+                    continue
+                deps.append(
+                    Dep(
+                        "gradle",
+                        m.group(1),
+                        f"{coord.group(1)}:{coord.group(2)}",
+                        coord.group(3) or "",
+                        "version",
+                        number,
+                    )
+                )
+            for m in _GRADLE_MAP.finditer(text):
+                deps.append(
+                    Dep(
+                        "gradle",
+                        "dependencies",
+                        f"{m.group(1)}:{m.group(2)}",
+                        m.group(3) or "",
+                        "version",
+                        number,
+                    )
+                )
+        if under("plugins"):
+            for m in _GRADLE_PLUGIN.finditer(text):
+                plugin = m.group(1) or f"org.jetbrains.kotlin.{m.group(2)}"
+                deps.append(Dep("gradle", "plugins", plugin, m.group(3), "version", number))
+    return deps, settings
+
+
+def _gradle_unpinned(spec: str) -> bool:
+    s = spec.strip()
+    if not s or "$" in s:
+        return False
+    return (
+        "+" in s
+        or s.startswith("latest.")
+        or s.upper().endswith("-SNAPSHOT")
+        or bool(_OPEN_RANGE.search(s))
+    )
+
+
+# --- SwiftPM (Package.swift) ---------------------------------------------------------------
+
+_SWIFT_ARG = re.compile(
+    r"\b(url|path|id|name|from|exact|branch|revision)\s{0,5}:\s{0,5}\"([^\"]{0,2000})\""
+)
+_SWIFT_CALL = re.compile(
+    r"\.(branch|revision|exact|upToNextMajor|upToNextMinor)\s{0,5}\(\s{0,5}(?:from:\s{0,5})?\"([^\"]{0,200})\""
+)
+_SWIFT_RANGE = re.compile(r"\"([^\"]{1,100})\"\s{0,5}(\.\.[<.])\s{0,5}\"([^\"]{1,100})\"")
+
+
+def _swift_deps(lines: tuple[str, ...]) -> list[Dep]:
+    """``.package(...)`` calls; ``branch`` is an unpinned Git source, ``revision`` a pinned one."""
+    code = code_lines(lines)
+    out: list[Dep] = []
+    for index, line in enumerate(code):
+        col = line.find(".package(")
+        while col >= 0:
+            body, last = _gather(code, index, col + len(".package"), "(", ")")
+            args: dict[str, str] = {}
+            for m in _SWIFT_ARG.finditer(body):
+                args.setdefault(m.group(1), m.group(2))
+            for m in _SWIFT_CALL.finditer(body):
+                args.setdefault(m.group(1), m.group(2))
+            url = args.get("url")
+            name = args.get("name") or (url or args.get("id") or "").rstrip("/")
+            name = name.rsplit("/", 1)[-1].removesuffix(".git").lower()
+            if "path" in args and url is None:
+                kind, spec = "path", args["path"]
+            elif "branch" in args:
+                kind, spec = "git", f"{url} branch {args['branch']}"
+            elif "revision" in args:
+                kind, spec = "git-pinned", f"{url} revision {args['revision']}"
+            else:
+                kind = "version"
+                r = _SWIFT_RANGE.search(body)
+                spec = (
+                    f"{r.group(1)}{r.group(2)}{r.group(3)}"
+                    if r
+                    else next(
+                        (
+                            f"{k} {args[k]}"
+                            for k in ("from", "exact", "upToNextMajor", "upToNextMinor")
+                            if k in args
+                        ),
+                        "",
+                    )
+                )
+            if name:
+                ident = url or args.get("id") or args.get("name") or ""
+                where = _line_with(code, index, last, ident) or index + 1
+                token = {"git": "branch", "git-pinned": "revision"}.get(kind)
+                spec_line = _line_with(code, index, last, token) if token else None
+                out.append(
+                    Dep("swift", "dependencies", name, spec, kind, where, spec_line=spec_line)
+                )
+            col = line.find(".package(", col + 1)
+    return out
+
+
+def _line_with(code: list[str], start: int, stop: int, needle: str) -> int | None:
+    """The first line (1-based) of ``code[start:stop]`` that contains ``needle``."""
+    for index in range(start, min(stop, len(code))):
+        if needle and needle in code[index]:
+            return index + 1
+    return None
+
+
+# --- CocoaPods (Podfile) -------------------------------------------------------------------
+
+_POD = re.compile(r"\s{0,40}pod\s{1,10}\(?\s{0,5}[\"']([^\"']{1,200})[\"'](.{0,4000})")
+_RUBY_OPTION = re.compile(
+    r"(?::(\w{1,30})\s{0,5}=>|\b(\w{1,30}):)\s{0,5}[\"']([^\"']{0,2000})[\"']"
+)
+
+
+def _ruby_options(rest: str) -> dict[str, str]:
+    return {(m.group(1) or m.group(2)): m.group(3) for m in _RUBY_OPTION.finditer(rest)}
+
+
+def _podfile_deps(lines: tuple[str, ...]) -> list[Dep]:
+    out: list[Dep] = []
+    for number, raw in enumerate(lines, start=1):
+        m = _POD.match(_strip_hash_comment(raw))
+        if m is None:
+            continue
+        rest = m.group(2)
+        options = _ruby_options(rest)
+        versions = []
+        pos = 0
+        while (v := _GEM_VERSION.match(rest, pos)) is not None:
+            versions.append(v.group(1))
+            pos = v.end()
+        spec = ", ".join(versions)
+        if "git" in options:
+            pinned = "tag" in options or "commit" in options
+            kind, spec = ("git-pinned" if pinned else "git"), options["git"]
+        elif "path" in options:
+            kind = "path"
+        elif "podspec" in options:
+            kind = "url" if "://" in options["podspec"] else "path"
+            spec = options["podspec"]
+        else:
+            kind = "version"
+        out.append(Dep("cocoapods", "pods", m.group(1), spec, kind, number))
+    return out
+
+
+# --- pub (pubspec.yaml) --------------------------------------------------------------------
+
+
+def _scalar(node: object) -> str | None:
+    return node.value if isinstance(node, YamlScalar) else None
+
+
+def _pub_deps(result: yamlish.YamlResult | None) -> list[Dep] | None:
+    if result is None or not result.documents:
+        return None
+    root = result.documents[0].root
+    if not isinstance(root, YamlMap):
+        return None
+    out: list[Dep] = []
+    for section in ("dependencies", "dev_dependencies", "dependency_overrides"):
+        table = root.get(section)
+        if not isinstance(table, YamlMap):
+            continue
+        for entry in table.entries:
+            value = entry.value
+            spec, kind = "", "version"
+            spec_at: tuple[int, int] | None = None
+            if isinstance(value, YamlScalar):
+                spec = value.value
+            elif isinstance(value, YamlMap):
+                git = value.get("git")
+                version = value.get("version")
+                if value.get("sdk") is not None or value.get("path") is not None:
+                    kind = "path"
+                elif git is not None:
+                    url = _scalar(git) or _scalar(
+                        git.get("url") if isinstance(git, YamlMap) else None
+                    )
+                    ref = _scalar(git.get("ref")) if isinstance(git, YamlMap) else None
+                    kind = "git-pinned" if _pinned_ref(ref) else "git"
+                    spec = (url or "") + (f"#{ref}" if ref else "")
+                    spec_at = (git.start_line, git.end_line)
+                else:
+                    spec = _scalar(version) or ""
+                    if isinstance(version, YamlScalar):
+                        spec_at = (version.start_line, version.end_line)
+            elif value is not None:
+                continue
+            out.append(
+                Dep(
+                    "pub",
+                    section,
+                    entry.key_text,
+                    spec,
+                    kind,
+                    entry.key_line,
+                    spec_line=spec_at[0] if spec_at else None,
+                    spec_end=spec_at[1] if spec_at else None,
+                    override=section == "dependency_overrides",
+                )
+            )
+    return out
+
+
+def _pub_hosted(ctx: FileContext) -> Iterator[Setting]:
+    result = ctx.yaml
+    if result is None or not result.documents or not isinstance(result.documents[0].root, YamlMap):
+        return
+    root = result.documents[0].root
+    for section in ("dependencies", "dev_dependencies", "dependency_overrides"):
+        table = root.get(section)
+        if not isinstance(table, YamlMap):
+            continue
+        for entry in table.entries:
+            hosted = entry.value.get("hosted") if isinstance(entry.value, YamlMap) else None
+            node = hosted.get("url") if isinstance(hosted, YamlMap) else hosted
+            if (
+                isinstance(node, YamlScalar)
+                and "://" in node.value
+                and not _placeholder(node.value)
+            ):
+                yield Setting(node.start_line, "hosted", node.value.strip(), "url", scoped=True)
+
+
+def _range_unpinned(spec: str) -> bool:
+    """``any``, nothing, or only lower bounds (``>=``/``>``) with no upper bound."""
+    s = spec.strip().strip("'\"")
+    if s in ("", "any"):
+        return True
+    return s.startswith(">") and not re.search(r"<|~>|==|\^", s)
+
+
+# --- Mix (mix.exs) -------------------------------------------------------------------------
+
+_MIX_DEFS = re.compile(r"(\s{0,40})defp?\s{1,10}\w{0,100}deps\w{0,100}\b(.{0,400})")
+_MIX_TUPLE = re.compile(r"\{\s{0,10}:([a-z_]\w{0,100})\s{0,10}[,}]")
+_MIX_VERSION = re.compile(r"\s{0,10}\"([^\"]{0,200})\"")
+_MIX_OPTION = re.compile(r"\b([a-z_]\w{0,40}):\s{0,10}(\"[^\"]{0,2000}\"|true|false|:\w{1,100})")
+
+
+def _mix_deps(lines: tuple[str, ...]) -> list[Dep]:
+    """``{:name, ...}`` tuples inside ``deps`` functions (``defp deps do ... end``)."""
+    code = code_lines(lines, slash=False, hash_comments=True)
+    out: list[Dep] = []
+    region: str | None = None  # indentation of the open deps function
+    for index, line in enumerate(code):
+        if region is None:
+            d = _MIX_DEFS.match(line)
+            if d is None or not re.search(r"\bdo\b", d.group(2)):
+                continue
+            if not re.search(r"\bdo:", d.group(2)):
+                region = d.group(1)
+                continue
+            # one-line `defp deps, do: [...]`: read this line only
+        elif line.strip() == "end" and line[: len(line) - len(line.lstrip())] == region:
+            region = None
+            continue
+        for m in _MIX_TUPLE.finditer(line):
+            body, last = _gather(code, index, m.start(), "{", "}")
+            rest = body[body.find(":") + 1 + len(m.group(1)) :].lstrip()
+            rest = rest[1:] if rest.startswith(",") else rest
+            v = _MIX_VERSION.match(rest)
+            spec = v.group(1) if v else ""
+            options = {o.group(1): o.group(2).strip('"') for o in _MIX_OPTION.finditer(rest)}
+            spec_at: tuple[int, int] | None = None
+            if "git" in options or "github" in options:
+                url = options.get("git") or "github:" + options.get("github", "")
+                pinned = "tag" in options or "ref" in options
+                kind, spec = ("git-pinned" if pinned else "git"), url
+                start = _line_with(code, index, last, "git") or index + 1
+                spec_at = (start, last)
+            elif "path" in options or options.get("in_umbrella") == "true":
+                kind = "path"
+            else:
+                kind = "version"
+            out.append(
+                Dep(
+                    "hex",
+                    "deps",
+                    m.group(1),
+                    spec,
+                    kind,
+                    index + 1,
+                    spec_line=spec_at[0] if spec_at else None,
+                    spec_end=spec_at[1] if spec_at else None,
+                    override=options.get("override") == "true",
+                )
+            )
+    return out
+
+
+# --- CPAN (cpanfile) -----------------------------------------------------------------------
+
+_CPAN_REQ = re.compile(
+    r"(?:^|[\s;{])(requires|recommends|suggests|test_requires|build_requires|configure_requires|"
+    r"author_requires)\s{0,10}\(?\s{0,10}[\"']([A-Za-z_][\w:]{0,200})[\"']\s{0,10}(?:,|=>)?"
+    r"\s{0,10}(?:[\"']([^\"']{0,200})[\"']|([0-9][\w.]{0,50}))?(.{0,2000})"
+)
+_PERL_OPTION = re.compile(r"\b(\w{1,20})\s{0,5}=>\s{0,5}[\"']([^\"']{0,2000})[\"']")
+
+
+def _cpan_lines(lines: tuple[str, ...]) -> Iterator[tuple[int, re.Match[str], dict[str, str]]]:
+    for index, line in enumerate(code_lines(lines, slash=False, hash_comments=True)):
+        for m in _CPAN_REQ.finditer(line):
+            if m.group(2) != "perl":
+                yield (
+                    index + 1,
+                    m,
+                    {o.group(1): o.group(2) for o in _PERL_OPTION.finditer(m.group(5))},
+                )
+
+
+def _cpanfile_deps(lines: tuple[str, ...]) -> list[Dep]:
+    out: list[Dep] = []
+    for number, m, options in _cpan_lines(lines):
+        spec = m.group(3) if m.group(3) is not None else m.group(4) or ""
+        if "git" in options:
+            kind = "git-pinned" if _pinned_ref(options.get("ref")) else "git"
+            spec = options["git"]
+        elif "://" in options.get("url", ""):
+            kind, spec = "url", options["url"]
+        else:
+            kind = "version"
+        out.append(Dep("cpan", m.group(1), m.group(2), spec, kind, number))
+    return out
+
+
+# --- R (DESCRIPTION) -----------------------------------------------------------------------
+
+_DCF_FIELD = re.compile(r"([A-Za-z][\w@/.-]{0,100}):(.{0,8000})")
+_R_ITEM = re.compile(r"\s{0,40}([A-Za-z][\w.]{0,100})\s{0,10}(?:\(([^)]{0,200})\))?\s{0,10}\Z")
+_R_BASE = frozenset(
+    {
+        "R",
+        "base",
+        "compiler",
+        "datasets",
+        "graphics",
+        "grDevices",
+        "grid",
+        "methods",
+        "parallel",
+        "splines",
+        "stats",
+        "stats4",
+        "tcltk",
+        "tools",
+        "utils",
+    }
+)
+
+
+def _dcf(lines: tuple[str, ...]) -> dict[str, list[tuple[int, str]]]:
+    fields: dict[str, list[tuple[int, str]]] = {}
+    current: list[tuple[int, str]] | None = None
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            if fields:
+                break  # one paragraph
+            continue
+        if line[0] in " \t":
+            if current is not None:
+                current.append((number, line))
+            continue
+        m = _DCF_FIELD.match(line)
+        if m is None:
+            current = None
+            continue
+        current = [(number, m.group(2))]
+        fields[m.group(1)] = current
+    return fields
+
+
+def _dcf_items(pieces: list[tuple[int, str]]) -> Iterator[tuple[int, str]]:
+    for number, text in pieces:
+        for part in text.split(","):
+            if part.strip():
+                yield number, part
+
+
+def _description_deps(lines: tuple[str, ...]) -> list[Dep]:
+    fields = _dcf(lines)
+    if "Package" not in fields:
+        return []
+    out: list[Dep] = []
+    for section in ("Depends", "Imports", "LinkingTo", "Suggests"):
+        for number, item in _dcf_items(fields.get(section, [])):
+            m = _R_ITEM.match(item)
+            if m is not None and m.group(1) not in _R_BASE:
+                out.append(
+                    Dep("r", section, m.group(1), (m.group(2) or "").strip(), "version", number)
+                )
+    for number, item in _dcf_items(fields.get("Remotes", [])):
+        item = item.strip()
+        kind_name, target = "github", item
+        m = re.match(r"([a-z]{1,20})::", item)
+        if m is not None:
+            kind_name, target = m.group(1), item[m.end() :]
+        if kind_name in ("local", "bioc", "cran"):
+            continue
+        last = target.rstrip("/").rsplit("/", 1)[-1]
+        ref = None
+        for sep in "@#":
+            if sep in last and not target.startswith("git@"):
+                last, ref = last.split(sep, 1)
+                ref = sep + ref
+                break
+        name = last.removesuffix(".git")
+        if kind_name == "url":
+            kind = "source-url"
+        elif ref and ref.startswith("@") and not ref.startswith("@*") and _pinned_ref(ref[1:]):
+            continue  # pinned to a tag or commit
+        else:
+            kind = "source-git"
+        if name:
+            out.append(Dep("r", "Remotes", name, item, kind, number))
+    return out
+
+
+# --- LuaRocks (*.rockspec) -----------------------------------------------------------------
+
+_LUA_ATTR = re.compile(r"([A-Za-z_]\w{0,100})\s{0,10}=\s{0,10}[\"']([^\"']{0,2000})[\"']")
+_ROCK_DEP = re.compile(r"\s{0,10}([A-Za-z0-9_.\-]{1,200})\s{0,10}(.{0,200}?)\s{0,10}\Z")
+_SCM = ("git://", "git+", "hg+", "hg://", "svn+", "svn://", "cvs://")
+
+
+def _rockspec(lines: tuple[str, ...]) -> tuple[list[Dep], list[Setting]]:
+    deps: list[Dep] = []
+    settings: list[Setting] = []
+    stack: list[Block] = []
+    head = ""
+    package = ""
+    for event in code_events(lines, slash=False, lua=True):
+        if event.kind == "open":
+            stack.append(block_of(head, event.line))
+            head = ""
+            continue
+        if event.kind == "close":
+            head = ""
+            if not stack:
+                continue
+            block = stack.pop()
+            if block.name == "source" and not stack:
+                url = block.data.get("url")
+                if isinstance(url, tuple):
+                    value, line = url
+                    if is_plain_http(value.removeprefix("git+")):
+                        settings.append(Setting(line, "source.url", value, "insecure"))
+                    unpinned = "tag" not in block.data or "branch" in block.data
+                    if value.startswith(_SCM) and unpinned:
+                        kind = "source-git" if "git" in value.split(":", 1)[0] else "source-url"
+                        deps.append(
+                            Dep(
+                                "luarocks",
+                                "source",
+                                package or value,
+                                value,
+                                kind,
+                                line,
+                                end=event.line,
+                            )
+                        )
+            continue
+        head = event.text
+        for m in _LUA_ATTR.finditer(event.text):
+            if not stack and m.group(1) == "package":
+                package = m.group(2)
+            elif len(stack) == 1:
+                stack[0].data.setdefault(m.group(1), (m.group(2), event.line))
+        if len(stack) == 1 and stack[0].name in (
+            "dependencies",
+            "build_dependencies",
+            "test_dependencies",
+        ):
+            for s in _STRING.finditer(event.text):
+                d = _ROCK_DEP.match(_string_value(s))
+                if d is not None and d.group(1) != "lua":
+                    deps.append(
+                        Dep(
+                            "luarocks", stack[0].name, d.group(1), d.group(2), "version", event.line
+                        )
+                    )
+    return deps, settings
+
+
+# --- Terraform (*.tf) ----------------------------------------------------------------------
+
+_HCL_ATTR = re.compile(r"([A-Za-z_][\w-]{0,100})\s{0,10}=\s{0,10}\"([^\"]{0,2000})\"")
+_TF_REGISTRY = re.compile(
+    r"(?:[\w.-]{1,253}/)?[\w-]{1,100}/[\w-]{1,100}/[\w-]{1,100}(?://[\w./-]{0,300})?"
+)
+_TF_REF = re.compile(r"[?&]ref=([^&\s]{1,200})")
+
+
+def terraform_source(source: str) -> str | None:
+    """The kind of a Terraform module source: ``path``, ``git``, ``git-pinned``, ``url``
+    or ``version`` (a registry module), or ``None`` when it is not recognised."""
+    s = source.strip()
+    if s.startswith(("./", "../")) or s in (".", ".."):
+        return "path"
+    address = s.split("?", 1)[0]
+    if (
+        s.startswith(("git::", "git@"))
+        or re.match(r"(?:github\.com|bitbucket\.org)/", s)
+        or (s.startswith(("https://", "http://", "ssh://")) and ".git" in address)
+    ):
+        ref = _TF_REF.search(s)
+        return "git-pinned" if ref and _pinned_ref(ref.group(1)) else "git"
+    if s.startswith(("hg::", "s3::", "gcs::", "http://", "https://")):
+        return "url"
+    if _TF_REGISTRY.fullmatch(s):
+        return "version"
+    return None
+
+
+def _terraform_deps(lines: tuple[str, ...]) -> list[Dep]:
+    """``required_providers`` entries and ``module`` blocks; local modules are ``path``."""
+    out: list[Dep] = []
+    stack: list[Block] = []
+    head = ""
+    for event in code_events(lines, slash=True, hash_comments=True):
+        if event.kind == "open":
+            stack.append(block_of(head, event.line))
+            head = ""
+            continue
+        if event.kind == "close":
+            head = ""
+            if not stack:
+                continue
+            block = stack.pop()
+            block.end = event.line
+            parent = stack[-1] if stack else None
+            if (
+                parent is not None
+                and parent.name == "required_providers"
+                and block.attr
+                and len(stack) == 2
+                and stack[0].name == "terraform"
+            ):
+                source = block.data.get("source")
+                version = block.data.get("version")
+                address = source[0] if isinstance(source, tuple) else f"hashicorp/{block.name}"
+                line = block.line
+                out.append(
+                    Dep(
+                        "terraform",
+                        "required_providers",
+                        address.lower().removeprefix("registry.terraform.io/"),
+                        version[0] if isinstance(version, tuple) else "",
+                        "version",
+                        line,
+                        end=event.line,
+                    )
+                )
+            elif block.name == "module" and not stack and block.labels:
+                source = block.data.get("source")
+                if not isinstance(source, tuple):
+                    continue
+                kind = terraform_source(source[0])
+                if kind is None:
+                    continue
+                version = block.data.get("version")
+                spec = version[0] if isinstance(version, tuple) else ""
+                if kind != "version":
+                    spec = source[0]
+                name = (
+                    source[0]
+                    if kind == "version"
+                    else re.sub(r"[?&]ref=[^&\s]{0,200}", "", source[0])
+                )
+                out.append(Dep("terraform", "module", name, spec, kind, source[1]))
+            continue
+        head = event.text
+        top = stack[-1] if stack else None
+        if top is None:
+            continue
+        for m in _HCL_ATTR.finditer(event.text):
+            if (
+                top.name == "required_providers"
+                and len(stack) == 2
+                and stack[0].name == "terraform"
+            ):
+                out.append(
+                    Dep(
+                        "terraform",
+                        "required_providers",
+                        f"hashicorp/{m.group(1)}".lower(),
+                        m.group(2),
+                        "version",
+                        event.line,
+                    )
+                )
+            else:
+                top.data.setdefault(m.group(1), (m.group(2), event.line))
+    return out
+
+
 def manifest_deps(path: str, text: str | None, parsed: object = None) -> list[Dep] | None:
     """The dependencies ``text`` declares, or ``None`` when it is no manifest or unreadable.
 
-    ``parsed`` is the context's parse of ``text`` (JSON or TOML) when there
-    is one; otherwise the text is parsed here.
+    ``parsed`` is the context's parse of ``text`` (JSON, TOML or YAML) when
+    there is one; otherwise the text is parsed here.
     """
     kind = manifest_kind(path)
     if kind is None or text is None:
@@ -587,11 +2018,37 @@ def manifest_deps(path: str, text: str | None, parsed: object = None) -> list[De
         if kind == "pyproject.toml":
             return _pyproject_deps(data, lines)
         return _pipfile_deps(data, lines) if kind == "Pipfile" else _cargo_deps(data, lines)
-    if kind == "go.mod":
-        return _gomod_deps(lines)
-    if kind == "Gemfile":
-        return _gemfile_deps(lines)
-    return _requirements_deps(lines)
+    readers = {
+        "go.mod": _gomod_deps,
+        "Gemfile": _gemfile_deps,
+        "pom.xml": _maven_deps,
+        "Package.swift": _swift_deps,
+        "Podfile": _podfile_deps,
+        "mix.exs": _mix_deps,
+        "cpanfile": _cpanfile_deps,
+        "DESCRIPTION": _description_deps,
+        "terraform": _terraform_deps,
+        "requirements": _requirements_deps,
+    }
+    if kind in readers:
+        return readers[kind](lines)
+    if kind in ("csproj", "Directory.Packages.props", "packages.config"):
+        return _nuget_deps(lines, kind)
+    if kind == "build.gradle":
+        return _gradle(lines)[0]
+    if kind == "rockspec":
+        return _rockspec(lines)[0]
+    if kind == "pubspec.yaml":
+        result = (
+            parsed
+            if isinstance(parsed, yamlish.YamlResult)
+            else yamlish.parse(text.removeprefix("﻿"))
+        )
+        return _pub_deps(result)
+    return None
+
+
+_XML_MANIFESTS = frozenset({"pom.xml", "csproj", "Directory.Packages.props", "packages.config"})
 
 
 def _ctx_deps(ctx: FileContext) -> list[Dep]:
@@ -603,14 +2060,80 @@ def _ctx_deps(ctx: FileContext) -> list[Dep]:
         parsed = ctx.json
     elif kind in ("pyproject.toml", "Pipfile", "Cargo.toml"):
         parsed = ctx.toml
+    elif kind == "pubspec.yaml":
+        parsed = ctx.yaml
     return manifest_deps(ctx.path, ctx.new_text, parsed) or []
+
+
+def _xml_gap(ctx: FileContext) -> str | None:
+    """Why an XML manifest or registry file could only be read in part, if it was."""
+    name = _base(ctx.path)
+    roots = {"nuget.config": "configuration", "settings.xml": "settings"}
+    if ctx.new_text is None or not (
+        manifest_kind(ctx.path) in _XML_MANIFESTS or name.lower() in roots
+    ):
+        return None
+    doc = xml_read(ctx.new_text)
+    root = roots.get(name.lower())
+    if root is not None and (doc.root is None or doc.root.name != root):
+        return None  # another tool's file of that name
+    return doc.problem
 
 
 def _dep_hit(ctx: FileContext, dep: Dep, evidence: str, message: str) -> Hit:
     if dep.line is None:
         return Hit(1, end_line=max(len(ctx.lines), 1), evidence=evidence, message=message)
+    end = dep.end if dep.end is not None and dep.end > dep.line else None
     return Hit(
-        dep.line, column=_column(ctx, dep.line, dep.name), evidence=evidence, message=message
+        dep.line,
+        end_line=end,
+        column=_column(ctx, dep.line, dep.name),
+        evidence=evidence,
+        message=message,
+    )
+
+
+# Ecosystems whose declarations span lines (XML elements, YAML maps, multi-line calls).
+# Line-level introduced-only cannot tell an insertion that touches an existing
+# declaration from a new one, so their rules also compare with the old side's
+# declarations: one that existed unchanged is not reported again.
+_COMPARED = frozenset(
+    {"maven", "gradle", "nuget", "swift", "cocoapods", "pub", "hex", "cpan", "r", "luarocks"}
+    | {"terraform"}
+)
+
+
+def _dep_id(dep: Dep) -> tuple[str, str, str, str, bool]:
+    return (dep.section, dep.key, dep.spec.strip(), dep.kind, dep.override)
+
+
+def _old_deps(ctx: FileContext) -> frozenset[tuple[str, str, str, str, bool]]:
+    """The old side's declarations of a manifest of the 0.2.0 ecosystems (see ``_COMPARED``)."""
+    if ctx.old_text is None or manifest_ecosystem(ctx.path) not in _COMPARED:
+        return frozenset()
+    path = ctx.old_path or ctx.path
+    parsed = ctx.old_yaml if manifest_kind(path) == "pubspec.yaml" else None
+    return frozenset(_dep_id(d) for d in manifest_deps(path, ctx.old_text, parsed) or [])
+
+
+def _spec_hit(ctx: FileContext, dep: Dep, evidence: str, message: str) -> Hit:
+    """A hit on the lines that state the version or source (the declaration without them).
+
+    A Maven version from a ``${property}`` is reported on the property's line when
+    only that line changed.
+    """
+    if dep.spec_line is None:
+        return _dep_hit(ctx, dep, evidence, message)
+    line, end = dep.spec_line, dep.spec_end
+    if dep.spec_from is not None:
+        changed = ctx.added_lines | ctx.deletion_points
+        if not any(line <= n <= (end or line) for n in changed):
+            line, end = dep.spec_from, None
+    return Hit(
+        line,
+        end_line=end if end is not None and end > line else None,
+        evidence=evidence,
+        message=message,
     )
 
 
@@ -639,12 +2162,32 @@ def new_dependency(ctx: FileContext) -> Iterator[Hit]:
     """A dependency name added to a manifest (moving or re-versioning one is not new).
 
     Local path and workspace dependencies are the project's own code and are
-    not reported.
+    not reported. In the 0.2.0 ecosystems this covers Maven dependencies,
+    plugins and extensions, Gradle coordinates and plugins, NuGet package
+    references and versions, SwiftPM packages, CocoaPods pods, pub, Mix,
+    cpanfile, R ``DESCRIPTION`` and rockspec dependencies, and Terraform
+    providers and remote modules. A pub ``dependency_overrides`` entry or a
+    Mix ``override: true`` (forcing one version on every package) is
+    reported too.
     """
+    before = {(key, override) for _s, key, _v, _k, override in _old_deps(ctx)}
     for dep in _ctx_deps(ctx):
         if dep.kind.startswith("source") or dep.kind == "path":
             continue
-        yield _dep_hit(ctx, dep, f"{dep.ecosystem}:{dep.key}", f"New dependency {dep.name}")
+        if (dep.key, dep.override) in before:
+            continue  # re-versioned or moved (see _old_deps)
+        if dep.override:
+            yield _dep_hit(
+                ctx,
+                dep,
+                f"{dep.ecosystem}:{dep.key} override",
+                f"{dep.name} overrides the version every other package asks for",
+            )
+        else:
+            yield _dep_hit(ctx, dep, f"{dep.ecosystem}:{dep.key}", f"New dependency {dep.name}")
+    gap = _xml_gap(ctx)
+    if gap is not None:
+        raise PartialCoverage(gap)
 
 
 _UPPER_BOUND = re.compile(r"(?:==|~=|<|\^|~(?!>)|~>|===)")
@@ -652,7 +2195,7 @@ _UPPER_BOUND = re.compile(r"(?:==|~=|<|\^|~(?!>)|~>|===)")
 
 def _unpinned(dep: Dep, manifest: str) -> bool:
     spec = dep.spec.strip()
-    if dep.kind != "version":
+    if dep.kind != "version" or dep.override:
         return False
     if manifest == "package.json":
         if spec in ("", "*", "x", "X", "latest", "next") or re.fullmatch(
@@ -666,6 +2209,16 @@ def _unpinned(dep: Dep, manifest: str) -> bool:
         return spec == ""
     if manifest == "requirements":
         return spec == "" or not _UPPER_BOUND.search(spec)
+    if manifest == "pom.xml":
+        return _maven_unpinned(spec)
+    if manifest == "build.gradle":
+        return _gradle_unpinned(spec)
+    if manifest in ("csproj", "Directory.Packages.props", "packages.config"):
+        return _nuget_unpinned(spec)
+    if manifest in ("pubspec.yaml", "mix.exs"):
+        return _range_unpinned(spec)
+    if manifest == "terraform":
+        return spec == ""
     return False
 
 
@@ -684,12 +2237,27 @@ def _unpinned(dep: Dep, manifest: str) -> bool:
 def unpinned_version(ctx: FileContext) -> Iterator[Hit]:
     """``*``, ``latest``, a dist-tag or a lower bound only (npm); ``*`` (Pipfile, Cargo,
     Composer); no specifier (pyproject); no specifier or no upper bound (requirements files).
+
+    0.2.0 ecosystems: Maven ``LATEST``, ``RELEASE``, ``-SNAPSHOT`` and ranges
+    without an upper bound (``[1.0,)``), through the pom's own
+    ``${properties}``; Gradle ``+``, ``latest.*``, ``-SNAPSHOT`` and open
+    ranges; NuGet floating ``*`` versions and open ranges; pub ``any``, no
+    version or a lower bound only; Mix no requirement or a lower bound only;
+    Terraform providers and registry modules without ``version``. Computed
+    versions (Gradle variables, MSBuild properties) are not judged. CPAN,
+    R, LuaRocks, CocoaPods and SwiftPM are not judged: their manifests
+    state minimum versions by convention (or pin through the lockfile), so a
+    finding would mark nearly every line.
     """
     manifest = manifest_kind(ctx.path) or ""
+    before = _old_deps(ctx)
     for dep in _ctx_deps(ctx):
-        if _unpinned(dep, manifest):
+        if _unpinned(dep, manifest) and _dep_id(dep) not in before:
             spec = dep.spec.strip() or "any version"
-            yield _dep_hit(ctx, dep, f"{dep.key} {spec}", f"{dep.name} accepts {spec}")
+            yield _spec_hit(ctx, dep, f"{dep.key} {spec}", f"{dep.name} accepts {spec}")
+    gap = _xml_gap(ctx)
+    if gap is not None:
+        raise PartialCoverage(gap)
 
 
 @rule(
@@ -710,13 +2278,28 @@ def url_dependency(ctx: FileContext) -> Iterator[Hit]:
     Includes ``tool.uv.sources`` Git and URL sources and ``go.mod``
     ``replace`` directives that point at another module; local path and
     workspace dependencies are not reported.
+
+    In SwiftPM, CocoaPods, pub, Mix, cpanfile, R ``Remotes``, rockspec
+    sources and Terraform modules (where Git is the ordinary way to name a
+    dependency) only Git sources without a pinned ref are reported: a
+    SwiftPM ``branch``, a pod ``:git`` without ``:tag``/``:commit``, a pub
+    ``git`` without ``ref``, a Mix ``git:``/``github:`` without
+    ``ref:``/``tag:``, a Terraform Git source without ``?ref=``, an R remote
+    without ``@ref``. A ref naming a usual branch (``main``, ``master``,
+    ``develop``) counts as unpinned. SwiftPM ``from:``/``exact:`` and
+    ``revision`` are fine. URL sources (a pod ``:podspec`` URL, a cpanfile
+    ``url``, a Terraform archive, an R ``url::`` remote) are always reported.
     """
+    before = _old_deps(ctx)
     for dep in _ctx_deps(ctx):
-        if dep.kind in ("git", "url", "source-git", "source-url"):
+        if dep.kind in ("git", "url", "source-git", "source-url") and _dep_id(dep) not in before:
             what = "Git" if "git" in dep.kind else "URL"
-            yield _dep_hit(
+            yield _spec_hit(
                 ctx, dep, f"{dep.key} {dep.spec}", f"{dep.name} comes from a {what} source"
             )
+    gap = _xml_gap(ctx)
+    if gap is not None:
+        raise PartialCoverage(gap)
 
 
 # --- install-script-added --------------------------------------------------------------
@@ -737,6 +2320,13 @@ _COMPOSER_HOOKS = frozenset(
     }
 )
 _BUILD_FILES = frozenset({"build.rs", "binding.gyp"})
+_GEMSPEC_EXT = re.compile(
+    r"\.extensions\s{0,10}(?:=(?!=)|<<|\+=|\.(?:push|concat|append|unshift)\b)"
+)
+
+
+def _norm_space(text: str) -> str:
+    return " ".join(_strip_hash_comment(text).split())
 
 
 @rule(
@@ -758,11 +2348,27 @@ def install_script_added(ctx: FileContext) -> Iterator[Hit]:
     ``prepare`` and the like) and Composer install/update hooks, compared
     with the old side; a Cargo ``package.build`` setting; an added
     ``build.rs`` or ``binding.gyp`` (npm runs ``node-gyp`` for it);
-    ``build-system.backend-path`` (an in-tree build backend).
+    ``build-system.backend-path`` (an in-tree build backend); a ``*.gemspec``
+    ``extensions`` assignment (RubyGems runs each ``extconf.rb`` or
+    ``Rakefile`` it names when the gem is installed), compared line by line
+    with the old side.
     """
     name = _base(ctx.path)
     if name in _BUILD_FILES and ctx.change.status is FileStatus.ADDED:
         yield Hit(None, message=f"{name} added; it runs at build or install time")
+        return
+    if name.endswith(".gemspec") and len(name) > len(".gemspec"):
+        old = {_norm_space(line) for line in ctx.old_lines}
+        for number, line in enumerate(ctx.lines, start=1):
+            code = _strip_hash_comment(line)
+            m = _GEMSPEC_EXT.search(code)
+            empty = code[m.end() :].strip() in ("[]", "nil", "%w[]", "%w()") if m else True
+            if m is not None and not empty and _norm_space(line) not in old:
+                yield Hit(
+                    number,
+                    column=m.start() + 1,
+                    message="Gem native extension added or changed; it runs on gem install",
+                )
         return
     if name in ("package.json", "composer.json"):
         hooks = _NPM_HOOKS if name == "package.json" else _COMPOSER_HOOKS
@@ -808,8 +2414,24 @@ _DEFAULT_HOSTS = frozenset(
         "rubygems.org",
         "repo.packagist.org",
         "packagist.org",
+        "repo.maven.apache.org",
+        "repo1.maven.org",
+        "plugins.gradle.org",
+        "maven.google.com",
+        "dl.google.com",
+        "api.nuget.org",
+        "www.nuget.org",
+        "cdn.cocoapods.org",
+        "pub.dev",
+        "pub.dartlang.org",
+        "repo.hex.pm",
+        "luarocks.org",
+        "cpan.metacpan.org",
+        "www.cpan.org",
     }
 )
+# Default registries that live at a path of a shared host.
+_DEFAULT_PATHS = {"github.com": ("/rust-lang/crates.io-index", "/cocoapods/specs")}
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
 _URL = re.compile(
     r"(?:[a-z0-9+]{1,20}\+)?([a-z][a-z0-9+.-]{0,20})://(?:[^@/\s]{1,200}@)?([^/:\s?#]{1,253})(?::[0-9]{1,5})?([^\s?#]{0,2000})",
@@ -827,8 +2449,8 @@ def is_default_registry(url: str) -> bool:
     if m is None:
         return False
     host = m.group(2).lower()
-    if host == "github.com":
-        return m.group(3).rstrip("/").lower() == "/rust-lang/crates.io-index"
+    if host in _DEFAULT_PATHS:
+        return m.group(3).rstrip("/").lower().removesuffix(".git") in _DEFAULT_PATHS[host]
     return host in _DEFAULT_HOSTS
 
 
@@ -844,7 +2466,8 @@ class Setting:
 
     ``scoped`` marks a registry that only serves packages that name it (an npm
     scope, an explicit uv index, a Cargo alternate registry) and so cannot
-    shadow a public package.
+    shadow a public package. ``level`` lowers a registry-override hit further
+    (Gradle ``mavenLocal()`` is a ``note``).
     """
 
     line: int
@@ -852,6 +2475,7 @@ class Setting:
     value: str
     kind: str
     scoped: bool = False
+    level: str | None = None
 
 
 def _placeholder(value: str) -> bool:
@@ -1009,11 +2633,156 @@ def _yarnrc_yml_settings(ctx: FileContext) -> Iterator[Setting]:
 _GEM_SOURCE = re.compile(r"\s{0,40}source\s{1,10}\(?\s{0,5}[\"']([^\"']{1,2000})[\"']")
 
 
+def _maven_settings(lines: tuple[str, ...], name: str) -> Iterator[Setting]:
+    """pom.xml ``repositories``/``pluginRepositories`` (profiles included) and settings.xml
+    mirrors and profile repositories. A mirror of specific repositories (not ``*`` or
+    ``central``) only serves those: scoped."""
+    root = xml_read("\n".join(lines)).root
+    if root is None or root.name != ("project" if name == "pom.xml" else "settings"):
+        return
+    for parent in root.walk():
+        if parent.name in ("repositories", "pluginRepositories"):
+            for repo in parent.children:
+                url = repo.value("url") if repo.name in ("repository", "pluginRepository") else None
+                if url is not None and url[0] and not _placeholder(url[0]):
+                    yield Setting(url[1], repo.name, url[0], "url")
+        elif parent.name == "mirrors" and name == "settings.xml":
+            for mirror in parent.all("mirror"):
+                url = mirror.value("url")
+                if url is None or not url[0] or _placeholder(url[0]):
+                    continue
+                of = [p.strip() for p in (mirror.value("mirrorOf") or ("*", 0))[0].split(",")]
+                scoped = not any("*" in p or p == "central" for p in of)
+                yield Setting(url[1], "mirror", url[0], "url", scoped)
+
+
+def _nuget_config_settings(lines: tuple[str, ...]) -> Iterator[Setting]:
+    """``packageSources`` entries; a source that ``packageSourceMapping`` limits to
+    patterns other than ``*`` only serves those packages: scoped."""
+    root = xml_read("\n".join(lines)).root
+    if root is None or root.name != "configuration":
+        return
+    mapping: dict[str, list[str]] = {}
+    for psm in root.all("packageSourceMapping"):
+        for source in psm.all("packageSource"):
+            patterns = [p.attrs.get("pattern", "").strip() for p in source.all("package")]
+            mapping[source.attrs.get("key", "")] = patterns
+    for sources in root.all("packageSources"):
+        for add in sources.all("add"):
+            key, value = add.attrs.get("key", ""), add.attrs.get("value", "").strip()
+            if value and not _placeholder(value) and "%" not in value:
+                patterns = mapping.get(key)
+                scoped = patterns is not None and "*" not in patterns
+                yield Setting(add.line, "packageSource", value, "url", scoped)
+            if add.attrs.get("allowInsecureConnections", "").strip().lower() == "true":
+                yield Setting(add.line, "allowInsecureConnections", "true", "insecure")
+
+
+def _csproj_settings(lines: tuple[str, ...]) -> Iterator[Setting]:
+    root = xml_read("\n".join(lines)).root
+    if root is None:
+        return
+    for node in root.walk():
+        if node.name in ("RestoreSources", "RestoreAdditionalProjectSources"):
+            for part in node.text.split(";"):
+                part = part.strip()
+                if "://" in part and "$(" not in part and "%" not in part:
+                    yield Setting(node.text_line or node.line, node.name, part, "url")
+
+
+def _composer_settings(ctx: FileContext) -> Iterator[Setting]:
+    """``repositories`` (a ``composer`` repository serves every package unless ``only``
+    limits it; ``vcs``-like and ``package`` repositories serve the packages they declare:
+    scoped) and ``config.secure-http: false`` / ``config.disable-tls: true``."""
+    data = _dict(ctx.json)
+    lines = ctx.lines
+    keys = json_key_lines(lines)
+    start = next((n for n, k, _ in keys if k == "repositories"), 1)
+    used: set[int] = set()
+
+    def line_of(url: str) -> int | None:
+        quoted = json.dumps(url)
+        needles = (quoted, quoted.replace("/", "\\/"))
+        for n in range(start, len(lines) + 1):
+            if n not in used and any(x in lines[n - 1] for x in needles):
+                used.add(n)
+                return n
+        return None
+
+    repos = data.get("repositories")
+    entries = list(repos.values()) if isinstance(repos, dict) else repos
+    for entry in entries if isinstance(entries, list) else []:
+        e = _dict(entry)
+        rtype = _str(e.get("type")).lower()
+        found: list[tuple[str, bool]] = []
+        if rtype == "package":
+            packages = e.get("package")
+            for p in packages if isinstance(packages, list) else [packages]:
+                for k in ("dist", "source"):
+                    found.append((_str(_dict(_dict(p).get(k)).get("url")), True))
+        elif rtype not in ("path", "artifact"):
+            found.append(
+                (_str(e.get("url")), rtype != "composer" or isinstance(e.get("only"), list))
+            )
+        for url, scoped in found:
+            line = line_of(url) if url else None
+            if line is not None and "://" in url and not _placeholder(url):
+                yield Setting(line, f"repositories {rtype or 'composer'}", url, "url", scoped)
+    config = _dict(data.get("config"))
+    for key, bad_value in (("secure-http", False), ("disable-tls", True)):
+        if config.get(key) is bad_value:
+            line = json_locate(keys, "config", key) or next(
+                (n for n, k, _ in keys if k == "config"), None
+            )
+            if line is not None:
+                yield Setting(line, key, str(bad_value).lower(), "insecure")
+
+
+def _podfile_settings(lines: tuple[str, ...]) -> Iterator[Setting]:
+    """A global ``source`` replaces or extends the CocoaPods trunk; ``:source`` on a pod is
+    scoped to it."""
+    for number, raw in enumerate(lines, start=1):
+        code = _strip_hash_comment(raw)
+        m = _GEM_SOURCE.match(code)
+        if m is not None:
+            yield Setting(number, "source", m.group(1), "url")
+        pod = _POD.match(code)
+        if pod is not None:
+            source = _ruby_options(pod.group(2)).get("source")
+            if source:
+                yield Setting(number, "pod source", source, "url", scoped=True)
+
+
+def _cpanfile_settings(lines: tuple[str, ...]) -> Iterator[Setting]:
+    for number, _m, options in _cpan_lines(lines):
+        mirror = options.get("mirror")
+        if mirror and not _placeholder(mirror):
+            yield Setting(number, "mirror", mirror, "url", scoped=True)
+
+
 def registry_settings(ctx: FileContext) -> Iterator[Setting]:
     """Every registry or index setting of a registry config file or manifest."""
     path, name = ctx.path, _base(ctx.path)
     lines = ctx.lines
-    if name == ".npmrc" or name == ".yarnrc":
+    if name in ("pom.xml", "settings.xml"):
+        yield from _maven_settings(lines, name)
+    elif name in _GRADLE_SCRIPTS:
+        yield from _gradle(lines)[1]
+    elif name.lower() == "nuget.config":
+        yield from _nuget_config_settings(lines)
+    elif manifest_kind(path) == "csproj":
+        yield from _csproj_settings(lines)
+    elif name == "composer.json":
+        yield from _composer_settings(ctx)
+    elif name == "Podfile":
+        yield from _podfile_settings(lines)
+    elif name == "pubspec.yaml":
+        yield from _pub_hosted(ctx)
+    elif name == "cpanfile":
+        yield from _cpanfile_settings(lines)
+    elif manifest_kind(path) == "rockspec":
+        yield from _rockspec(lines)[1]
+    elif name == ".npmrc" or name == ".yarnrc":
         yield from _ini_settings(lines, ("registry",), {"strict-ssl": ("false",)})
     elif name == ".yarnrc.yml":
         yield from _yarnrc_yml_settings(ctx)
@@ -1070,16 +2839,33 @@ def registry_override(ctx: FileContext) -> Iterator[Hit]:
     ``source ... do`` blocks. A scope that also exists publicly is still
     redirected; the warning asks a human to confirm it.
 
+    The 0.2.0 ecosystems: ``error`` for a Maven ``pom.xml``
+    ``repository``/``pluginRepository`` (Maven asks them before Central), a
+    ``settings.xml`` mirror of ``*`` or ``central``, a Gradle ``maven``/``ivy``
+    repository under ``repositories`` that no default repository precedes
+    and no ``content`` filter or ``exclusiveContent`` limits, a
+    ``nuget.config`` package source without a ``packageSourceMapping``
+    limit, ``*.csproj`` ``RestoreSources``, a Composer ``composer``
+    repository without ``only``, and a global Podfile ``source``.
+    ``warning`` for the limited forms of those, a Composer ``vcs`` or
+    ``package`` repository (it serves the packages it declares), a Podfile
+    pod ``:source``, a pubspec ``hosted`` URL and a cpanfile ``mirror``.
+    Gradle ``mavenLocal()`` is a ``note``: it fetches nothing from the
+    network, but resolves from whatever the machine's local Maven cache
+    holds, so builds stop being reproducible from reviewed sources.
+
     Read from ``.npmrc`` (``registry``, ``@scope:registry``), ``.yarnrc``,
     ``.yarnrc.yml`` (``npmRegistryServer``, also under ``npmScopes``),
     ``pip.conf``/``pip.ini`` and requirements files (``index-url``,
     ``extra-index-url``, ``find-links``), ``pyproject.toml``/``uv.toml``
     (uv indexes, Poetry and PDM sources), ``Pipfile`` sources,
     ``.cargo/config.toml`` (crates.io ``replace-with``, ``[registries]``)
-    and Gemfile ``source``. Values from environment variables are not
-    judged. Default registries (npmjs, PyPI, crates.io, RubyGems,
-    Packagist) and local test registries (``localhost``, ``127.0.0.1``)
-    are not reported.
+    and Gemfile ``source``, plus the files named above. Values from
+    environment variables and build properties are not judged. Default
+    registries (npmjs, PyPI, crates.io, RubyGems, Packagist, Maven Central,
+    the Gradle plugin portal, Google's Maven repository, nuget.org, the
+    CocoaPods trunk, pub.dev, Hex, LuaRocks, CPAN) and local test registries
+    (``localhost``, ``127.0.0.1``) are not reported.
     """
     for setting in registry_settings(ctx):
         if setting.kind == "insecure":
@@ -1096,8 +2882,11 @@ def registry_override(ctx: FileContext) -> Iterator[Hit]:
             evidence=f"{setting.key} {setting.value}",
             message=f"{setting.key} set to {setting.value}"
             + (" (only for packages that name it)" if setting.scoped else ""),
-            severity="warning" if setting.scoped else None,
+            severity=setting.level or ("warning" if setting.scoped else None),
         )
+    gap = _xml_gap(ctx)
+    if gap is not None:
+        raise PartialCoverage(gap)
 
 
 @rule(
@@ -1114,8 +2903,10 @@ def registry_override(ctx: FileContext) -> Iterator[Hit]:
 def insecure_registry(ctx: FileContext) -> Iterator[Hit]:
     """``http://`` registries and indexes (not localhost), ``strict-ssl=false``,
     ``enableStrictSsl: false``, ``unsafeHttpWhitelist``, ``trusted-host``,
-    uv ``allow-insecure-host``, Pipfile ``verify_ssl = false``, and lockfile
-    entries resolved over ``http://``.
+    uv ``allow-insecure-host``, Pipfile ``verify_ssl = false``, Gradle
+    ``allowInsecureProtocol = true``, NuGet ``allowInsecureConnections``,
+    Composer ``secure-http: false`` and ``disable-tls: true``, an ``http://``
+    rockspec source, and lockfile entries resolved over ``http://``.
     """
     for setting in registry_settings(ctx):
         if setting.kind == "insecure" or (setting.kind == "url" and is_plain_http(setting.value)):
@@ -1125,7 +2916,7 @@ def insecure_registry(ctx: FileContext) -> Iterator[Hit]:
                 evidence=f"{setting.key} {setting.value}",
                 message=f"{setting.key} {setting.value} turns off transport security",
             )
-    if _base(ctx.path) in LOCKFILES and ctx.new_text is not None:
+    if lockfile_ecosystem(ctx.path) is not None and ctx.new_text is not None:
         entries = lock_entries(ctx.path, ctx.new_text, ctx)
         for entry in entries or ():
             if entry.line is not None and is_plain_http(entry.raw.removeprefix("git+")):
@@ -1134,6 +2925,9 @@ def insecure_registry(ctx: FileContext) -> Iterator[Hit]:
                     evidence=f"{entry.key} {entry.raw}",
                     message=f"{entry.key} is downloaded over plain http",
                 )
+    gap = _xml_gap(ctx)
+    if gap is not None:
+        raise PartialCoverage(gap)
 
 
 # --- Lockfiles --------------------------------------------------------------------------------
@@ -1141,14 +2935,16 @@ def insecure_registry(ctx: FileContext) -> Iterator[Hit]:
 
 @dataclass(frozen=True, slots=True)
 class LockEntry:
-    """One locked package: its key, raw source text and where that text is."""
+    """One locked package: its key, raw source text and where that text is (``end``: the
+    last line of a source that spans lines)."""
 
     key: str
     raw: str
     line: int | None
+    end: int | None = None
 
 
-_NPM_HOST_ALIASES = {"registry.yarnpkg.com": "registry.npmjs.org"}
+_NPM_HOST_ALIASES = {"registry.yarnpkg.com": "registry.npmjs.org", "pub.dartlang.org": "pub.dev"}
 _CRATES = (
     "registry+https://github.com/rust-lang/crates.io-index",
     "sparse+https://index.crates.io/",
@@ -1280,8 +3076,8 @@ def _pnpm_lock(result: yamlish.YamlResult | None) -> list[LockEntry] | None:
             resolution = body.get("resolution") if isinstance(body, YamlMap) else None
             if not isinstance(resolution, YamlMap):
                 continue
-            for field in ("tarball", "repo"):
-                node = resolution.get(field)
+            for key in ("tarball", "repo"):
+                node = resolution.get(key)
                 if isinstance(node, YamlScalar):
                     out.append(LockEntry(entry.key_text, node.value, node.start_line))
                     break
@@ -1370,7 +3166,22 @@ def _gemfile_lock(lines: tuple[str, ...]) -> list[LockEntry]:
     return out
 
 
+_GITHUB_ARCHIVE = re.compile(
+    r"https://(?:api\.github\.com/repos|codeload\.github\.com)/([\w.-]{1,100})/([\w.-]{1,100})/"
+    r"(?:zipball|tarball|legacy\.zip|legacy\.tar\.gz|zip|tar\.gz)/",
+    re.I,
+)
+
+
+def _archive_source(url: str) -> str:
+    """A GitHub archive URL as its repository (so a changed owner is a changed source)."""
+    m = _GITHUB_ARCHIVE.match(url)
+    return f"git+https://github.com/{m.group(1)}/{m.group(2)}.git" if m else url
+
+
 def _composer_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
+    """``source`` URL keyed by package name (``dist`` when there is no source), plus the
+    ``dist`` URL as ``<name> (dist)``: Composer installs stable releases from ``dist``."""
     where = _first_lines(lines, _JSON_URL)
     out: list[LockEntry] = []
     for section in ("packages", "packages-dev"):
@@ -1378,11 +3189,175 @@ def _composer_lock(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
         for package in items if isinstance(items, list) else []:
             package = _dict(package)
             name = _str(package.get("name"))
-            url = _str(_dict(package.get("source")).get("url")) or _str(
-                _dict(package.get("dist")).get("url")
-            )
+            source = _str(_dict(package.get("source")).get("url"))
+            dist = _str(_dict(package.get("dist")).get("url"))
+            url = source or dist
             if name and url:
-                out.append(LockEntry(name, url, where.get(url)))
+                out.append(LockEntry(name, _archive_source(url), where.get(url)))
+            if name and source and dist:
+                out.append(LockEntry(f"{name} (dist)", _archive_source(dist), where.get(dist)))
+    return out
+
+
+def _swift_resolved(data: object, lines: tuple[str, ...]) -> list[LockEntry]:
+    """Package.resolved v1 (``object.pins``) and v2/v3 (``pins``)."""
+    where: dict[str, int] = {}
+    for field_name in ("location", "repositoryURL"):
+        for number, value in json_string_lines(lines, field_name):
+            where.setdefault(value, number)
+    pins = _dict(data).get("pins")
+    if pins is None:
+        pins = _dict(_dict(data).get("object")).get("pins")
+    out: list[LockEntry] = []
+    for pin in pins if isinstance(pins, list) else []:
+        p = _dict(pin)
+        url = _str(p.get("location")) or _str(p.get("repositoryURL"))
+        key = (_str(p.get("identity")) or _str(p.get("package"))).lower()
+        kind = _str(p.get("kind"))
+        if not key or not url or kind in ("localSourceControl", "fileSystem"):
+            continue
+        out.append(LockEntry(key, url if kind == "registry" else "git+" + url, where.get(url)))
+    return out
+
+
+def _podfile_lock(lines: tuple[str, ...]) -> list[LockEntry]:
+    """``SPEC REPOS`` (the trunk, or a specs repository) and ``EXTERNAL SOURCES``."""
+    out: list[LockEntry] = []
+    section = repo = pod = ""
+    repo_line = 0
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            section, repo, pod = line.strip().rstrip(":"), "", ""
+            continue
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if section == "SPEC REPOS":
+            if indent <= 2 and stripped.endswith(":"):
+                repo, repo_line = stripped[:-1].strip().strip("\"'"), number
+            elif stripped.startswith("- ") and repo:
+                name = stripped[2:].strip().strip("\"'")
+                if repo == "trunk" or is_default_registry(repo):
+                    raw = "trunk"
+                else:
+                    raw = "git+" + repo if "://" in repo or repo.startswith("git@") else repo
+                out.append(LockEntry(name, raw, repo_line))
+        elif section == "EXTERNAL SOURCES":
+            if indent <= 2 and stripped.endswith(":"):
+                pod = stripped[:-1].strip().strip("\"'")
+            elif pod:
+                m = re.match(r":(git|podspec|http):\s{0,5}(.{1,2000})", stripped)
+                if m is not None:
+                    value = m.group(2).strip().strip("\"'")
+                    prefix = "git+" if m.group(1) == "git" else ""
+                    out.append(LockEntry(pod, prefix + value, number))
+    return out
+
+
+def _pubspec_lock(result: yamlish.YamlResult | None) -> list[LockEntry] | None:
+    """Hosted packages by their ``description.url`` (pub.dev when absent), Git ones by
+    repository."""
+    if result is None or result.errors:
+        return None
+    out: list[LockEntry] = []
+    for document in result.documents:
+        packages = document.root.get("packages") if isinstance(document.root, YamlMap) else None
+        if not isinstance(packages, YamlMap):
+            continue
+        for entry in packages.entries:
+            body = entry.value
+            if not isinstance(body, YamlMap):
+                continue
+            source = _scalar(body.get("source"))
+            desc = body.get("description")
+            node = desc.get("url") if isinstance(desc, YamlMap) else None
+            url = _scalar(node)
+            line = node.start_line if isinstance(node, YamlScalar) else entry.key_line
+            if source == "hosted":
+                out.append(LockEntry(entry.key_text, url or "https://pub.dev", line))
+            elif source == "git" and url:
+                out.append(LockEntry(entry.key_text, "git+" + url, line))
+    return out
+
+
+_MIX_LOCK = re.compile(
+    r"\s{0,40}\"([^\"]{1,200})\"\s{0,5}:\s{0,5}\{:(hex|git)\s{0,5},\s{0,5}(.{0,40000})"
+)
+_MIX_REPO = re.compile(
+    r"\],\s{0,5}\"([^\"]{1,200})\"(?:,\s{0,5}\"[^\"]{0,200}\")?\s{0,5}\},?\s{0,5}\Z"
+)
+
+
+def _mix_lock(lines: tuple[str, ...]) -> list[LockEntry]:
+    """Hex packages by repository (``hexpm`` or an organization's), Git ones by URL."""
+    out: list[LockEntry] = []
+    for number, line in enumerate(lines, start=1):
+        m = _MIX_LOCK.match(line)
+        if m is None:
+            continue
+        if m.group(2) == "hex":
+            repo = _MIX_REPO.search(m.group(3))
+            out.append(LockEntry(m.group(1), "hex:" + (repo.group(1) if repo else "hexpm"), number))
+        else:
+            url = re.match(r"\"([^\"]{1,2000})\"", m.group(3))
+            if url is not None:
+                out.append(LockEntry(m.group(1), "git+" + url.group(1), number))
+    return out
+
+
+_TF_LOCK_PROVIDER = re.compile(r"provider\s{1,10}\"([^\"]{1,500})\"\s{0,10}\{")
+_TF_LOCK_VERSION = re.compile(r"\s{0,40}version\s{0,10}=\s{0,10}\"([^\"]{1,100})\"")
+_TF_LOCK_ZH = re.compile(r"\"(zh:[0-9a-f]{64})\"")
+
+
+@dataclass(slots=True)
+class _TfProvider:
+    address: str
+    line: int
+    version: str = ""
+    zh: list[str] = dataclasses.field(default_factory=list)
+    hash_line: int = 0
+    end: int = 0
+
+
+def _terraform_lock(lines: tuple[str, ...]) -> list[LockEntry]:
+    """Each provider by type (its address), and each provider version by its ``zh:``
+    checksums (the registry's own checksums for every platform; ``h1:`` ones are added
+    per platform as machines use the lockfile, so they are left out)."""
+    providers: list[_TfProvider] = []
+    current: _TfProvider | None = None
+    for number, line in enumerate(lines, start=1):
+        m = _TF_LOCK_PROVIDER.match(line)
+        if m is not None:
+            current = _TfProvider(m.group(1).lower(), number, hash_line=number)
+            continue
+        if current is None:
+            continue
+        v = _TF_LOCK_VERSION.match(line)
+        if v is not None and not current.version:
+            current.version = v.group(1)
+        if line.strip().startswith("hashes"):
+            current.hash_line = number
+        current.zh.extend(_TF_LOCK_ZH.findall(line))
+        if line.startswith("}"):
+            current.end = number
+            providers.append(current)
+            current = None
+    types: dict[str, int] = {}
+    for p in providers:
+        kind = p.address.rsplit("/", 1)[-1]
+        types[kind] = types.get(kind, 0) + 1
+    out: list[LockEntry] = []
+    for p in providers:
+        kind = p.address.rsplit("/", 1)[-1]
+        if types[kind] == 1:
+            out.append(LockEntry(f"provider {kind}", p.address, p.line))
+        if p.zh and p.version:
+            digest = hashlib.sha256(",".join(sorted(set(p.zh))).encode()).hexdigest()[:16]
+            out.append(
+                LockEntry(f"{p.address} {p.version}", f"checksums {digest}", p.hash_line, p.end)
+            )
     return out
 
 
@@ -1390,28 +3365,38 @@ def lock_entries(path: str, text: str, ctx: FileContext | None = None) -> list[L
     """The locked packages of ``text``, or ``None`` when it cannot be read.
 
     ``ctx`` (whose new side is ``text``) lends its cached JSON/TOML/YAML parse.
+    Lockfiles that record no source (``gradle.lockfile``, ``packages.lock.json``,
+    ``cpanfile.snapshot``, ``renv.lock``) have no entries.
     """
     name = _base(path)
     lines = git_lines(text)
-    if name in ("package-lock.json", "npm-shrinkwrap.json", "composer.lock"):
+    if name in ("package-lock.json", "npm-shrinkwrap.json", "composer.lock", "Package.resolved"):
         data = ctx.json if ctx is not None else _json(text)
         if not isinstance(data, dict):
             return None
+        if name == "Package.resolved":
+            return _swift_resolved(data, lines)
         return _composer_lock(data, lines) if name == "composer.lock" else _npm_lock(data, lines)
     if name == "yarn.lock":
         return _yarn_lock(text, lines)
-    if name == "pnpm-lock.yaml":
-        return _pnpm_lock(ctx.yaml if ctx is not None else yamlish.parse(text.removeprefix("﻿")))
+    if name in ("pnpm-lock.yaml", "pubspec.lock"):
+        result = ctx.yaml if ctx is not None else yamlish.parse(text.removeprefix("﻿"))
+        return _pnpm_lock(result) if name == "pnpm-lock.yaml" else _pubspec_lock(result)
     if name in ("uv.lock", "poetry.lock", "Cargo.lock"):
         data = ctx.toml if ctx is not None else _toml(text)
         if not isinstance(data, dict):
             return None
         eco = {"uv.lock": "uv", "poetry.lock": "poetry", "Cargo.lock": "cargo"}[name]
         return _toml_packages(data, lines, eco)
-    if name == "go.sum":
-        return _go_sum(lines)
-    if name == "Gemfile.lock":
-        return _gemfile_lock(lines)
+    readers = {
+        "go.sum": _go_sum,
+        "Gemfile.lock": _gemfile_lock,
+        "Podfile.lock": _podfile_lock,
+        "mix.lock": _mix_lock,
+        ".terraform.lock.hcl": _terraform_lock,
+    }
+    if name in readers:
+        return readers[name](lines)
     return []
 
 
@@ -1427,6 +3412,11 @@ _SOURCE_CHECKED = frozenset(
         "go.sum",
         "Gemfile.lock",
         "composer.lock",
+        "Package.resolved",
+        "Podfile.lock",
+        "pubspec.lock",
+        "mix.lock",
+        ".terraform.lock.hcl",
     }
 )
 
@@ -1451,11 +3441,18 @@ def lockfile_source_changed(ctx: FileContext) -> Iterator[Hit]:
     descriptor in ``yarn.lock`` v1 and Berry, package key in
     ``pnpm-lock.yaml``, name and version in ``uv.lock``/``poetry.lock``/
     ``Cargo.lock``, module and version in ``go.sum``, gem name in
-    ``Gemfile.lock``, package name in ``composer.lock``). The source is the
-    registry host or Git repository (``registry.yarnpkg.com`` counts as
-    npmjs, the crates.io Git and sparse indexes as one); for ``go.sum`` it
-    is the checksum. Version bumps on the same source are not reported. A
-    new side that cannot be read makes coverage partial.
+    ``Gemfile.lock``, package name in ``composer.lock`` (its ``dist`` URL
+    separately, a GitHub archive URL as its repository), identity in
+    ``Package.resolved``, pod name in ``Podfile.lock`` (``SPEC REPOS`` and
+    ``EXTERNAL SOURCES``), package name in ``pubspec.lock`` and ``mix.lock``,
+    provider type and provider version in ``.terraform.lock.hcl``). The
+    source is the registry host or Git repository (``registry.yarnpkg.com``
+    counts as npmjs, ``pub.dartlang.org`` as pub.dev, the crates.io Git and
+    sparse indexes as one, the CocoaPods CDN and Specs repository as the
+    trunk, a Hex repository by name); for ``go.sum`` it is the checksum, for
+    a Terraform provider version its set of ``zh:`` checksums. Version bumps
+    on the same source are not reported. A new side that cannot be read
+    makes coverage partial.
     """
     if _base(ctx.path) not in _SOURCE_CHECKED or ctx.old_text is None or ctx.new_text is None:
         return
@@ -1474,7 +3471,7 @@ def lockfile_source_changed(ctx: FileContext) -> Iterator[Hit]:
         was, now = before[entry.key], normalize_source(entry.raw)
         if was != now:
             line = entry.line or 1
-            end = None if entry.line else max(len(ctx.lines), 1)
+            end = entry.end if entry.line else max(len(ctx.lines), 1)
             yield Hit(
                 line,
                 end_line=end,
@@ -1492,6 +3489,8 @@ def _parsed(f: FileContext, side: str) -> object:
         return f.json if side == "new" else f.old_json
     if kind in ("pyproject.toml", "Pipfile", "Cargo.toml"):
         return f.toml if side == "new" else f.old_toml
+    if kind == "pubspec.yaml":
+        return f.yaml if side == "new" else f.old_yaml
     return None
 
 
@@ -1499,13 +3498,24 @@ def _dep_set(f: FileContext, side: str) -> frozenset[tuple[str, str, str, str]]:
     text = f.new_text if side == "new" else f.old_text
     path = f.path if side == "new" else (f.old_path or f.path)
     deps = manifest_deps(path, text, _parsed(f, side)) or []
+    if manifest_kind(f.path) == "terraform":
+        # .terraform.lock.hcl locks providers only
+        deps = [d for d in deps if d.section == "required_providers"]
     return frozenset((d.section, d.key, d.spec.strip(), d.kind) for d in deps)
+
+
+# Ecosystems whose lockfile is committed by convention: a manifest change with no
+# lockfile change is reported even when the change holds no lockfile. The others keep
+# an opt-in or application-only lockfile (Gradle, NuGet, SwiftPM, pub, Carton, renv,
+# Terraform) or none (Maven, LuaRocks); they are reported only when the change shows
+# that the ecosystem's lockfile is kept, because one of them changed.
+_LOCK_EXPECTED = frozenset({"npm", "python", "cargo", "go", "ruby", "composer", "cocoapods", "hex"})
 
 
 def _expects_lock(f: FileContext) -> bool:
     name = _base(f.path)
     if name != "pyproject.toml":
-        return name in MANIFESTS
+        return manifest_ecosystem(f.path) is not None
     for data in (f.toml, f.old_toml):
         tool = _dict(_dict(data).get("tool"))
         if any(k in tool for k in ("poetry", "uv", "pdm")):
@@ -1515,6 +3525,37 @@ def _expects_lock(f: FileContext) -> bool:
 
 def _within(child_dir: str, parent_dir: str) -> bool:
     return not parent_dir or child_dir == parent_dir or child_dir.startswith(parent_dir + "/")
+
+
+def _xcode_root(path: str) -> str | None:
+    """The directory holding the ``.xcodeproj``/``.xcworkspace`` a path lies in, if any."""
+    parts = path.split("/")
+    for i, part in enumerate(parts[:-1]):
+        if part.endswith((".xcodeproj", ".xcworkspace")):
+            return "/".join(parts[:i])
+    return None
+
+
+def _related(lock: str, eco: str, f: FileContext) -> bool:
+    """Is ``f`` a change that may explain a change of the lockfile at ``lock``?"""
+    here, there, name = _dir(lock), _dir(f.path), _base(f.path)
+    own = manifest_ecosystem(f.path) == eco
+    if own and _within(there, here):
+        return True
+    if eco == "ruby" and name.endswith(".gemspec"):
+        return _within(there, here)
+    if eco == "cocoapods" and name.endswith(".podspec"):
+        return _within(there, here)
+    if eco == "gradle":
+        # one build: settings, version catalogues and every project's script
+        return own or name.endswith(".versions.toml")
+    if eco == "nuget" and own and name.startswith("Directory."):
+        return _within(here, there)  # central package versions in an ancestor
+    if eco == "swift":
+        root = _xcode_root(lock)
+        if root is not None and (own or name == "project.pbxproj"):
+            return _within(there, root)
+    return False
 
 
 def _first_change(f: FileContext) -> int | None:
@@ -1540,26 +3581,36 @@ def _first_change(f: FileContext) -> int | None:
     tags={"deps", "supply-chain"},
 )
 def lockfile_mismatch(ctx: ChangeContext) -> Iterator[Hit]:
-    """Per ecosystem (npm, Python, Cargo, Go, Ruby, Composer).
+    """Per ecosystem (npm, Python, Cargo, Go, Ruby, Composer, and the 0.2.0 ones).
 
     A manifest whose declared dependencies changed needs a lockfile change
     of its ecosystem in its directory or an ancestor (workspaces); a
     ``pyproject.toml`` only when it configures Poetry, uv or PDM, and
     requirements files never (they are their own lock). A changed lockfile
     needs some change to a manifest of its ecosystem (or a ``.gemspec``
-    for ``Gemfile.lock``) in its directory or below. The change only shows
-    changed files, so a project that keeps no lockfile at all is reported
-    too: the message says so.
+    for ``Gemfile.lock``, a ``.podspec`` for ``Podfile.lock``) in its
+    directory or below; for ``gradle.lockfile`` any Gradle script or
+    version catalogue of the change, for ``packages.lock.json`` also a
+    ``Directory.*.props`` in an ancestor, for a ``Package.resolved`` inside
+    an Xcode project or workspace also its ``project.pbxproj``; the same
+    relations decide which lockfile covers a changed manifest. The change
+    only shows changed files, so a project that keeps no lockfile at all is
+    reported too (the message says so), except in ecosystems whose lockfile
+    is opt-in or kept by applications only (Gradle, NuGet, SwiftPM, pub,
+    CPAN, R, Terraform): there a manifest is reported only when another
+    lockfile of its ecosystem changed, which shows the project keeps them.
+    Maven and LuaRocks have no lockfile. For Terraform only
+    ``required_providers`` count, as ``.terraform.lock.hcl`` locks providers.
     """
     files = [f for f in ctx.files if f.kind is FileKind.TEXT]
-    locks = [(f, LOCKFILES[_base(f.path)]) for f in files if _base(f.path) in LOCKFILES]
-    manifests = [(f, MANIFESTS[_base(f.path)]) for f in files if _base(f.path) in MANIFESTS]
-    gemspecs = [f for f in files if f.path.endswith(".gemspec")]
-    for f, eco in manifests:
-        if not _expects_lock(f) or _dep_set(f, "new") == _dep_set(f, "old"):
+    locks = [(f, e) for f in files if (e := lockfile_ecosystem(f.path)) is not None]
+    for f in files:
+        eco = manifest_ecosystem(f.path)
+        if eco is None or not _expects_lock(f) or _dep_set(f, "new") == _dep_set(f, "old"):
             continue
-        here = _dir(f.path)
-        if any(e == eco and _within(here, _dir(lock.path)) for lock, e in locks):
+        if any(e == eco and _related(lock.path, eco, f) for lock, e in locks):
+            continue
+        if eco not in _LOCK_EXPECTED and not any(e == eco for _, e in locks):
             continue
         names = sorted({n for n, e in LOCKFILES.items() if e == eco and n != "Pipfile.lock"})
         if _base(f.path) == "Pipfile":
@@ -1571,11 +3622,7 @@ def lockfile_mismatch(ctx: ChangeContext) -> Iterator[Hit]:
             "fine only if the project keeps no lockfile",
         )
     for f, eco in locks:
-        here = _dir(f.path)
-        related = [m for m, e in manifests if e == eco and _within(_dir(m.path), here)]
-        if eco == "ruby":
-            related += [g for g in gemspecs if _within(_dir(g.path), here)]
-        if related:
+        if any(_related(f.path, eco, m) for m in files):
             continue
         yield Hit(
             _first_change(f),
