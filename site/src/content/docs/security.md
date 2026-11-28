@@ -2,7 +2,7 @@
 title: Security model
 description: What CodeVeto protects as a required merge check, who it defends against, each layer of defence and where it is enforced, and what it does not protect against.
 section: Background
-order: 1
+order: 0
 ---
 
 ## What CodeVeto protects
@@ -108,9 +108,9 @@ Paths, snippets, messages, hints, issues and AI text all come from the change or
 
 | Output | What happens to untrusted text |
 | --- | --- |
-| `text`, `agent` | Control, format, bidi, line-separator, lone-surrogate and unassigned characters become visible escapes such as `\x1b` or `‮`. Only the renderer emits colour codes. |
+| `text`, `agent` | Control, format, bidi, line-separator, lone-surrogate and unassigned characters become visible escapes such as `\x1b` or `\u202e`. Only the renderer emits colour codes. |
 | `github` | `%`, CR and LF are encoded in command data, and `:` and `,` as well in properties, so a path or message cannot end a command or start another. |
-| `json`, `sarif` | The same characters become `\uXXXX` escapes, and every `##[` is written as `##[` (the same JSON value), so no line holds a workflow command. SARIF also escapes `[` and `]` in messages, so no embedded link forms, and percent-encodes paths. |
+| `json`, `sarif` | The same characters become `\uXXXX` escapes, and every `##[` is written as `##\u005b` (the same JSON value), so no line holds a workflow command. SARIF also escapes `[` and `]` in messages, so no embedded link forms, and percent-encodes paths. |
 | `markdown` (job summary, pull request comments) | Untrusted text appears only inside code spans or fenced blocks whose fence is longer than any backtick run in it. `@` and `#` get a zero-width non-joiner after them, so no mention or issue reference forms; `<!--` and `-->` are broken, so no HTML comment or publisher marker forms; no link or image is built from it. Each field is capped, and the whole comment stays under 64,000 characters, below GitHub's limit. |
 
 In a GitHub Actions or Forgejo job log (`GITHUB_ACTIONS=true`, stdout not redirected to a regular file), the `text`, `agent` and `markdown` formats are printed between `::stop-commands::<random token>` and `::<token>::`. The action and the Forgejo workflow wrap their review step the same way. Every secret a rule found is replaced by `[redacted]` in snippets and messages. See [Output formats](/docs/output-formats/).
