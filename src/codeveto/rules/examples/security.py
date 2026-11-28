@@ -37,7 +37,7 @@ EXAMPLES = {
         bad(
             "src/main/kotlin/com/acme/UserDao.kt",
             "fun find(jdbc: JdbcTemplate, name: String) =\n"
-            '    jdbc.query<User>("SELECT * FROM users WHERE name = \'$name\'", mapper)  // expect\n',
+            "    jdbc.query<User>(\"SELECT * FROM users WHERE name = '$name'\", mapper)  // expect\n",
             note="A Kotlin generic call with a string template.",
         ),
         bad(
@@ -606,3 +606,2223 @@ EXAMPLES = {
         ),
     ],
 }
+
+
+# --- Languages added in 0.2.0 (SPEC 14) ----------------------------------------------------------
+#
+# At least one bad and one good example per language each rule gained,
+# grouped by rule and merged into EXAMPLES at the end of the module.
+
+_SQL_NEW = [
+    bad(
+        "src/Shop/Orders.cs",
+        "class Orders {\n"
+        "  SqlDataReader Find(SqlConnection c, string name) {\n"
+        "    var cmd = new SqlCommand($\"SELECT * FROM orders WHERE name = '{name}'\", c);  "
+        "// expect\n"
+        "    return cmd.ExecuteReader();\n"
+        "  }\n"
+        "}\n",
+        note="C#: an interpolated string handed to SqlCommand.",
+    ),
+    good(
+        "src/Shop/Orders.cs",
+        "class Orders {\n"
+        "  SqlDataReader Find(SqlConnection c, string name) {\n"
+        '    var cmd = new SqlCommand("SELECT * FROM orders WHERE name = @name", c);\n'
+        '    cmd.Parameters.AddWithValue("@name", name);\n'
+        "    return cmd.ExecuteReader();\n"
+        "  }\n"
+        "}\n",
+        note="C#: a command parameter.",
+    ),
+    bad(
+        "app/models/Orders.scala",
+        "object Orders {\n"
+        "  def byName(name: String) = SQL(s\"SELECT * FROM orders WHERE name = '$name'\")  "
+        "// expect\n"
+        "}\n",
+        note="Scala: an s-interpolated string handed to Anorm SQL().",
+    ),
+    good(
+        "app/models/Orders.scala",
+        "object Orders {\n"
+        '  def byName(name: String) = sql"SELECT * FROM orders WHERE name = $name".as[Order]\n'
+        "}\n",
+        note="Scala: Slick's sql interpolator binds its values.",
+    ),
+    bad(
+        "src/main/groovy/Orders.groovy",
+        "def byName(sql, name) {\n"
+        '    sql.rows("SELECT * FROM orders WHERE name = \'" + name + "\'")  // expect\n'
+        "}\n",
+        note="Groovy: concatenation turns the GString into a plain String.",
+    ),
+    good(
+        "src/main/groovy/Orders.groovy",
+        'def byName(sql, name) {\n    sql.rows("SELECT * FROM orders WHERE name = ${name}")\n}\n',
+        note="Groovy: groovy.sql binds a GString's values as parameters.",
+    ),
+    bad(
+        "Sources/Store/Orders.swift",
+        "func delete(db: Database, name: String) throws {\n"
+        "    try db.execute(sql: \"DELETE FROM orders WHERE name = '\\(name)'\")  // expect\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Store/Orders.swift",
+        "func delete(db: Database, name: String) throws {\n"
+        '    try db.execute(literal: "DELETE FROM orders WHERE name = \\(name)")\n'
+        "}\n",
+        note="Swift: GRDB's literal: argument binds interpolated values.",
+    ),
+    bad(
+        "lib/orders.dart",
+        "Future<List<Map>> byName(Database db, String name) {\n"
+        "  return db.rawQuery(\"SELECT * FROM orders WHERE name = '$name'\");  // expect\n"
+        "}\n",
+    ),
+    good(
+        "lib/orders.dart",
+        "Future<List<Map>> byName(Database db, String name) {\n"
+        "  return db.rawQuery('SELECT * FROM orders WHERE name = ?', [name]);\n"
+        "}\n",
+    ),
+    bad(
+        "src/OrderRepository.php",
+        "<?php\n"
+        "function find($db, $name) {\n"
+        "    return $db->query(\"SELECT * FROM orders WHERE name = '$name'\");  // expect\n"
+        "}\n",
+        note="PHP: a variable interpolated into a double-quoted string.",
+    ),
+    bad(
+        "src/OrderRepository.php",
+        "<?php\n"
+        "function find($conn, $id) {\n"
+        '    return mysqli_query($conn, "SELECT * FROM orders WHERE id = " . $id);  // expect\n'
+        "}\n",
+        note="PHP: concatenation with the dot operator.",
+    ),
+    good(
+        "src/OrderRepository.php",
+        "<?php\n"
+        "function find($wpdb, $id) {\n"
+        '    $sql = $wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d", $id);\n'
+        '    $one = $wpdb->get_row("SELECT * FROM orders WHERE id = " . (int) $id);\n'
+        "    return $wpdb->get_results($sql);\n"
+        "}\n",
+        note="PHP: prepare() placeholders, a cast and a wpdb table name are safe values.",
+    ),
+    bad(
+        "app/models/order.rb",
+        "class Order < ApplicationRecord\n"
+        "  def self.named(name)\n"
+        "    where(\"name = '#{name}'\")  # expect\n"
+        "  end\n"
+        "end\n",
+        note="Ruby: where() takes a SQL fragment, so no full statement is needed.",
+    ),
+    good(
+        "app/models/order.rb",
+        "class Order < ApplicationRecord\n"
+        "  def self.named(name)\n"
+        '    where("name = ?", name)\n'
+        "  end\n\n"
+        "  def self.purge(id)\n"
+        '    connection.execute("DELETE FROM orders WHERE id = #{connection.quote(id)}")\n'
+        "  end\n"
+        "end\n",
+        note="Ruby: placeholders, and values passed through quote().",
+    ),
+    bad(
+        "lib/Shop/Orders.pm",
+        "sub purge {\n"
+        "    my ($dbh, $name) = @_;\n"
+        "    $dbh->do(\"DELETE FROM orders WHERE name = '$name'\");  # expect\n"
+        "}\n",
+        note="Perl: double-quoted strings interpolate variables.",
+    ),
+    good(
+        "lib/Shop/Orders.pm",
+        "sub purge {\n"
+        "    my ($dbh, $name) = @_;\n"
+        '    $dbh->do("DELETE FROM orders WHERE name = ?", undef, $name);\n'
+        "}\n",
+    ),
+    bad(
+        "src/orders.lua",
+        "local function purge(db, name)\n"
+        '  db:exec("DELETE FROM orders WHERE name = \'" .. name .. "\'")  -- expect\n'
+        "end\n",
+        note="Lua: concatenation with the .. operator.",
+    ),
+    good(
+        "src/orders.lua",
+        "local function purge(db, name)\n"
+        '  db:exec("DELETE FROM orders WHERE name = " .. ngx.quote_sql_str(name))\n'
+        "end\n",
+    ),
+    bad(
+        "R/orders.R",
+        "by_name <- function(con, name) {\n"
+        '  dbGetQuery(con, paste0("SELECT * FROM orders WHERE name = \'", name, "\'"))  '
+        "# expect\n"
+        "}\n",
+        note="R: paste0() joins the value into the SQL text.",
+    ),
+    good(
+        "R/orders.R",
+        "by_name <- function(con, name) {\n"
+        '  dbGetQuery(con, "SELECT * FROM orders WHERE name = ?", params = list(name))\n'
+        "}\n",
+    ),
+    bad(
+        "lib/shop/orders.ex",
+        "defmodule Shop.Orders do\n"
+        "  def by_name(name) do\n"
+        "    Repo.query!(\"SELECT * FROM orders WHERE name = '#{name}'\")  # expect\n"
+        "  end\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop/orders.ex",
+        "defmodule Shop.Orders do\n"
+        "  def by_name(name) do\n"
+        '    Repo.query!("SELECT * FROM orders WHERE name = $1", [name])\n'
+        "  end\n"
+        "end\n",
+    ),
+    bad(
+        "scripts/Get-Order.ps1",
+        "function Get-Order($Name) {\n"
+        '    Invoke-Sqlcmd -ServerInstance $Server -Query "SELECT * FROM orders WHERE name = '
+        "'$Name'\"  # expect\n"
+        "}\n",
+        note="PowerShell: a variable expanded into the -Query string.",
+    ),
+    good(
+        "scripts/Get-Order.ps1",
+        "function Get-Order($Name) {\n"
+        "    Invoke-Sqlcmd -ServerInstance $Server -Query 'SELECT * FROM orders WHERE name = "
+        '$(Name)\' -Variable "Name=$Name"\n'
+        "}\n",
+        note="PowerShell: a single-quoted query with an sqlcmd variable is not expanded.",
+    ),
+]
+
+_SHELL_NEW = [
+    bad(
+        "src/Thumbnailer.php",
+        "<?php\n"
+        "function thumb($file) {\n"
+        '    exec("convert " . $file . " thumb.png");  // expect\n'
+        "}\n",
+    ),
+    bad(
+        "src/Thumbnailer.php",
+        "<?php\nfunction listing($dir) {\n    return `ls $dir`;  // expect\n}\n",
+        note="PHP: backticks run a shell.",
+    ),
+    good(
+        "src/Thumbnailer.php",
+        "<?php\n"
+        "function thumb($pdo, $file) {\n"
+        '    exec("convert " . escapeshellarg($file) . " thumb.png");\n'
+        '    $pdo->exec("VACUUM");\n'
+        "}\n",
+        note="PHP: escapeshellarg, and PDO::exec is not a shell.",
+    ),
+    bad(
+        "lib/tasks/backup.rb",
+        'def backup(dir)\n  system("tar czf backup.tgz #{dir}")  # expect\nend\n',
+        note="Ruby: one command string goes to the shell.",
+    ),
+    bad(
+        "lib/tasks/backup.rb",
+        "def size(dir)\n  `du -sh #{dir}`  # expect\nend\n",
+    ),
+    good(
+        "lib/tasks/backup.rb",
+        "def backup(dir)\n"
+        '  system("tar", "czf", "backup.tgz", dir)\n'
+        "  `du -sh #{Shellwords.escape(dir)}`\n"
+        "end\n",
+        note="Ruby: an argument vector runs without a shell; Shellwords quotes.",
+    ),
+    bad(
+        "script/backup.pl",
+        'my $dir = shift;\nsystem("tar czf backup.tgz $dir");  # expect\n',
+    ),
+    good(
+        "script/backup.pl",
+        'my $dir = shift;\nsystem("tar", "czf", "backup.tgz", $dir);\n',
+    ),
+    bad(
+        "src/backup.lua",
+        'local function backup(dir)\n  os.execute("tar czf backup.tgz " .. dir)  -- expect\nend\n',
+    ),
+    good(
+        "src/backup.lua",
+        'local function backup()\n  os.execute("tar czf backup.tgz data")\nend\n',
+    ),
+    bad(
+        "R/backup.R",
+        'backup <- function(dir) {\n  system(paste("tar czf backup.tgz", dir))  # expect\n}\n',
+    ),
+    good(
+        "R/backup.R",
+        'backup <- function(dir) {\n  system(paste("tar czf backup.tgz", shQuote(dir)))\n}\n',
+    ),
+    bad(
+        "lib/shop/backup.ex",
+        "defmodule Shop.Backup do\n"
+        "  def run(dir) do\n"
+        '    System.cmd("sh", ["-c", "tar czf backup.tgz " <> dir])  # expect\n'
+        "  end\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop/backup.ex",
+        "defmodule Shop.Backup do\n"
+        "  def run(dir) do\n"
+        '    System.cmd("tar", ["czf", "backup.tgz", dir])\n'
+        "  end\n"
+        "end\n",
+    ),
+    bad(
+        "lib/backup.dart",
+        "Future<ProcessResult> backup(String dir) {\n"
+        "  return Process.run('sh', ['-c', 'tar czf backup.tgz $dir']);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "lib/backup.dart",
+        "Future<ProcessResult> backup(String dir) {\n"
+        "  return Process.run('tar', ['czf', 'backup.tgz', dir]);\n"
+        "}\n",
+    ),
+    bad(
+        "src/Tools/Backup.cs",
+        "class Backup {\n"
+        "  void Run(string dir) {\n"
+        '    Process.Start("cmd.exe", "/c tar czf backup.tgz " + dir);  // expect\n'
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/Tools/Backup.cs",
+        "class Backup {\n"
+        "  void Run(string dir) {\n"
+        '    Process.Start("tar.exe", "czf backup.tgz " + dir);\n'
+        "  }\n"
+        "}\n",
+        note="C#: no shell parses the arguments.",
+    ),
+    bad(
+        "app/tools/Backup.scala",
+        "object Backup {\n"
+        '  def run(dir: String): Int = Seq("sh", "-c", s"tar czf backup.tgz $dir").run().exitValue()'
+        "  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/tools/Backup.scala",
+        "object Backup {\n"
+        '  def run(dir: String): Int = Seq("tar", "czf", "backup.tgz", dir).run().exitValue()\n'
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Backup.groovy",
+        "def backup(dir) {\n"
+        '    ["sh", "-c", "tar czf backup.tgz ${dir}"].execute()  // expect\n'
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Backup.groovy",
+        'def backup(dir) {\n    ["tar", "czf", "backup.tgz", dir].execute()\n}\n',
+    ),
+    bad(
+        "src/backup.c",
+        "int backup(const char *cmd) {\n    return system(cmd);  // expect\n}\n",
+        note="C: a command line from a variable.",
+    ),
+    good(
+        "src/backup.c",
+        "int system(const char *command);\n"
+        "int backup(void) {\n"
+        '    return system("tar czf backup.tgz data");\n'
+        "}\n",
+        note="C: a declaration and a literal command.",
+    ),
+    bad(
+        "src/backup.cpp",
+        "int backup(const std::string &dir) {\n"
+        '    return std::system(("tar czf backup.tgz " + dir).c_str());  // expect\n'
+        "}\n",
+    ),
+    good(
+        "src/backup.cpp",
+        'int backup() {\n    return std::system("tar czf backup.tgz data");\n}\n',
+    ),
+    bad(
+        "Sources/Backup.m",
+        "int Backup(const char *cmd) {\n    return system(cmd);  // expect\n}\n",
+    ),
+    good(
+        "Sources/Backup.m",
+        'int Backup(void) {\n    return system("/usr/bin/true");\n}\n',
+    ),
+    bad(
+        "scripts/Backup.ps1",
+        'function Backup($Dir) {\n    cmd /c "tar czf backup.tgz $Dir"  # expect\n}\n',
+    ),
+    good(
+        "scripts/Backup.ps1",
+        "function Backup($Dir) {\n    tar czf backup.tgz $Dir\n}\n",
+        note="PowerShell passes $Dir as one argument; no second shell parses it.",
+    ),
+]
+
+_EVAL_NEW = [
+    bad(
+        "src/Calculator.php",
+        '<?php\nfunction calc($expr) {\n    return eval("return " . $expr . ";");  // expect\n}\n',
+    ),
+    good(
+        "src/Calculator.php",
+        '<?php\nfunction calc() {\n    return eval("return 1 + 1;");\n}\n',
+    ),
+    bad(
+        "lib/calculator.rb",
+        "def calc(expr)\n  eval(expr)  # expect\nend\n",
+    ),
+    good(
+        "lib/calculator.rb",
+        "class Calculator\n"
+        "  %w[add sub].each do |op|\n"
+        "    class_eval <<~RUBY, __FILE__, __LINE__ + 1\n"
+        "      def #{op}(a, b) = a.public_send(:#{op}, b)\n"
+        "    RUBY\n"
+        "  end\n"
+        "  def scoped(obj) = obj.instance_eval { size }\n"
+        "end\n",
+        note="Ruby: method templates in heredocs and blocks are not strings from data.",
+    ),
+    bad(
+        "lib/Calc.pm",
+        'sub calc {\n    my ($expr) = @_;\n    return eval "($expr) * 2";  # expect\n}\n',
+    ),
+    good(
+        "lib/Calc.pm",
+        "sub calc {\n    my ($expr) = @_;\n    return eval { compute($expr) };\n}\n",
+        note="Perl: eval with a block catches exceptions; it evaluates no string.",
+    ),
+    bad(
+        "src/calc.lua",
+        'local function calc(expr)\n  return loadstring("return " .. expr)()  -- expect\nend\n',
+    ),
+    good(
+        "src/calc.lua",
+        'local function calc()\n  return load("return 1 + 1")()\nend\n',
+    ),
+    bad(
+        "R/calc.R",
+        "calc <- function(expr) {\n  eval(parse(text = expr))  # expect\n}\n",
+    ),
+    good(
+        "R/calc.R",
+        "calc <- function(path) {\n  eval(parse(file = path))\n}\n",
+        note="R: parsing a script file is not evaluating a data string.",
+    ),
+    bad(
+        "lib/shop/calc.ex",
+        "defmodule Shop.Calc do\n  def calc(expr), do: Code.eval_string(expr)  # expect\nend\n",
+    ),
+    good(
+        "lib/shop/calc.ex",
+        'defmodule Shop.Calc do\n  def calc, do: Code.eval_string("1 + 1")\nend\n',
+    ),
+    bad(
+        "src/main/groovy/Calc.groovy",
+        "def calc(expr) {\n    Eval.me(expr)  // expect\n}\n",
+    ),
+    good(
+        "src/main/groovy/Calc.groovy",
+        'def calc() {\n    Eval.me("1 + 1")\n}\n',
+    ),
+    bad(
+        "scripts/Calc.ps1",
+        "function Calc($Expr) {\n    & ([ScriptBlock]::Create($Expr))  # expect\n}\n",
+        note="PowerShell: Invoke-Expression itself is the powershell pack's.",
+    ),
+    good(
+        "scripts/Calc.ps1",
+        "function Calc {\n    & ([ScriptBlock]::Create('1 + 1'))\n}\n",
+    ),
+    bad(
+        "src/Scripting/Calc.cs",
+        "class Calc {\n"
+        "  Task<object> Run(string code) => CSharpScript.EvaluateAsync(code);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Scripting/Calc.cs",
+        'class Calc {\n  Task<object> Run() => CSharpScript.EvaluateAsync("1 + 1");\n}\n',
+    ),
+]
+
+_DESER_NEW = [
+    bad(
+        "src/Cache/Store.cs",
+        "class Store {\n"
+        "  object Load(Stream s) {\n"
+        "    var formatter = new BinaryFormatter();  // expect\n"
+        "    return formatter.Deserialize(s);\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "src/Cache/Settings.cs",
+        "class Settings {\n"
+        "  static readonly JsonSerializerSettings Json = new() {\n"
+        "    TypeNameHandling = TypeNameHandling.Auto,  // expect\n"
+        "  };\n"
+        "}\n",
+        note="Json.NET type names in the data: a warning.",
+    ),
+    good(
+        "src/Cache/Store.cs",
+        "class Store {\n"
+        "  T Load<T>(string json) => JsonSerializer.Deserialize<T>(json);\n"
+        "  static readonly JsonSerializerSettings Json = new() {\n"
+        "    TypeNameHandling = TypeNameHandling.None,\n"
+        "  };\n"
+        "}\n",
+    ),
+    bad(
+        "app/cache/Store.scala",
+        "object Store {\n"
+        "  def load(in: InputStream): AnyRef = new ObjectInputStream(in).readObject()  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/cache/Store.scala",
+        "object Store {\n  def load(in: InputStream): Json = Json.parse(in)\n}\n",
+    ),
+    bad(
+        "src/main/groovy/Store.groovy",
+        "def load(InputStream input) {\n"
+        "    new ObjectInputStream(input).readObject()  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Store.groovy",
+        "def load(InputStream input) {\n    new groovy.json.JsonSlurper().parse(input)\n}\n",
+    ),
+    bad(
+        "Sources/Store/Archive.swift",
+        "func restore(_ data: Data) -> Any? {\n"
+        "    return NSKeyedUnarchiver.unarchiveObject(with: data)  // expect\n"
+        "}\n",
+        note="Swift: decodes any NSCoding class (warning).",
+    ),
+    good(
+        "Sources/Store/Archive.swift",
+        "func restore(_ data: Data) throws -> Profile? {\n"
+        "    return try NSKeyedUnarchiver.unarchivedObject(ofClass: Profile.self, from: data)\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/Archive.m",
+        "id Restore(NSData *data) {\n"
+        "    return [NSKeyedUnarchiver unarchiveObjectWithData:data];  // expect\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Archive.m",
+        "id Restore(NSData *data, NSError **error) {\n"
+        "    return [NSKeyedUnarchiver unarchivedObjectOfClass:[Profile class] fromData:data "
+        "error:error];\n"
+        "}\n",
+    ),
+    bad(
+        "public/cart.php",
+        "<?php\n$cart = unserialize($_COOKIE['cart']);  // expect\n",
+    ),
+    good(
+        "public/cart.php",
+        "<?php\n"
+        "$cart = json_decode($_COOKIE['cart'], true);\n"
+        "$prefs = unserialize($stored, ['allowed_classes' => false]);\n",
+    ),
+    bad(
+        "app/services/session_store.rb",
+        "class SessionStore\n  def load(blob)\n    Marshal.load(blob)  # expect\n  end\nend\n",
+    ),
+    good(
+        "app/services/session_store.rb",
+        "class SessionStore\n"
+        "  def copy(value) = Marshal.load(Marshal.dump(value))\n"
+        "  def load(blob) = JSON.parse(blob)\n"
+        "end\n",
+        note="Ruby: a Marshal round trip of the program's own value is a deep copy.",
+    ),
+    bad(
+        "lib/shop/session.ex",
+        "defmodule Shop.Session do\n"
+        "  def decode(bin), do: :erlang.binary_to_term(bin)  # expect\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop/session.ex",
+        "defmodule Shop.Session do\n"
+        "  def decode(bin), do: :erlang.binary_to_term(bin, [:safe])\n"
+        "end\n",
+    ),
+]
+
+_TLS_NEW = [
+    bad(
+        "src/Http/Client.cs",
+        "class Client {\n"
+        "  static void Init() {\n"
+        "    ServicePointManager.ServerCertificateValidationCallback += (s, c, ch, e) => true;  "
+        "// expect\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/Http/Client.cs",
+        "class Client {\n"
+        "  static void Init() {\n"
+        "    ServicePointManager.ServerCertificateValidationCallback += (s, c, ch, e) =>\n"
+        "      e == SslPolicyErrors.None;\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "app/http/Client.scala",
+        "object Client {\n"
+        "  def init(c: HttpsURLConnection): Unit =\n"
+        "    c.setHostnameVerifier((host, session) => true)  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/http/Client.scala",
+        "object Client {\n"
+        "  def init(c: HttpsURLConnection): Unit =\n"
+        "    c.setHostnameVerifier(HttpsURLConnection.getDefaultHostnameVerifier)\n"
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Client.groovy",
+        "def client() {\n"
+        "    HttpClients.custom().setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE).build()  "
+        "// expect\n"
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Client.groovy",
+        "def client() {\n    HttpClients.custom().build()\n}\n",
+    ),
+    bad(
+        "Sources/Net/Session.swift",
+        "let manager = ServerTrustManager(evaluators: [\n"
+        '    "api.example.com": DisabledTrustEvaluator(),  // expect\n'
+        "])\n",
+    ),
+    good(
+        "Sources/Net/Session.swift",
+        "let manager = ServerTrustManager(evaluators: [\n"
+        '    "api.example.com": PinnedCertificatesTrustEvaluator(),\n'
+        "])\n",
+    ),
+    bad(
+        "Sources/Net/Client.m",
+        "AFSecurityPolicy *Policy(void) {\n"
+        "    AFSecurityPolicy *policy = [AFSecurityPolicy defaultPolicy];\n"
+        "    policy.allowInvalidCertificates = YES;  // expect\n"
+        "    return policy;\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Net/Client.m",
+        "AFSecurityPolicy *Policy(void) {\n"
+        "    AFSecurityPolicy *policy = [AFSecurityPolicy policyWithPinningMode:"
+        "AFSSLPinningModeCertificate];\n"
+        "    policy.allowInvalidCertificates = NO;\n"
+        "    return policy;\n"
+        "}\n",
+    ),
+    bad(
+        "src/fetch.c",
+        "void setup(CURL *curl) {\n"
+        "    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/fetch.c",
+        "void setup(CURL *curl) {\n"
+        "    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);\n"
+        '    curl_easy_setopt(curl, CURLOPT_CAINFO, "/etc/ssl/certs/ca-certificates.crt");\n'
+        "}\n",
+    ),
+    bad(
+        "src/tls.cpp",
+        "void configure(SSL_CTX *ctx) {\n"
+        "    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/tls.cpp",
+        "void configure(SSL_CTX *ctx) {\n"
+        "    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);\n"
+        "}\n",
+    ),
+    bad(
+        "src/Http/Fetcher.php",
+        "<?php\n"
+        "function fetch($url) {\n"
+        "    $ch = curl_init($url);\n"
+        "    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);  // expect\n"
+        "    return curl_exec($ch);\n"
+        "}\n",
+    ),
+    good(
+        "src/Http/Fetcher.php",
+        "<?php\n"
+        "function fetch($url) {\n"
+        "    return wp_remote_get($url, ['sslverify' => true, 'timeout' => 5]);\n"
+        "}\n",
+    ),
+    bad(
+        "lib/http.dart",
+        "HttpClient client() {\n"
+        "  return HttpClient()\n"
+        "    ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;"
+        "  // expect\n"
+        "}\n",
+    ),
+    good(
+        "lib/http.dart",
+        "HttpClient client(SecurityContext context) {\n  return HttpClient(context: context);\n}\n",
+    ),
+    bad(
+        "lib/http_client.rb",
+        "def connection(uri)\n"
+        "  http = Net::HTTP.new(uri.host, uri.port)\n"
+        "  http.verify_mode = OpenSSL::SSL::VERIFY_NONE  # expect\n"
+        "  http\n"
+        "end\n",
+    ),
+    good(
+        "lib/http_client.rb",
+        "def connection(uri)\n"
+        "  http = Net::HTTP.new(uri.host, uri.port)\n"
+        "  http.verify_mode = OpenSSL::SSL::VERIFY_PEER\n"
+        "  http\n"
+        "end\n",
+    ),
+    bad(
+        "lib/Shop/Http.pm",
+        "my $ua = LWP::UserAgent->new(\n    ssl_opts => { verify_hostname => 0 },  # expect\n);\n",
+    ),
+    good(
+        "lib/Shop/Http.pm",
+        "my $ua = LWP::UserAgent->new(\n    ssl_opts => { verify_hostname => 1 },\n);\n",
+    ),
+    bad(
+        "src/fetch.lua",
+        "local function fetch(httpc, url)\n"
+        "  return httpc:request_uri(url, {\n"
+        "    ssl_verify = false,  -- expect\n"
+        "  })\n"
+        "end\n",
+    ),
+    good(
+        "src/fetch.lua",
+        "local function fetch(httpc, url)\n"
+        "  return httpc:request_uri(url, { ssl_verify = true })\n"
+        "end\n",
+    ),
+    bad(
+        "R/fetch.R",
+        "fetch <- function(url) {\n"
+        "  httr::GET(url, httr::config(ssl_verifypeer = 0L))  # expect\n"
+        "}\n",
+    ),
+    good(
+        "R/fetch.R",
+        "fetch <- function(url) {\n  httr::GET(url, httr::timeout(5))\n}\n",
+    ),
+    bad(
+        "lib/shop/http.ex",
+        "defmodule Shop.Http do\n"
+        "  def get(url), do: :httpc.request(:get, {url, []}, [ssl: [verify: :verify_none]], [])"
+        "  # expect\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop/http.ex",
+        "defmodule Shop.Http do\n"
+        "  def get(url), do: :httpc.request(:get, {url, []}, [ssl: [verify: :verify_peer]], [])\n"
+        "end\n",
+    ),
+    bad(
+        "scripts/Get-Status.ps1",
+        "function Get-Status($Uri) {\n"
+        "    Invoke-RestMethod -Uri $Uri -SkipCertificateCheck  # expect\n"
+        "}\n",
+    ),
+    good(
+        "scripts/Get-Status.ps1",
+        "function Get-Status($Uri) {\n    Invoke-RestMethod -Uri $Uri -TimeoutSec 5\n}\n",
+    ),
+]
+
+_JWT_NEW = [
+    bad(
+        "src/Auth/Tokens.cs",
+        "class Tokens {\n"
+        "  static TokenValidationParameters Params() => new() {\n"
+        "    RequireSignedTokens = false,  // expect\n"
+        "  };\n"
+        "}\n",
+    ),
+    good(
+        "src/Auth/Tokens.cs",
+        "class Tokens {\n"
+        "  static TokenValidationParameters Params(SecurityKey key) => new() {\n"
+        "    IssuerSigningKey = key,\n"
+        "    RequireSignedTokens = true,\n"
+        "  };\n"
+        "}\n",
+    ),
+    bad(
+        "app/auth/Tokens.scala",
+        "object Tokens {\n"
+        "  def claims(t: String) = Jwts.parser().build().parseClaimsJwt(t)  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/auth/Tokens.scala",
+        "object Tokens {\n"
+        "  def claims(t: String, key: Key) = Jwts.parser().verifyWith(key).build()"
+        ".parseSignedClaims(t)\n"
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Tokens.groovy",
+        "def verifier() {\n    JWT.require(Algorithm.none()).build()  // expect\n}\n",
+    ),
+    good(
+        "src/main/groovy/Tokens.groovy",
+        "def verifier(String secret) {\n    JWT.require(Algorithm.HMAC256(secret)).build()\n}\n",
+    ),
+    bad(
+        "app/services/token_reader.rb",
+        "def claims(token)\n  JWT.decode(token, nil, false).first  # expect\nend\n",
+    ),
+    good(
+        "app/services/token_reader.rb",
+        "def claims(token)\n  JWT.decode(token, SECRET, true, algorithm: 'HS256').first\nend\n",
+    ),
+    bad(
+        "src/Auth/Tokens.php",
+        "<?php\n"
+        "function claims($jwt, $key) {\n"
+        "    return JWT::decode($jwt, $key, ['HS256', 'none']);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Auth/Tokens.php",
+        "<?php\n"
+        "function claims($jwt, $key) {\n"
+        "    return JWT::decode($jwt, new Key($key, 'HS256'));\n"
+        "}\n",
+    ),
+]
+
+_XXE = [
+    bad(
+        "src/main/java/com/acme/Feed.java",
+        "class Feed {\n"
+        "  Document parse(InputStream in) throws Exception {\n"
+        "    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();  // expect\n"
+        "    return f.newDocumentBuilder().parse(in);\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "src/main/java/com/acme/Feed.java",
+        "class Feed {\n"
+        "  XMLStreamReader read(InputStream in) throws Exception {\n"
+        "    return XMLInputFactory.newFactory().createXMLStreamReader(in);  // expect\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/main/java/com/acme/Feed.java",
+        "class Feed {\n"
+        "  Document parse(InputStream in) throws Exception {\n"
+        "    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n"
+        '    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);\n'
+        "    return f.newDocumentBuilder().parse(in);\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/main/java/com/acme/Feed.java",
+        "class Feed {\n"
+        "  XMLStreamWriter write(OutputStream out) throws Exception {\n"
+        "    return XMLOutputFactory.newInstance().createXMLStreamWriter(out);\n"
+        "  }\n"
+        "}\n",
+        note="Writers parse nothing.",
+    ),
+    bad(
+        "src/main/kotlin/com/acme/Feed.kt",
+        "fun parse(input: InputStream): Document =\n"
+        "    DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(input)  // expect\n",
+    ),
+    bad(
+        "src/main/kotlin/com/acme/Feed.kt",
+        "fun read(input: InputStream): Document = SAXReader().read(input)  // expect\n",
+        note="dom4j's SAXReader resolves entities unless told not to.",
+    ),
+    good(
+        "src/main/kotlin/com/acme/Feed.kt",
+        "fun parse(input: InputStream): Document {\n"
+        "    val f = DocumentBuilderFactory.newInstance()\n"
+        '    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)\n'
+        "    return f.newDocumentBuilder().parse(input)\n"
+        "}\n",
+    ),
+    good(
+        "src/main/kotlin/com/acme/Feed.kt",
+        "import javax.xml.parsers.DocumentBuilderFactory\n\n"
+        "fun parse(input: InputStream): Feed = Json.decodeFromStream(input)\n",
+    ),
+    bad(
+        "app/feeds/Feed.scala",
+        "object Feed {\n"
+        "  def parse(in: InputStream) =\n"
+        "    DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in)  // expect\n"
+        "}\n",
+    ),
+    bad(
+        "app/feeds/Feed.scala",
+        "object Feed {\n  def factory() = SAXParserFactory.newInstance()  // expect\n}\n",
+    ),
+    good(
+        "app/feeds/Feed.scala",
+        "object Feed {\n"
+        "  def factory() = {\n"
+        "    val f = SAXParserFactory.newInstance()\n"
+        '    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)\n'
+        "    f\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "app/feeds/Feed.scala",
+        "object Feed {\n  def parse(in: InputStream) = Json.parse(in)\n}\n",
+    ),
+    bad(
+        "src/main/groovy/Feed.groovy",
+        "def parse(InputStream input) {\n"
+        "    DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(input)  // expect\n"
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Feed.groovy",
+        "def read(InputStream input) {\n    new SAXBuilder().build(input)  // expect\n}\n",
+    ),
+    good(
+        "src/main/groovy/Feed.groovy",
+        "def parse(InputStream input) {\n"
+        "    def f = DocumentBuilderFactory.newInstance()\n"
+        '    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)\n'
+        "    f.newDocumentBuilder().parse(input)\n"
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Feed.groovy",
+        "def parse(String text) {\n    new groovy.json.JsonSlurper().parseText(text)\n}\n",
+    ),
+    bad(
+        "src/Feeds/Reader.cs",
+        "class Reader {\n"
+        "  static XmlReader Open(Stream s) {\n"
+        "    var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse };  "
+        "// expect\n"
+        "    return XmlReader.Create(s, settings);\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "src/Feeds/Reader.cs",
+        "class Reader {\n"
+        "  static XmlDocument Load(string xml) {\n"
+        "    var doc = new XmlDocument { XmlResolver = new XmlUrlResolver() };  // expect\n"
+        "    doc.LoadXml(xml);\n"
+        "    return doc;\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/Feeds/Reader.cs",
+        "class Reader {\n"
+        "  static XmlReader Open(Stream s) {\n"
+        "    var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit };\n"
+        "    return XmlReader.Create(s, settings);\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/Feeds/Reader.cs",
+        "class Reader {\n"
+        "  static XmlDocument Load(string xml) {\n"
+        "    var doc = new XmlDocument { XmlResolver = null };\n"
+        "    doc.LoadXml(xml);\n"
+        "    return doc;\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "src/Feed.php",
+        "<?php\n"
+        "function parse($xml) {\n"
+        "    $doc = new DOMDocument();\n"
+        "    $doc->loadXML($xml, LIBXML_NOENT);  // expect\n"
+        "    return $doc;\n"
+        "}\n",
+    ),
+    bad(
+        "src/Feed.php",
+        "<?php\n"
+        "function parse($xml) {\n"
+        "    return simplexml_load_string($xml, 'SimpleXMLElement', LIBXML_DTDLOAD);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Feed.php",
+        "<?php\n"
+        "function parse($xml) {\n"
+        "    $doc = new DOMDocument();\n"
+        "    $doc->loadXML($xml, LIBXML_NONET);\n"
+        "    return $doc;\n"
+        "}\n",
+    ),
+    good(
+        "src/Feed.php",
+        "<?php\nfunction parse($xml) {\n    return simplexml_load_string($xml);\n}\n",
+    ),
+    bad(
+        "app/feeds.py",
+        "from lxml import etree\n\nPARSER = etree.XMLParser(resolve_entities=True)  # expect\n",
+    ),
+    bad(
+        "app/feeds.py",
+        "import xml.sax\nfrom xml.sax.handler import feature_external_ges\n\n"
+        "parser = xml.sax.make_parser()\n"
+        "parser.setFeature(feature_external_ges, True)  # expect\n",
+    ),
+    good(
+        "app/feeds.py",
+        "from lxml import etree\n\n"
+        "PARSER = etree.XMLParser(resolve_entities=False, no_network=True)\n",
+    ),
+    good(
+        "app/feeds.py",
+        "import defusedxml.ElementTree as ET\n\n\n"
+        "def parse(text):\n"
+        "    return ET.fromstring(text)\n",
+    ),
+    bad(
+        "app/services/feed.rb",
+        "def parse(xml)\n  Nokogiri::XML(xml) { |config| config.strict.noent }  # expect\nend\n",
+    ),
+    bad(
+        "app/services/feed.rb",
+        "def parse(xml)\n"
+        "  Nokogiri::XML(xml, nil, nil, Nokogiri::XML::ParseOptions::DTDLOAD)  # expect\n"
+        "end\n",
+    ),
+    good(
+        "app/services/feed.rb",
+        "def parse(xml)\n  Nokogiri::XML(xml) { |config| config.strict.nonet }\nend\n",
+    ),
+    good(
+        "app/services/feed.rb",
+        "def parse(xml)\n  Nokogiri::XML(xml)\nend\n",
+    ),
+    bad(
+        "src/feed.c",
+        "xmlDocPtr parse(const char *buf, int len) {\n"
+        '    return xmlReadMemory(buf, len, "feed.xml", NULL, XML_PARSE_NOENT);  // expect\n'
+        "}\n",
+    ),
+    bad(
+        "src/feed.c",
+        "void init(void) {\n    xmlSubstituteEntitiesDefault(1);  // expect\n}\n",
+    ),
+    good(
+        "src/feed.c",
+        "xmlDocPtr parse(const char *buf, int len) {\n"
+        '    return xmlReadMemory(buf, len, "feed.xml", NULL, XML_PARSE_NONET);\n'
+        "}\n",
+    ),
+    good(
+        "include/xmlopts.h",
+        "typedef enum {\n"
+        "    XML_PARSE_RECOVER = 1 << 0,\n"
+        "    XML_PARSE_NOENT = 1 << 1,\n"
+        "} xmlParserOption;\n",
+        note="The constant's own definition.",
+    ),
+    bad(
+        "src/feed.cpp",
+        "xmlDocPtr parse(const std::string &s) {\n"
+        "    return xmlReadMemory(s.data(), int(s.size()), nullptr, nullptr, "
+        "XML_PARSE_DTDLOAD);  // expect\n"
+        "}\n",
+    ),
+    bad(
+        "src/feed.cpp",
+        "xmlDocPtr parse(const std::string &s) {\n"
+        "    int opts = XML_PARSE_NOENT | XML_PARSE_NONET;  // expect\n"
+        "    return xmlReadMemory(s.data(), int(s.size()), nullptr, nullptr, opts);\n"
+        "}\n",
+    ),
+    good(
+        "src/feed.cpp",
+        "xmlDocPtr parse(const std::string &s) {\n"
+        "    return xmlReadMemory(s.data(), int(s.size()), nullptr, nullptr, XML_PARSE_NONET);\n"
+        "}\n",
+    ),
+    good(
+        "src/feed.cpp",
+        "pugi::xml_parse_result parse(pugi::xml_document &doc, const char *s) {\n"
+        "    return doc.load_string(s);\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/FeedParser.m",
+        "NSXMLParser *Parser(NSData *data) {\n"
+        "    NSXMLParser *parser = [[NSXMLParser alloc] initWithData:data];\n"
+        "    [parser setShouldResolveExternalEntities:YES];  // expect\n"
+        "    return parser;\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/FeedParser.m",
+        "NSXMLParser *Parser(NSData *data) {\n"
+        "    NSXMLParser *parser = [[NSXMLParser alloc] initWithData:data];\n"
+        "    parser.shouldResolveExternalEntities = YES;  // expect\n"
+        "    return parser;\n"
+        "}\n",
+    ),
+    good(
+        "Sources/FeedParser.m",
+        "NSXMLParser *Parser(NSData *data) {\n"
+        "    NSXMLParser *parser = [[NSXMLParser alloc] initWithData:data];\n"
+        "    parser.shouldResolveExternalEntities = NO;\n"
+        "    return parser;\n"
+        "}\n",
+    ),
+    good(
+        "Sources/FeedParser.m",
+        "NSXMLParser *Parser(NSData *data) {\n"
+        "    return [[NSXMLParser alloc] initWithData:data];\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/Feed/Parser.swift",
+        "func parser(_ data: Data) -> XMLParser {\n"
+        "    let parser = XMLParser(data: data)\n"
+        "    parser.shouldResolveExternalEntities = true  // expect\n"
+        "    return parser\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/Feed/Parser.swift",
+        "final class FeedParser: XMLParser {\n"
+        "    func configure() {\n"
+        "        shouldResolveExternalEntities = true  // expect\n"
+        "    }\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Feed/Parser.swift",
+        "func parser(_ data: Data) -> XMLParser {\n"
+        "    let parser = XMLParser(data: data)\n"
+        "    parser.shouldResolveExternalEntities = false\n"
+        "    return parser\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Feed/Parser.swift",
+        "func parser(_ data: Data) -> XMLParser {\n    XMLParser(data: data)\n}\n",
+    ),
+]
+
+_WW_NEW = [
+    bad(
+        "app/tools/Publish.scala",
+        "object Publish {\n"
+        "  def open(f: java.io.File): Boolean = f.setWritable(true, false)  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/tools/Publish.scala",
+        "object Publish {\n  def open(f: java.io.File): Boolean = f.setWritable(true, true)\n}\n",
+    ),
+    bad(
+        "src/main/groovy/Publish.groovy",
+        "def open(Path p) {\n"
+        '    Files.setPosixFilePermissions(p, PosixFilePermissions.fromString("rwxrwxrwx"))  '
+        "// expect\n"
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Publish.groovy",
+        "def open(Path p) {\n"
+        '    Files.setPosixFilePermissions(p, PosixFilePermissions.fromString("rwxr-xr-x"))\n'
+        "}\n",
+    ),
+    bad(
+        "src/Deploy/Publish.cs",
+        "class Publish {\n"
+        "  void Open(string path) {\n"
+        "    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.OtherWrite);  "
+        "// expect\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/Deploy/Publish.cs",
+        "class Publish {\n"
+        "  void Open(string path) {\n"
+        "    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "src/publish.c",
+        "int publish(const char *path) {\n    return chmod(path, 0777);  // expect\n}\n",
+    ),
+    good(
+        "src/publish.c",
+        "int publish(const char *path) {\n"
+        "    mkdir(path, 0777);\n"
+        "    return chmod(path, 0755);\n"
+        "}\n",
+        note="C: mkdir's mode is masked by the umask.",
+    ),
+    bad(
+        "src/publish.cpp",
+        "void publish(const std::filesystem::path &p) {\n"
+        "    std::filesystem::permissions(p, std::filesystem::perms::all);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/publish.cpp",
+        "void publish(const std::filesystem::path &p) {\n"
+        "    std::filesystem::permissions(p, std::filesystem::perms::others_write,\n"
+        "                                 std::filesystem::perm_options::remove);\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/Publish.m",
+        "int Publish(const char *path) {\n"
+        "    return chmod(path, S_IRWXU | S_IRWXG | S_IRWXO);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Publish.m",
+        "int Publish(const char *path) {\n"
+        "    return chmod(path, S_IRWXU | S_IRGRP | S_IROTH);\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/Store/Publish.swift",
+        "func publish(_ path: String) throws {\n"
+        "    try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: path)"
+        "  // expect\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Store/Publish.swift",
+        "func publish(_ path: String) throws {\n"
+        "    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)\n"
+        "}\n",
+    ),
+    bad(
+        "src/Publisher.php",
+        "<?php\nfunction publish($path) {\n    chmod($path, 0777);  // expect\n}\n",
+    ),
+    good(
+        "src/Publisher.php",
+        "<?php\n"
+        "function publish($path) {\n"
+        "    chmod($path, 0644);\n"
+        "    mkdir($path . '/cache', 0777, true);\n"
+        "}\n",
+    ),
+    bad(
+        "lib/publisher.rb",
+        'def publish(path)\n  FileUtils.chmod("a+w", path)  # expect\nend\n',
+        note="Ruby: a symbolic mode.",
+    ),
+    good(
+        "lib/publisher.rb",
+        "def publish(path)\n  File.chmod(0o644, path)\nend\n",
+    ),
+    bad(
+        "lib/Publish.pm",
+        "sub publish {\n    my ($file) = @_;\n    chmod 0666, $file;  # expect\n}\n",
+    ),
+    good(
+        "lib/Publish.pm",
+        "sub publish {\n    my ($file) = @_;\n    chmod 0644, $file;\n}\n",
+    ),
+    bad(
+        "R/publish.R",
+        'publish <- function(path) {\n  Sys.chmod(path, mode = "777")  # expect\n}\n',
+    ),
+    good(
+        "R/publish.R",
+        'publish <- function(path) {\n  Sys.chmod(path, mode = "755")\n}\n',
+    ),
+    bad(
+        "lib/shop/publish.ex",
+        "defmodule Shop.Publish do\n"
+        "  def open(path), do: File.chmod!(path, 0o777)  # expect\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop/publish.ex",
+        "defmodule Shop.Publish do\n  def open(path), do: File.chmod!(path, 0o755)\nend\n",
+    ),
+    bad(
+        "scripts/Publish.ps1",
+        "function Publish($Path) {\n    icacls $Path /grant Everyone:F  # expect\n}\n",
+    ),
+    good(
+        "scripts/Publish.ps1",
+        "function Publish($Path) {\n    icacls $Path /grant Everyone:R\n}\n",
+    ),
+]
+
+_ARCHIVE_NEW = [
+    bad(
+        "app/archive/Unpack.scala",
+        "object Unpack {\n"
+        "  def target(dest: File, entry: ZipEntry): File =\n"
+        "    new File(dest, entry.getName())  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/archive/Unpack.scala",
+        "object Unpack {\n"
+        "  def target(dest: File, entry: ZipEntry): File = {\n"
+        "    val f = new File(dest, entry.getName()).getCanonicalFile\n"
+        '    require(f.getCanonicalPath.startsWith(dest.getCanonicalPath), "zip slip")\n'
+        "    f\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Unpack.groovy",
+        "def target(File dest, ZipEntry entry) {\n    new File(dest, entry.name)  // expect\n}\n",
+    ),
+    good(
+        "src/main/groovy/Unpack.groovy",
+        "def target(File dest, ZipEntry entry) {\n"
+        "    def f = new File(dest, entry.name).canonicalFile\n"
+        "    assert f.canonicalPath.startsWith(dest.canonicalPath)\n"
+        "    f\n"
+        "}\n",
+    ),
+    bad(
+        "src/Tools/Unpack.cs",
+        "class Unpack {\n"
+        "  void Run(ZipArchive zip, string dest) {\n"
+        "    foreach (var entry in zip.Entries)\n"
+        "      entry.ExtractToFile(Path.Combine(dest, entry.FullName));  // expect\n"
+        "  }\n"
+        "}\n",
+    ),
+    good(
+        "src/Tools/Unpack.cs",
+        "class Unpack {\n"
+        "  void Run(ZipArchive zip, string dest) {\n"
+        "    foreach (var entry in zip.Entries) {\n"
+        "      var path = Path.GetFullPath(Path.Combine(dest, entry.FullName));\n"
+        "      if (!path.StartsWith(Path.GetFullPath(dest))) throw new IOException();\n"
+        "      entry.ExtractToFile(path);\n"
+        "    }\n"
+        "  }\n"
+        "}\n",
+    ),
+    bad(
+        "lib/unpacker.rb",
+        "def unpack(zip, dest)\n"
+        "  Zip::File.open(zip) do |file|\n"
+        "    file.each { |entry| entry.extract(File.join(dest, entry.name)) }  # expect\n"
+        "  end\n"
+        "end\n",
+    ),
+    good(
+        "lib/unpacker.rb",
+        "def unpack(zip, dest)\n"
+        "  Zip::File.open(zip) do |file|\n"
+        "    file.each do |entry|\n"
+        "      path = File.expand_path(File.join(dest, entry.name))\n"
+        "      raise 'zip slip' unless path.start_with?(File.expand_path(dest))\n"
+        "      entry.extract(path)\n"
+        "    end\n"
+        "  end\n"
+        "end\n",
+    ),
+]
+
+_XSS_NEW = [
+    bad(
+        "src/Web/Helpers.cs",
+        "static class Helpers {\n"
+        "  public static IHtmlContent Bio(this IHtmlHelper html, string bio) =>\n"
+        "    html.Raw(bio);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Web/Helpers.cs",
+        "static class Helpers {\n"
+        "  public static IHtmlContent Rule(this IHtmlHelper html) =>\n"
+        '    html.Raw("<hr>");\n'
+        "}\n",
+    ),
+    bad(
+        "public/search.php",
+        "<?php\necho 'Results for ' . $_GET['q'];  // expect\n",
+    ),
+    good(
+        "public/search.php",
+        "<?php\n"
+        "echo 'Results for ' . htmlspecialchars($_GET['q'], ENT_QUOTES, 'UTF-8');\n"
+        "echo isset($_GET['q']) ? 'yes' : 'no';\n",
+    ),
+    bad(
+        "app/helpers/profile_helper.rb",
+        "module ProfileHelper\n"
+        "  def bio(user)\n"
+        '    "<p>#{user.bio}</p>".html_safe  # expect\n'
+        "  end\n"
+        "end\n",
+    ),
+    good(
+        "app/helpers/profile_helper.rb",
+        "module ProfileHelper\n"
+        "  def bio(user)\n"
+        '    "<p>#{h(user.bio)}</p>".html_safe\n'
+        "  end\n\n"
+        '  def rule = "<hr>".html_safe\n'
+        "end\n",
+    ),
+    bad(
+        "lib/shop_web/helpers.ex",
+        "defmodule ShopWeb.Helpers do\n  def bio(user), do: raw(user.bio)  # expect\nend\n",
+    ),
+    good(
+        "lib/shop_web/helpers.ex",
+        'defmodule ShopWeb.Helpers do\n  def rule, do: raw("<hr>")\nend\n',
+    ),
+]
+
+_CSRF_NEW = [
+    bad(
+        "app/security/SecurityConfig.scala",
+        "class SecurityConfig {\n"
+        "  def chain(http: HttpSecurity) = http.csrf().disable().build()  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/security/SecurityConfig.scala",
+        "class SecurityConfig {\n"
+        "  def chain(http: HttpSecurity) = http.csrf(Customizer.withDefaults()).build()\n"
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/SecurityConfig.groovy",
+        "SecurityFilterChain chain(HttpSecurity http) {\n"
+        "    http.csrf().disable().build()  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/SecurityConfig.groovy",
+        "SecurityFilterChain chain(HttpSecurity http) {\n    http.build()\n}\n",
+    ),
+    bad(
+        "src/Web/Controllers/OrdersController.cs",
+        "[IgnoreAntiforgeryToken]  // expect\npublic class OrdersController : Controller {\n}\n",
+    ),
+    good(
+        "src/Web/Controllers/OrdersController.cs",
+        "[AutoValidateAntiforgeryToken]\npublic class OrdersController : Controller {\n}\n",
+    ),
+    bad(
+        "src/Form/CommentType.php",
+        "<?php\n"
+        "class CommentType {\n"
+        "    public function configureOptions($resolver) {\n"
+        "        $resolver->setDefaults(['csrf_protection' => false]);  // expect\n"
+        "    }\n"
+        "}\n",
+    ),
+    good(
+        "src/Form/CommentType.php",
+        "<?php\n"
+        "class CommentType {\n"
+        "    public function configureOptions($resolver) {\n"
+        "        $resolver->setDefaults(['csrf_protection' => true]);\n"
+        "    }\n"
+        "}\n",
+    ),
+    bad(
+        "app/controllers/orders_controller.rb",
+        "class OrdersController < ApplicationController\n"
+        "  skip_before_action :verify_authenticity_token  # expect\n"
+        "end\n",
+    ),
+    good(
+        "app/controllers/orders_controller.rb",
+        "class OrdersController < ApplicationController\n"
+        "  protect_from_forgery with: :exception\n"
+        "end\n",
+    ),
+]
+
+_COOKIE_NEW = [
+    bad(
+        "app/controllers/Session.scala",
+        "object Session {\n"
+        '  def cookie(v: String) = Cookie("session", v, secure = false)  // expect\n'
+        "}\n",
+    ),
+    good(
+        "app/controllers/Session.scala",
+        "object Session {\n"
+        '  def cookie(v: String) = Cookie("session", v, secure = true, httpOnly = true)\n'
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Session.groovy",
+        "def session(String v) {\n"
+        '    def cookie = new Cookie("session", v)\n'
+        "    cookie.setHttpOnly(false)  // expect\n"
+        "    cookie\n"
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Session.groovy",
+        "def session(String v) {\n"
+        '    def cookie = new Cookie("session", v)\n'
+        "    cookie.setHttpOnly(true)\n"
+        "    cookie\n"
+        "}\n",
+    ),
+    bad(
+        "src/Web/Session.cs",
+        "class Session {\n"
+        "  static CookieOptions Options() => new CookieOptions { HttpOnly = false };  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Web/Session.cs",
+        "class Session {\n"
+        "  static CookieOptions Options() => new CookieOptions { HttpOnly = true, Secure = true };\n"
+        "}\n",
+    ),
+    bad(
+        "public/login.php",
+        "<?php\nsetcookie('session', $token, time() + 3600, '/', '', false, false);  // expect\n",
+    ),
+    good(
+        "public/login.php",
+        "<?php\n"
+        "setcookie('session', $token, ['expires' => time() + 3600, 'secure' => true, "
+        "'httponly' => true]);\n",
+    ),
+    bad(
+        "config/initializers/session_store.rb",
+        "Rails.application.config.session_store :cookie_store, key: '_shop', secure: false"
+        "  # expect\n",
+    ),
+    good(
+        "config/initializers/session_store.rb",
+        "Rails.application.config.session_store :cookie_store, key: '_shop', secure: true\n",
+    ),
+    bad(
+        "lib/shop_web/endpoint.ex",
+        "defmodule ShopWeb.Endpoint do\n"
+        '  plug Plug.Session, store: :cookie, key: "_shop", http_only: false  # expect\n'
+        "end\n",
+    ),
+    good(
+        "lib/shop_web/endpoint.ex",
+        "defmodule ShopWeb.Endpoint do\n"
+        '  plug Plug.Session, store: :cookie, key: "_shop", secure: true\n'
+        "end\n",
+    ),
+]
+
+_CORS_NEW = [
+    bad(
+        "app/web/OrdersController.scala",
+        '@CrossOrigin(allowCredentials = "true")  // expect\n'
+        "class OrdersController\n",
+    ),
+    good(
+        "app/web/OrdersController.scala",
+        '@CrossOrigin(origins = Array("https://shop.example.com"), allowCredentials = "true")\n'
+        "class OrdersController\n",
+    ),
+    bad(
+        "src/main/groovy/OrdersController.groovy",
+        '@CrossOrigin(allowCredentials = "true")  // expect\n'
+        "class OrdersController {}\n",
+    ),
+    good(
+        "src/main/groovy/OrdersController.groovy",
+        '@CrossOrigin(origins = "https://shop.example.com", allowCredentials = "true")\n'
+        "class OrdersController {}\n",
+    ),
+    bad(
+        "src/Web/Startup.cs",
+        "class Startup {\n"
+        "  void Cors(CorsPolicyBuilder p) =>\n"
+        "    p.SetIsOriginAllowed(_ => true).AllowCredentials();  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Web/Startup.cs",
+        "class Startup {\n"
+        "  void Cors(CorsPolicyBuilder p) =>\n"
+        '    p.WithOrigins("https://shop.example.com").AllowCredentials();\n'
+        "}\n",
+    ),
+    bad(
+        "public/api.php",
+        "<?php\n"
+        "header('Access-Control-Allow-Origin: ' . $_SERVER['HTTP_ORIGIN']);  // expect\n"
+        "header('Access-Control-Allow-Credentials: true');\n",
+    ),
+    good(
+        "public/api.php",
+        "<?php\nheader('Access-Control-Allow-Origin: https://shop.example.com');\n",
+    ),
+    bad(
+        "app/controllers/api_controller.rb",
+        "class ApiController < ApplicationController\n"
+        "  before_action do\n"
+        "    headers['Access-Control-Allow-Origin'] = request.origin  # expect\n"
+        "  end\n"
+        "end\n",
+    ),
+    good(
+        "app/controllers/api_controller.rb",
+        "class ApiController < ApplicationController\n"
+        "  before_action do\n"
+        "    headers['Access-Control-Allow-Origin'] = 'https://shop.example.com'\n"
+        "  end\n"
+        "end\n",
+    ),
+]
+
+_DEBUG_NEW = [
+    bad(
+        "app/security/WebSecurity.scala",
+        "@EnableWebSecurity(debug = true)  // expect\nclass WebSecurity\n",
+    ),
+    good(
+        "app/security/WebSecurity.scala",
+        "@EnableWebSecurity\nclass WebSecurity\n",
+    ),
+    bad(
+        "src/main/groovy/WebSecurity.groovy",
+        "@EnableWebSecurity(debug = true)  // expect\nclass WebSecurity {}\n",
+    ),
+    good(
+        "src/main/groovy/WebSecurity.groovy",
+        "@EnableWebSecurity\nclass WebSecurity {}\n",
+    ),
+    bad(
+        "src/Web/Program.cs",
+        "var app = builder.Build();\napp.UseDeveloperExceptionPage();  // expect\n",
+    ),
+    good(
+        "src/Web/Program.cs",
+        "var app = builder.Build();\n"
+        "if (app.Environment.IsDevelopment()) {\n"
+        "  app.UseDeveloperExceptionPage();\n"
+        "}\n",
+    ),
+    bad(
+        "public/index.php",
+        "<?php\nini_set('display_errors', '1');  // expect\n",
+    ),
+    good(
+        "public/index.php",
+        "<?php\nini_set('display_errors', '0');\n",
+    ),
+    bad(
+        "config/environments/production.rb",
+        "Rails.application.configure do\n"
+        "  config.consider_all_requests_local = true  # expect\n"
+        "end\n",
+    ),
+    good(
+        "config/environments/development.rb",
+        "Rails.application.configure do\n  config.consider_all_requests_local = true\nend\n",
+        note="Development settings.",
+    ),
+    bad(
+        "config/prod.exs",
+        "import Config\n\nconfig :shop, ShopWeb.Endpoint, debug_errors: true  # expect\n",
+    ),
+    good(
+        "config/dev.exs",
+        "import Config\n\nconfig :shop, ShopWeb.Endpoint, debug_errors: true\n",
+    ),
+]
+
+_WEAK_HASH_NEW = [
+    bad(
+        "src/Auth/Passwords.cs",
+        "class Passwords {\n"
+        "  static byte[] Hash(string password) =>\n"
+        "    MD5.HashData(Encoding.UTF8.GetBytes(password));  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Auth/Passwords.cs",
+        "class Passwords {\n  static byte[] Etag(byte[] body) => MD5.HashData(body);\n}\n",
+        note="A checksum: nothing secret is named.",
+    ),
+    bad(
+        "app/auth/Passwords.scala",
+        "object Passwords {\n"
+        '  def hash(password: String) = MessageDigest.getInstance("MD5").digest(password.getBytes)'
+        "  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/auth/Passwords.scala",
+        "object Passwords {\n"
+        '  def etag(body: Array[Byte]) = MessageDigest.getInstance("MD5").digest(body)\n'
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Passwords.groovy",
+        "def hash(String password) {\n"
+        '    MessageDigest.getInstance("SHA-1").digest(password.bytes)  // expect\n'
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Passwords.groovy",
+        "def hash(String password) {\n"
+        '    MessageDigest.getInstance("SHA-256").digest(password.bytes)\n'
+        "}\n",
+    ),
+    bad(
+        "Sources/Auth/Passwords.swift",
+        "func hash(password: String) -> Insecure.MD5Digest {\n"
+        "    Insecure.MD5.hash(data: Data(password.utf8))  // expect\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Auth/Passwords.swift",
+        "func etag(body: Data) -> Insecure.MD5Digest {\n    Insecure.MD5.hash(data: body)\n}\n",
+    ),
+    bad(
+        "src/auth.c",
+        "void hash_password(const char *password, unsigned char *out) {\n"
+        "    MD5((const unsigned char *)password, strlen(password), out);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/auth.c",
+        "void checksum(const unsigned char *buf, size_t len, unsigned char *out) {\n"
+        "    MD5(buf, len, out);\n"
+        "}\n",
+    ),
+    bad(
+        "src/auth.cpp",
+        "void hashToken(const std::string &token, unsigned char *out) {\n"
+        "    SHA1(reinterpret_cast<const unsigned char *>(token.data()), token.size(), out);  "
+        "// expect\n"
+        "}\n",
+    ),
+    good(
+        "src/auth.cpp",
+        "void hashToken(const std::string &token, unsigned char *out) {\n"
+        "    SHA256(reinterpret_cast<const unsigned char *>(token.data()), token.size(), out);\n"
+        "}\n",
+    ),
+    bad(
+        "Sources/Auth.m",
+        "void HashPassword(NSData *password, unsigned char *out) {\n"
+        "    CC_MD5(password.bytes, (CC_LONG)password.length, out);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "Sources/Auth.m",
+        "void Checksum(NSData *body, unsigned char *out) {\n"
+        "    CC_MD5(body.bytes, (CC_LONG)body.length, out);\n"
+        "}\n",
+    ),
+    bad(
+        "lib/auth.dart",
+        "String hashPassword(String password) =>\n"
+        "    md5.convert(utf8.encode(password)).toString();  // expect\n",
+    ),
+    good(
+        "lib/auth.dart",
+        "String etag(List<int> body) => md5.convert(body).toString();\n",
+    ),
+    bad(
+        "src/Auth.php",
+        "<?php\nfunction hash_password($password) {\n    return md5($password);  // expect\n}\n",
+    ),
+    good(
+        "src/Auth.php",
+        "<?php\n"
+        "function hash_password($password) {\n"
+        "    return password_hash($password, PASSWORD_DEFAULT);\n"
+        "}\n",
+    ),
+    bad(
+        "app/models/user.rb",
+        "class User\n  def digest(password) = Digest::MD5.hexdigest(password)  # expect\nend\n",
+    ),
+    good(
+        "app/models/user.rb",
+        "class User\n  def etag(body) = Digest::MD5.hexdigest(body)\nend\n",
+    ),
+    bad(
+        "lib/Auth.pm",
+        "sub hash_password {\n"
+        "    my ($password) = @_;\n"
+        "    return md5_hex($password);  # expect\n"
+        "}\n",
+    ),
+    good(
+        "lib/Auth.pm",
+        "sub etag {\n    my ($body) = @_;\n    return md5_hex($body);\n}\n",
+    ),
+    bad(
+        "src/auth.lua",
+        "local function hash_password(password)\n  return ngx.md5(password)  -- expect\nend\n",
+    ),
+    good(
+        "src/auth.lua",
+        "local function etag(body)\n  return ngx.md5(body)\nend\n",
+    ),
+    bad(
+        "R/auth.R",
+        "hash_password <- function(password) {\n"
+        '  digest::digest(password, algo = "md5")  # expect\n'
+        "}\n",
+    ),
+    good(
+        "R/auth.R",
+        'hash_password <- function(password) {\n  digest::digest(password, algo = "sha256")\n}\n',
+    ),
+    bad(
+        "lib/shop/auth.ex",
+        "defmodule Shop.Auth do\n"
+        "  def hash_password(password), do: :crypto.hash(:md5, password)  # expect\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop/auth.ex",
+        "defmodule Shop.Auth do\n  def etag(body), do: :crypto.hash(:md5, body)\nend\n",
+    ),
+    bad(
+        "scripts/Hash-Password.ps1",
+        "function Hash-Password($Password) {\n"
+        "    $md5 = [System.Security.Cryptography.MD5]::Create()  # expect\n"
+        "    $md5.ComputeHash([Text.Encoding]::UTF8.GetBytes($Password))\n"
+        "}\n",
+    ),
+    good(
+        "scripts/Get-Checksum.ps1",
+        "function Get-Checksum($Path) {\n    Get-FileHash -Path $Path -Algorithm MD5\n}\n",
+    ),
+]
+
+_RANDOM_NEW = [
+    bad(
+        "src/Auth/Tokens.cs",
+        "class Tokens {\n  static int ResetToken() => new Random().Next();  // expect\n}\n",
+    ),
+    good(
+        "src/Auth/Tokens.cs",
+        "class Tokens {\n"
+        "  static int ResetToken() => RandomNumberGenerator.GetInt32(int.MaxValue);\n"
+        "  static int Jitter() => new Random().Next(100);\n"
+        "}\n",
+    ),
+    bad(
+        "app/auth/Tokens.scala",
+        "object Tokens {\n"
+        "  def resetToken(): String = Random.alphanumeric.take(32).mkString  // expect\n"
+        "}\n",
+    ),
+    good(
+        "app/auth/Tokens.scala",
+        "object Tokens {\n  def jitter(): Int = Random.nextInt(100)\n}\n",
+    ),
+    bad(
+        "src/main/groovy/Tokens.groovy",
+        "def resetToken() {\n    new Random().nextLong()  // expect\n}\n",
+    ),
+    good(
+        "src/main/groovy/Tokens.groovy",
+        "def resetToken() {\n    new SecureRandom().nextLong()\n}\n",
+    ),
+    bad(
+        "src/token.c",
+        "long session_token(void) {\n    return random();  // expect\n}\n",
+    ),
+    good(
+        "src/token.c",
+        "long backoff_jitter(void) {\n    return random() % 100;\n}\n",
+    ),
+    bad(
+        "src/token.cpp",
+        "unsigned sessionToken() {\n    std::mt19937 gen(42);  // expect\n    return gen();\n}\n",
+    ),
+    good(
+        "src/token.cpp",
+        "unsigned jitter() {\n    std::mt19937 gen(42);\n    return gen() % 100;\n}\n",
+    ),
+    bad(
+        "Sources/Token.m",
+        "long SessionToken(void) {\n    return rand();  // expect\n}\n",
+    ),
+    good(
+        "Sources/Token.m",
+        "uint32_t SessionToken(void) {\n    return arc4random();\n}\n",
+    ),
+    bad(
+        "lib/tokens.dart",
+        "int resetToken() => Random().nextInt(1 << 32);  // expect\n",
+    ),
+    good(
+        "lib/tokens.dart",
+        "int resetToken() => Random.secure().nextInt(1 << 32);\n",
+    ),
+    bad(
+        "src/Tokens.php",
+        "<?php\nfunction reset_token() {\n    return mt_rand();  // expect\n}\n",
+    ),
+    good(
+        "src/Tokens.php",
+        "<?php\nfunction reset_token() {\n    return bin2hex(random_bytes(16));\n}\n",
+    ),
+    bad(
+        "app/models/invite.rb",
+        "class Invite\n  def token = rand(10**12).to_s  # expect\nend\n",
+    ),
+    good(
+        "app/models/invite.rb",
+        "class Invite\n  def token = SecureRandom.hex(16)\nend\n",
+    ),
+    bad(
+        "lib/Tokens.pm",
+        "sub reset_token {\n    return int(rand(1_000_000));  # expect\n}\n",
+    ),
+    good(
+        "lib/Tokens.pm",
+        "sub jitter {\n    return int(rand(100));\n}\n",
+    ),
+    bad(
+        "src/tokens.lua",
+        "local function session_token()\n  return math.random(1e9)  -- expect\nend\n",
+    ),
+    good(
+        "src/tokens.lua",
+        "local function jitter()\n  return math.random(100)\nend\n",
+    ),
+    bad(
+        "R/tokens.R",
+        "reset_token <- function() {\n"
+        '  paste(sample(letters, 16, replace = TRUE), collapse = "")  # expect\n'
+        "}\n",
+    ),
+    good(
+        "R/tokens.R",
+        "pick_rows <- function(df) {\n  df[sample(nrow(df), 10), ]\n}\n",
+    ),
+    bad(
+        "lib/shop/tokens.ex",
+        "defmodule Shop.Tokens do\n"
+        "  def reset_token, do: :rand.uniform(1_000_000_000)  # expect\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop/tokens.ex",
+        "defmodule Shop.Tokens do\n"
+        "  def reset_token, do: :crypto.strong_rand_bytes(16) |> Base.encode16()\n"
+        "end\n",
+    ),
+    bad(
+        "scripts/New-ResetToken.ps1",
+        "function New-ResetToken {\n    Get-Random -Minimum 100000 -Maximum 999999  # expect\n}\n",
+    ),
+    good(
+        "scripts/Get-Jitter.ps1",
+        "function Get-Jitter {\n    Get-Random -Maximum 100\n}\n",
+    ),
+]
+
+_TMP_NEW = [
+    bad(
+        "app/export/Report.scala",
+        'object Report {\n  def out() = new FileWriter("/tmp/report.csv")  // expect\n}\n',
+    ),
+    good(
+        "app/export/Report.scala",
+        'object Report {\n  def out() = java.nio.file.Files.createTempFile("report", ".csv")\n}\n',
+    ),
+    bad(
+        "src/main/groovy/Report.groovy",
+        'def out() {\n    new File("/tmp/report.csv")  // expect\n}\n',
+    ),
+    good(
+        "src/main/groovy/Report.groovy",
+        'def out() {\n    File.createTempFile("report", ".csv")\n}\n',
+    ),
+    bad(
+        "src/Export/Report.cs",
+        "class Report {\n"
+        '  void Save(string csv) => File.WriteAllText("/tmp/report.csv", csv);  // expect\n'
+        "}\n",
+    ),
+    good(
+        "src/Export/Report.cs",
+        "class Report {\n"
+        "  void Save(string csv) => File.WriteAllText(Path.GetTempFileName(), csv);\n"
+        "}\n",
+    ),
+    bad(
+        "src/report.c",
+        'FILE *report(void) {\n    return fopen("/tmp/report.csv", "w");  // expect\n}\n',
+    ),
+    bad(
+        "src/report.c",
+        "char *report_name(void) {\n    return tmpnam(NULL);  // expect\n}\n",
+        note="tmpnam returns a name another process can create first.",
+    ),
+    good(
+        "src/report.c",
+        "FILE *report(void) {\n    return tmpfile();\n}\n",
+    ),
+    bad(
+        "src/report.cpp",
+        "std::ofstream report() {\n"
+        '    int fd = open("/tmp/report.csv", O_WRONLY | O_CREAT, 0600);  // expect\n'
+        "    return std::ofstream(fd_path(fd));\n"
+        "}\n",
+    ),
+    good(
+        "src/report.cpp",
+        'int report() {\n    char name[] = "/tmp/reportXXXXXX";\n    return mkstemp(name);\n}\n',
+    ),
+    bad(
+        "Sources/Report.m",
+        'FILE *Report(void) {\n    return fopen("/tmp/report.csv", "w");  // expect\n}\n',
+    ),
+    good(
+        "Sources/Report.m",
+        "FILE *Report(void) {\n    return tmpfile();\n}\n",
+    ),
+    bad(
+        "Sources/Export/Report.swift",
+        'func reportURL() -> URL {\n    URL(fileURLWithPath: "/tmp/report.csv")  // expect\n}\n',
+    ),
+    good(
+        "Sources/Export/Report.swift",
+        "func reportURL() -> URL {\n"
+        "    FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)\n"
+        "}\n",
+    ),
+    bad(
+        "lib/report.dart",
+        "File reportFile() => File('/tmp/report.csv');  // expect\n",
+    ),
+    good(
+        "lib/report.dart",
+        "Future<Directory> reportDir() => Directory.systemTemp.createTemp('report');\n",
+    ),
+    bad(
+        "src/Report.php",
+        "<?php\n"
+        "function save($csv) {\n"
+        "    file_put_contents('/tmp/report.csv', $csv);  // expect\n"
+        "}\n",
+    ),
+    good(
+        "src/Report.php",
+        "<?php\n"
+        "function save($csv) {\n"
+        "    file_put_contents(tempnam(sys_get_temp_dir(), 'report'), $csv);\n"
+        "}\n",
+    ),
+    bad(
+        "lib/report.rb",
+        'def save(csv)\n  File.write("/tmp/report.csv", csv)  # expect\nend\n',
+    ),
+    good(
+        "lib/report.rb",
+        'def save(csv)\n  Tempfile.create("report") { |f| f.write(csv) }\nend\n',
+    ),
+    bad(
+        "lib/Report.pm",
+        "sub save {\n    open(my $fh, '>', '/tmp/report.csv') or die;  # expect\n}\n",
+    ),
+    good(
+        "lib/Report.pm",
+        "sub save {\n    my ($fh, $name) = File::Temp::tempfile();\n}\n",
+    ),
+    bad(
+        "src/report.lua",
+        "local function save(csv)\n"
+        '  local f = io.open("/tmp/report.csv", "w")  -- expect\n'
+        "  f:write(csv)\n"
+        "end\n",
+    ),
+    good(
+        "src/report.lua",
+        "local function save(csv)\n  local f = io.tmpfile()\n  f:write(csv)\nend\n",
+    ),
+    bad(
+        "lib/shop/report.ex",
+        "defmodule Shop.Report do\n"
+        '  def save(csv), do: File.write!("/tmp/report.csv", csv)  # expect\n'
+        "end\n",
+    ),
+    good(
+        "lib/shop/report.ex",
+        "defmodule Shop.Report do\n"
+        "  def save(csv), do: File.write!(Path.join(System.tmp_dir!(), unique_name()), csv)\n"
+        "end\n",
+    ),
+]
+
+_PATH_NEW = [
+    bad(
+        "app/controllers/Files.scala",
+        "class Files {\n"
+        "  def get(req: HttpServletRequest) =\n"
+        '    new File(Root, req.getParameter("name"))  // expect\n'
+        "}\n",
+    ),
+    good(
+        "app/controllers/Files.scala",
+        "class Files {\n"
+        "  def get(req: HttpServletRequest) =\n"
+        '    new File(Root, FilenameUtils.getName(req.getParameter("name")))\n'
+        "}\n",
+    ),
+    bad(
+        "src/main/groovy/Files.groovy",
+        "def get(HttpServletRequest req) {\n"
+        '    new File(ROOT, req.getParameter("name"))  // expect\n'
+        "}\n",
+    ),
+    good(
+        "src/main/groovy/Files.groovy",
+        "def get(HttpServletRequest req) {\n"
+        '    new File(ROOT, FilenameUtils.getName(req.getParameter("name")))\n'
+        "}\n",
+    ),
+    bad(
+        "src/Web/FilesController.cs",
+        "class FilesController : Controller {\n"
+        "  public IActionResult Get() =>\n"
+        '    PhysicalFile(Path.Combine(Root, Request.Query["name"]), "text/plain");  // expect\n'
+        "}\n",
+    ),
+    good(
+        "src/Web/FilesController.cs",
+        "class FilesController : Controller {\n"
+        "  public IActionResult Get() =>\n"
+        '    PhysicalFile(Path.Combine(Root, Path.GetFileName(Request.Query["name"])), '
+        '"text/plain");\n'
+        "}\n",
+    ),
+    bad(
+        "public/download.php",
+        "<?php\nreadfile(__DIR__ . '/files/' . $_GET['name']);  // expect\n",
+    ),
+    good(
+        "public/download.php",
+        "<?php\nreadfile(__DIR__ . '/files/' . basename($_GET['name']));\n",
+    ),
+    bad(
+        "app/controllers/files_controller.rb",
+        "class FilesController < ApplicationController\n"
+        "  def show\n"
+        "    send_file Rails.root.join('files', params[:name])  # expect\n"
+        "  end\n"
+        "end\n",
+    ),
+    good(
+        "app/controllers/files_controller.rb",
+        "class FilesController < ApplicationController\n"
+        "  def show\n"
+        "    send_file Rails.root.join('files', File.basename(params[:name]))\n"
+        "  end\n"
+        "end\n",
+    ),
+    bad(
+        "lib/shop_web/controllers/file_controller.ex",
+        "defmodule ShopWeb.FileController do\n"
+        '  def show(conn, _), do: send_file(conn, 200, Path.join(@root, conn.params["name"]))'
+        "  # expect\n"
+        "end\n",
+    ),
+    good(
+        "lib/shop_web/controllers/file_controller.ex",
+        "defmodule ShopWeb.FileController do\n"
+        '  def show(conn, _), do: send_file(conn, 200, Path.join(@root, "index.html"))\n'
+        "end\n",
+    ),
+]
+
+_NEW_EXAMPLES = {
+    "security/sql-interpolation": _SQL_NEW,
+    "security/shell-injection": _SHELL_NEW,
+    "security/eval": _EVAL_NEW,
+    "security/unsafe-deserialization": _DESER_NEW,
+    "security/tls-verification-disabled": _TLS_NEW,
+    "security/jwt-verification-disabled": _JWT_NEW,
+    "security/xml-external-entities": _XXE,
+    "security/world-writable": _WW_NEW,
+    "security/archive-extraction": _ARCHIVE_NEW,
+    "security/xss-sink": _XSS_NEW,
+    "security/csrf-disabled": _CSRF_NEW,
+    "security/insecure-cookie": _COOKIE_NEW,
+    "security/permissive-cors": _CORS_NEW,
+    "security/debug-enabled": _DEBUG_NEW,
+    "security/weak-hash": _WEAK_HASH_NEW,
+    "security/insecure-random": _RANDOM_NEW,
+    "security/insecure-tempfile": _TMP_NEW,
+    "security/request-path-traversal": _PATH_NEW,
+}
+for _rule, _added in _NEW_EXAMPLES.items():
+    EXAMPLES[_rule] = [*EXAMPLES.get(_rule, []), *_added]
