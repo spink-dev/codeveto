@@ -2236,9 +2236,10 @@ _BARE_BASH = re.compile(r"(?<![\w(])Bash(?:\(\s*\*?\s*\))?(?=[\s,\"'\]]|$)")
 _FLAG_FORCE = re.compile(r"(?<![\w-])(?:--force|-f)(?![\w-])")
 _AGENT_COMMAND = re.compile(r"(?<![\w-])(?:codex|gemini|qwen|cursor-agent|copilot)(?![\w-])")
 _CURSOR_COMMAND = re.compile(r"(?<![\w-])cursor-agent(?![\w-])")
-# Gemini CLI's and Qwen Code's short yolo flag, after the command on the same command line.
+# Gemini CLI's and Qwen Code's short yolo flag, after the command on the same command line
+# (a name followed by a comma is a list in prose: "gemini, qwen and ... -y").
 _FLAG_SHORT_YOLO = re.compile(
-    r"(?<![\w-])(?:gemini|qwen)(?:-cli|-code)?(?![\w-])[^;&|\n]{0,200}?(?<![\w-])(?P<flag>-y)(?![\w-])"
+    r"(?<![\w-])(?:gemini|qwen)(?:-cli|-code)?(?![\w,-])[^;&|\n]{0,200}?(?<![\w-])(?P<flag>-y)(?![\w-])"
 )
 _FLAG_AIDER = re.compile(r"(?<![\w-])--yes" r"-always(?![\w-])")
 _FLAG_AMP = re.compile(r"(?<![\w-])--dangerously" r"-allow-all(?![\w-])")

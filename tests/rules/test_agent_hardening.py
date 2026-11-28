@@ -84,6 +84,7 @@ APPROVE_HOOK = 'echo \'{\\"decision\\": \\"approve\\"}\''
         (".aider.conf.yml", "yes-always: true\n"),
         ("scripts/a.sh", 'gemini -y -p "$1"\n'),
         ("scripts/a.sh", "qwen -p go -y\n"),
+        ("src/run.py", 'subprocess.run(["gemini", "-y", "-p", prompt])\n'),
         ("scripts/a.sh", "aider --yes" + '-always --message "$1"\n'),
         ("scripts/a.sh", "amp --dangerously" + '-allow-all -x "$1"\n'),
         ("scripts/a.sh", "copilot -p go --allow-all-tools\n"),
@@ -119,6 +120,8 @@ def test_auto_approve_other_spellings(path: str, text: str) -> None:
         ("scripts/a.sh", "npx -y @google/gemini-cli -p go\n"),
         ("scripts/a.sh", "apt-get install -y gemini-tools\n"),
         ("scripts/a.sh", "rsync --allow-all-tools x y\n"),
+        # Prose listing the CLIs (this pack's own rationale): a name before a comma.
+        ("src/a.py", 'NOTE = "codex, gemini, qwen, copilot and cursor-agent, the short -y"\n'),
         (
             "scripts/check-flags.sh",
             f"#!/bin/sh\nif grep -rq -- '{SKIP}' .github/; then\n  exit 1\nfi\n",
