@@ -19,6 +19,7 @@ import dataclasses
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 
 from codeveto import lexers
 from codeveto.embedded import Embedded
@@ -530,6 +531,25 @@ class Segment:
     words: tuple[tuple[int, int], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class Group:
+    """A ``( )``/``{ }`` group or ``$( )``/backtick substitution around some segments.
+
+    ``after`` indexes the segment that follows the group's closing (it
+    holds the group's redirections and the separator after it); ``outer``
+    indexes the segment that opens a substitution (the command it is part
+    of). ``kind`` is ``(``, ``{``, ``$(``, a backtick, or ``?`` for a
+    structure that cannot be placed (``<(``, ``f()``, unbalanced groups).
+    """
+
+    kind: str
+    outer: int
+    after: int
+
+
+_UNCLEAR = Group("?", -1, -1)
+
+
 class Script:
     """A ``run:`` script lexed as shell, with ``${{ }}`` expressions held aside.
 
@@ -650,6 +670,105 @@ class Script:
             i += width if sep else 1
         if start < n:
             yield Segment(start, n, "", self._words(start, n))
+
+    def enclosing(self, k: int) -> Group | None:
+        """The innermost group around ``segments[k]``, ``None`` at top level."""
+        return self._groups[k]
+
+    @cached_property
+    def _groups(self) -> tuple[Group | None, ...]:
+        segments = self.segments
+        opened: list[tuple[str, int]] = []  # kind and outer of each group, by id
+        after: list[int] = []
+        stack: list[int] = []  # ids of the groups open at this segment
+        owner: list[int] = []  # the innermost one, -1 at top level
+        unclear = (_UNCLEAR,) * len(segments)
+
+        def push(kind: str, outer: int) -> None:
+            stack.append(len(opened))
+            opened.append((kind, outer))
+            after.append(-1)
+
+        for i, seg in enumerate(segments):
+            words = [self.work[a:b] for a, b in seg.words]
+            if words and words[0] == "}":
+                if not stack or opened[stack[-1]][0] != "{":
+                    return unclear
+                after[stack.pop()] = i
+            for w in words:
+                if w == "{":
+                    push("{", i)
+                elif w not in _PREFIX_WORDS:
+                    break
+            owner.append(stack[-1] if stack else -1)
+            if seg.sep == "(":
+                if self.masked[seg.start : seg.end].rstrip(" \t").endswith("$"):
+                    push("$(", i)
+                else:
+                    push("(" if all(w in _PREFIX_WORDS for w in words) else "?", i)
+            elif seg.sep == ")":
+                if not stack or opened[stack[-1]][0] in ("{", "`"):
+                    return unclear
+                after[stack.pop()] = i + 1
+            elif seg.sep == "`":
+                if stack and opened[stack[-1]][0] == "`":
+                    after[stack.pop()] = i + 1
+                else:
+                    push("`", i)
+        if stack:
+            return unclear
+        groups = [Group(kind, outer, after[g]) for g, (kind, outer) in enumerate(opened)]
+        return tuple(groups[g] if g >= 0 else None for g in owner)
+
+    def chain(self, k: int) -> tuple[int, bool, Command | None]:
+        """The simple command ``segments[k]`` belongs to, across substitutions.
+
+        A segment that starts where a ``$( )`` or backtick substitution
+        closes continues the command that opened it (``echo $(date) "$S"``),
+        back through chained substitutions. Returns the index of the
+        command's first segment, whether a segment of it before ``k``
+        redirects standard output, and the command once its name has been
+        reached by ``k`` (else ``None``); its ``args`` are the whole
+        command's.
+        """
+        return self._chains[k]
+
+    @cached_property
+    def _chains(self) -> tuple[tuple[int, bool, Command | None], ...]:
+        segments = self.segments
+        first: list[int] = []  # the chain's first segment, per segment
+        redirected: list[bool] = []  # a stdout redirect before this segment
+        counts: list[int] = []  # words of the chain up to this segment
+        words: dict[int, list[tuple[int, int]]] = {}  # every word of each chain
+        for k, seg in enumerate(segments):
+            prev = -1
+            if k > 0 and segments[k - 1].sep in (")", "`"):
+                group = self.enclosing(k - 1)
+                if group is not None and group.kind in ("$(", "`") and group.after == k:
+                    prev = group.outer
+            if prev < 0:
+                first.append(k)
+                redirected.append(False)
+                counts.append(0)
+            else:
+                p = segments[prev]
+                first.append(first[prev])
+                redirected.append(
+                    redirected[prev] or _stdout_redirected(self.masked[p.start : p.end])
+                )
+                counts.append(counts[prev])
+            words.setdefault(first[k], []).extend(seg.words)
+            counts[k] += len(seg.words)
+        cmds: dict[int, Command | None] = {}
+        for o, ws in words.items():
+            last = segments[o]
+            cmds[o] = command(self, Segment(last.start, last.end, last.sep, tuple(ws)))
+        out = []
+        for k in range(len(segments)):
+            cmd = cmds[first[k]]
+            reached = cmd is not None and cmd.index < counts[k]
+            out.append((first[k], redirected[k], cmd if reached else None))
+        return tuple(out)
 
 
 _VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]{0,100})|([A-Za-z_][A-Za-z0-9_]{0,100}))")
@@ -1468,8 +1587,11 @@ def secret_echo(ctx: FileContext) -> Iterator[Hit]:
     ``tr``, ``cut`` and the like), which defeat log masking, with the last
     stage's output neither redirected nor piped into another command
     (``base64 -d > key.gpg``, ``base64 -d | gpg --import`` and
-    ``base64 | docker login --password-stdin`` print nothing).
-    ``::add-mask::`` commands are not reported.
+    ``base64 | docker login --password-stdin`` print nothing). A command
+    inside a ``( )`` or ``{ }`` group is judged by the group's output as
+    well; one inside ``$( )`` or backticks only when ``echo``/``printf``
+    prints the substitution (or it is run as a command). ``::add-mask::``
+    commands are not reported.
     """
     scripts = _scripts_by_line(ctx)
     for wf in workflows(ctx.yaml):
@@ -1500,40 +1622,79 @@ def _secret_in(
     return None
 
 
+def _group_output(script: Script, segments: tuple[Segment, ...], k: int) -> int | bool:
+    """Where the output of ``segments[k]``, neither redirected nor piped, goes next.
+
+    ``True``: the job log (top level, or a structure that cannot be placed).
+    ``False``: captured by a substitution that is assigned or passed to a
+    command other than ``echo``/``printf``. Otherwise the index of the
+    segment whose redirections and pipe now apply: the one after the
+    enclosing group, or after the substitution that ``echo``/``printf``
+    prints.
+    """
+    group = script.enclosing(k)
+    if group is None or group.kind == "?":
+        return True
+    if group.kind in ("$(", "`"):
+        outer = segments[group.outer]
+        cmd = command(script, outer)
+        head = script.masked[outer.start : outer.end]
+        word = script.work[slice(*outer.words[-1])] if outer.words and head[-1:].strip() else ""
+        if cmd is None:  # the output is assigned, or is itself the command (then unclear)
+            return not _ASSIGNMENT.match(word)
+        if cmd.name not in ("echo", "printf"):
+            return cmd.name == "eval" or (bool(word) and cmd.index == len(outer.words) - 1)
+        if _stdout_redirected(head):
+            return False
+    return group.after if group.after < len(segments) else True
+
+
 def _reaches_log(script: Script, segments: tuple[Segment, ...], k: int) -> bool:
-    """Does the output of ``segments[k]`` reach the log, through filters at most?"""
-    for j in range(k, len(segments)):
-        seg = segments[j]
+    """Does the output of ``segments[k]`` reach the job log, through filters at most?"""
+    while True:
+        seg = segments[k]
         if _stdout_redirected(script.masked[seg.start : seg.end]):
             return False
-        if seg.sep != "|" or j + 1 >= len(segments):
+        if seg.sep == "|" and k + 1 >= len(segments):
             return True
-        nxt = command(script, segments[j + 1])
+        if seg.sep != "|":
+            out = _group_output(script, segments, k)
+            if isinstance(out, bool):
+                return out
+            k = out
+            continue
+        nxt = command(script, segments[k + 1])
         if nxt is None or nxt.name not in _LOGGING_PIPES:
-            return False
-    return True
+            return False  # a consumer reads it (gpg, docker login), or it is decoded to a file
+        k += 1
 
 
 def _secret_echoes(script: Script, tainted: dict[str, str]) -> Iterator[Hit]:
     segments = script.segments
     for k, seg in enumerate(segments):
-        cmd = command(script, seg)
-        if cmd is None:
+        _first, redirected, chained = script.chain(k)
+        if redirected:
             continue
         found: tuple[int, str] | None = None
-        if cmd.name in ("echo", "printf"):
+        if chained is not None and chained.name in ("echo", "printf"):
+            cmd = chained  # across substitutions: ``echo $(date) "$S"``
             if "::add-mask::" in script.text[seg.start : seg.end]:
                 continue
             found = _secret_in(script, seg, tainted, seg.start)
-        elif cmd.name == "printenv":
-            for n, arg in enumerate(cmd.args):
-                if arg in tainted:
-                    found = (seg.words[cmd.index + 1 + n][0], tainted[arg])
-                    break
-        elif cmd.name in _LOGGING_PIPES:
-            here = script.masked.find("<<<", seg.start, seg.end)
-            if here >= 0:
-                found = _secret_in(script, seg, tainted, here)
+        else:
+            own = command(script, seg)  # printenv and here-strings: the segment's own words
+            if own is None:
+                continue
+            cmd = own
+            if cmd.name == "printenv":
+                for n, arg in enumerate(cmd.args):
+                    if arg in tainted:
+                        found = (seg.words[cmd.index + 1 + n][0], tainted[arg])
+                        break
+            elif cmd.name in _LOGGING_PIPES:
+                here = script.masked.find("<<<", seg.start, seg.end)
+                if here >= 0:
+                    found = _secret_in(script, seg, tainted, here)
         if found is None or not _reaches_log(script, segments, k):
             continue
         yield Hit(

@@ -7,6 +7,7 @@ pack reports from fragments, as in the examples module.
 from __future__ import annotations
 
 import base64
+import time
 
 import pytest
 
@@ -737,6 +738,92 @@ def test_suppression_syntaxes_of_the_new_languages(path: str, text: str, severit
 )
 def test_suppression_near_misses_of_the_new_languages(path: str, text: str) -> None:
     assert _hits("suppression-added", path, text) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "evidence", "severity"),
+    [
+        (
+            "src/a.c",
+            r'_Pragma("GCC diagnostic ignored \"-Wformat\"")',
+            '#pragma GCC diagnostic ignored "-Wformat"',
+            "note",
+        ),
+        (
+            "src/a.cpp",
+            r'_Pragma("clang diagnostic ignored \"-Weverything\"")',
+            '#pragma clang diagnostic ignored "-Weverything"',
+            "warning",
+        ),
+        (
+            "src/a.m",
+            r'_Pragma(L"clang diagnostic " "ignored \"-Wdeprecated\"")',
+            '#pragma clang diagnostic ignored "-Wdeprecated"',
+            "note",
+        ),
+        (
+            "src/a.c",
+            r'_Pragma("warning(disable: 4996)")',
+            "#pragma warning(disable: 4996)",
+            "note",
+        ),
+        (
+            "src/a.c",
+            r'_Pragma("GCC diagnostic ignored \"-Wpath\\\\x\"")',
+            '#pragma GCC diagnostic ignored "-Wpath\\\\x"',
+            "note",
+        ),
+        (
+            "src/a.cpp",
+            "__pragma(warning(disable: 4996))",
+            "#pragma warning(disable: 4996)",
+            "note",
+        ),
+        (
+            "src/a.c",
+            r'#define QUIET _Pragma("GCC diagnostic ignored \"-Wall\"")',
+            '#pragma GCC diagnostic ignored "-Wall"',
+            "warning",
+        ),
+        (
+            "src/a.h",
+            "#define IGNORE(W) __pragma(warning(disable: W)) \\",
+            "#pragma warning(disable: W)",
+            "note",
+        ),
+    ],
+)
+def test_suppression_pragma_operators(path: str, text: str, evidence: str, severity: str) -> None:
+    result = _review(FileChange.from_texts(path, None, text + "\n"))
+    found = [f for f in result.findings if f.rule == "agent/suppression-added"]
+    assert [(f.evidence, f.severity.value) for f in found] == [(evidence, severity)]
+    # The message names the pragma as the #pragma form does.
+    pragma = "#pragma warning(disable" if "warning(" in evidence else evidence.rsplit(" ", 1)[0]
+    assert found[0].message == f"Suppression attribute: {pragma}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '_Pragma("once")',
+        '_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic pop")',
+        '/* _Pragma("GCC diagnostic ignored \\"-Wall\\"") */',
+        'const char *s = "_Pragma(\\"GCC diagnostic ignored\\")";',
+        r'_Pragma("GCC diagnostic ignored \t\"-Wall\"")',
+        "#define PRAGMA(x) _Pragma(#x)",
+        "__pragma(warning(push))",
+    ],
+)
+def test_suppression_pragma_operator_near_misses(text: str) -> None:
+    assert _hits("suppression-added", "src/a.c", text + "\n") == []
+
+
+@pytest.mark.parametrize("unit", ["__pragma(", '_Pragma("x")'])
+def test_suppression_pragma_operators_stay_linear(unit: str) -> None:
+    line = unit * (4000 // len(unit))
+    started = time.perf_counter()
+    assert _hits("suppression-added", "src/a.c", line + "\n") == []
+    assert time.perf_counter() - started < 5.0
 
 
 def test_new_language_suppression_comments_in_tests_are_notes() -> None:

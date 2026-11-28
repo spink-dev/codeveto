@@ -333,8 +333,8 @@ def _call_args(
 
 _CALLBACK = re.compile(
     r"\s*(?:(?:async\b\s*)?(?:function\b[^(){};]{0,80}\([^()]{0,400}\)|\([^()]{0,400}\)|"
-    r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\)\s*(?:\([^()]{0,400}\))?)"
-    r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:=>|->)?\s*[^(){};=]{0,80}|"
+    r"[A-Za-z_$][\w$]{0,63}|func\s*\([^()]{0,400}\)(?:\s*\([^()]{0,400}\))?)"
+    r"\s*(?::\s*[^(){};=]{1,80}?\s*)?(?:(?:=>|->)\s*)?[^(){};=]{0,80}|"
     r"(?:\[\d{0,8}\]|map\[[\w.*\[\]]{1,64}\])[\w.*\[\]]{1,64})\{\s*\Z"
 )
 """A callback (JS function or arrow, Java lambda, Go func literal) or a Go composite
@@ -823,7 +823,7 @@ _C_ASSIGN = re.compile(
     r"String|string|CharSequence|auto)\s+){0,4}([A-Za-z_$][\w$]{0,63})\s*"
     r"(?::\s*[\w$.<>\[\]?]{1,64}\s*)?(\+=|:=|=)(?![=>])"
 )
-_C_DECL = re.compile(r"\A\s*(?:let|var|String|string)\s+([A-Za-z_$][\w$]{0,63})\s*;?\s*\Z")
+_C_DECL = re.compile(r"\A\s*(?:let|var|String|string)\s+([A-Za-z_$][\w$]{0,63})\s*(?:;\s*)?\Z")
 _NEW_ASSIGN = re.compile(
     r"\A\s*(?:(?:export|const|let|var|val|final|private|public|protected|static|readonly|"
     r"String|string|auto|my|our|local|def|lazy)\s+){0,4}([A-Za-z_$][\w$]{0,63})\s*"
@@ -842,7 +842,7 @@ _CONTROL = re.compile(
     r"\A\s*(?:\}\s*)?(?:if|for|while|switch|catch|else|do|try|synchronized|with|return|when)\b"
 )
 _FUNC_HEAD = re.compile(
-    r"\b(?:function|func|fun)\b|=>\s*\{\s*\Z|\)\s*(?::\s*[\w$.<>\[\]?, ]{1,80})?\s*"
+    r"\b(?:function|func|fun)\b|=>\s*\{\s*\Z|\)\s*(?::\s*[\w$.<>\[\]?, ]{1,80}\s*)?"
     r"(?:throws\s+[\w$., ]{1,200})?\{\s*\Z"
 )
 _WORD = re.compile(r"[A-Za-z_$][\w$]{0,127}")
@@ -1933,7 +1933,7 @@ _PROMISE_RECEIVER = re.compile(r"(?<![\w$.])Promise\s{0,4}\Z")
 """``Promise.all(...)`` takes promises, not SQL (sqlite's ``db.all(sql)`` does)."""
 _SQLITE_NAMES = frozenset({"all", "each", "get", "run"})
 _JS_NOT_SQL_FIRST = re.compile(
-    r"\s*(?:\{|\[|(?:async\s+)?function\b|\(?\s*[\w$]{1,64}\s*=>|\([^()]{0,400}\)\s*=>)"
+    r"\s*(?:\{|\[|(?:async\s+)?function\b|(?:\(\s*)?[\w$]{1,64}\s*=>|\([^()]{0,400}\)\s*=>)"
 )
 """A first argument that is an object, array or function: no SQL string. sqlite's
 ``each``/``get``/``all``/``run`` take the SQL first, so an unreadable ``jQuery.each({...``
@@ -4675,7 +4675,7 @@ _TLS_PATS = (
     _Pat(
         _JS,
         re.compile(
-            r"\bcheckServerIdentity\s*:\s*(?:(?:async\s+)?(?:\(\s*[\w$\s,]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:undefined\b|null\b|void\s+0\b|\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})|function\s*[\w$]{0,40}\s*\([\w$\s,]{0,80}\)\s*\{\s*(?:return\s*(?:undefined|null)?\s*;?\s*)?\})"
+            r"\bcheckServerIdentity\s*:\s*(?:(?:async\s+)?(?:\(\s*[\w$\s,]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:undefined\b|null\b|void\s+0\b|\{\s*(?:return\s*(?:(?:undefined|null)\s*)?(?:;\s*)?)?\})|function\s*(?:[\w$]{1,40}\s*)?\([\w$\s,]{0,80}\)\s*\{\s*(?:return\s*(?:(?:undefined|null)\s*)?(?:;\s*)?)?\})"
         ),
         "Host name verification accepts every certificate name",
     ),
@@ -4711,7 +4711,7 @@ _TLS_PATS = (
     _Pat(
         _JVM_ALL,
         re.compile(
-            r"\b(?:setHostnameVerifier|setDefaultHostnameVerifier|hostnameVerifier)\s*(?:\(\s*)?(?:\(\s*\w+\s*,\s*\w+\s*\)\s*->|\{\s*_?\w*\s*,\s*_?\w*\s*->)\s*(?:\{\s*return\s+)?true\b"
+            r"\b(?:setHostnameVerifier|setDefaultHostnameVerifier|hostnameVerifier)\s*(?:\(\s*)?(?:\(\s*\w+\s*,\s*\w+\s*\)\s*->|\{\s*(?:\w+\s*)?,\s*(?:\w+\s*)?->)\s*(?:\{\s*return\s+)?true\b"
         ),
         "Host name verification accepts every host",
     ),
@@ -5047,8 +5047,8 @@ _TLS_NEW = (
         _CS,
         re.compile(
             r"\b(?:ServerCertificateValidationCallback|ServerCertificateCustomValidationCallback|"
-            r"RemoteCertificateValidationCallback)\s*\+?=\s*(?:delegate\s*)?(?:\([^()]{0,300}\)|"
-            r"_|\w{1,32})?\s*(?:=>)?\s*(?:\{\s*)?(?:return\s+)?true\b"
+            r"RemoteCertificateValidationCallback)\s*\+?=\s*(?:delegate\s*)?(?:(?:\([^()]{0,300}\)|"
+            r"_|\w{1,32})\s*)?(?:=>\s*)?(?:\{\s*)?(?:return\s+)?true\b"
         ),
         "Certificate validation callback accepts every certificate",
     ),
@@ -5062,7 +5062,7 @@ _TLS_NEW = (
         _SCALA,
         re.compile(
             r"\b(?:setHostnameVerifier|setDefaultHostnameVerifier|hostnameVerifier)\s*\(\s*"
-            r"\(\s*_?\w*\s*(?::\s*\w{1,32}\s*)?,\s*_?\w*\s*(?::\s*\w{1,32}\s*)?\)\s*=>\s*true\b"
+            r"\(\s*(?:\w+\s*)?(?::\s*\w{1,32}\s*)?,\s*(?:\w+\s*)?(?::\s*\w{1,32}\s*)?\)\s*=>\s*true\b"
         ),
         "Host name verification accepts every host",
     ),
@@ -5155,7 +5155,7 @@ _TLS_NEW = (
     _Pat(
         _DART,
         re.compile(
-            r"\b(?:badCertificateCallback\s*=|onBadCertificate\s*:)\s*\(?\s*\([^()]{0,200}\)\s*"
+            r"\b(?:badCertificateCallback\s*=|onBadCertificate\s*:)\s*(?:\(\s*)?\([^()]{0,200}\)\s*"
             r"(?:=>\s*true\b|\{\s*return\s+true\s*;)"
         ),
         "Bad certificate callback accepts every certificate",
@@ -5548,7 +5548,7 @@ _JWT_NEW = (
         _RUBY,
         re.compile(r"\bJWT\s*\.\s*decode\s*\("),
         "JWT verification allows the 'none' algorithm",
-        requires=re.compile(r"algorithms?[\"']?\s*(?::|=>|,|\()\s*\[?\s*[\"']none[\"']", re.I),
+        requires=re.compile(r"algorithms?[\"']?\s*(?::|=>|,|\()\s*(?:\[\s*)?[\"']none[\"']", re.I),
     ),
     _Pat(
         _PHP,
@@ -6179,7 +6179,7 @@ def _mode_group_ww(_f: _File, _view: _View, m: re.Match[str]) -> bool:
 _WW_NEW = (
     _Pat(
         _PERL,
-        re.compile(r"(?<![\w$>:&])chmod\s*\(?\s*(0[0-7]{3,4}|0o[0-7]{3,4}|[1-9]\d{0,3})\b"),
+        re.compile(r"(?<![\w$>:&])chmod\s*(?:\(\s*)?(0[0-7]{3,4}|0o[0-7]{3,4}|[1-9]\d{0,3})\b"),
         "chmod lets every user write the file",
         check=_mode_group_ww,
     ),
@@ -6210,8 +6210,8 @@ _WW_NEW = (
         _PS,
         re.compile(
             r"\bicacls(?:\.exe)?\b[^|;\n]{0,300}?/grant(?::r)?\s+[\"']?(?:Everyone|\*S-1-1-0)\s*:"
-            r"\s*(?:\([A-Z]{1,4}\)){0,3}\(?(?:F|M|W)\b|\bFileSystemAccessRule\b\s*(?:\(|-ArgumentList)?"
-            r"\s*\(?\s*[\"']Everyone[\"']\s*,\s*[\"']?(?:FullControl|Modify|Write)\b",
+            r"\s*(?:\([A-Z]{1,4}\)){0,3}\(?(?:F|M|W)\b|\bFileSystemAccessRule\b\s*(?:(?:\(|-ArgumentList)"
+            r"\s*)?(?:\(\s*)?[\"']Everyone[\"']\s*,\s*[\"']?(?:FullControl|Modify|Write)\b",
             re.I,
         ),
         "Everyone may write the file",
@@ -7221,7 +7221,7 @@ _CSRF_PATS = (
     _Pat(
         _PY,
         re.compile(
-            r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\(|\bmethod_decorator\s*\(\s*\[?\s*csrf_exempt\b"
+            r"@\s*csrf_exempt\b|@\s*csrf\s*\.\s*exempt\b|\bcsrf\s*\.\s*exempt\s*\(|\bmethod_decorator\s*\(\s*(?:\[\s*)?csrf_exempt\b"
         ),
         "CSRF protection is turned off for this view",
     ),
@@ -7272,7 +7272,7 @@ _CSRF_NEW = (
     _Pat(
         _RUBY,
         re.compile(
-            r"\bskip_(?:before|around)_action\s*\(?\s*:verify_authenticity_token\b|"
+            r"\bskip_(?:before|around)_action\s*(?:\(\s*)?:verify_authenticity_token\b|"
             r"\bskip_forgery_protection\b"
         ),
         "CSRF protection is turned off for these actions",
@@ -7616,7 +7616,7 @@ _CORS_PATS = (
         re.compile(r"\b(?:cors|enableCors)\s*\("),
         "CORS reflects any origin with credentials",
         requires=re.compile(
-            r"\borigin\s*:\s*(?:true|[\"'`]\*[\"'`]|\(\s*\w{0,32}\s*,\s*(\w{1,32})\s*\)\s*=>\s*\1\s*\(\s*null\s*,\s*true\s*\))"
+            r"\borigin\s*:\s*(?:true|[\"'`]\*[\"'`]|\(\s*(?:\w{1,32}\s*)?,\s*(\w{1,32})\s*\)\s*=>\s*\1\s*\(\s*null\s*,\s*true\s*\))"
         ),
         unless=re.compile(r"\bcredentials\s*:\s*false\b"),
     ),
@@ -7666,7 +7666,7 @@ _CORS_PATS = (
             r"\bsetAllowedOrigin(?:Pattern)?s\s*\(\s*(?:List\s*\.\s*of|Arrays\s*\.\s*asList|listOf|"
             r"mutableListOf|Collections\s*\.\s*singletonList|Seq|List)\s*\(\s*\"\*\"\s*\)\s*\)|"
             r"\ballowedOrigin(?:Pattern)?s\s*=\s*(?:listOf|mutableListOf|List\s*\.\s*of|Seq|List|\[)"
-            r"\s*\(?\s*\"\*\"\s*[)\]]"
+            r"\s*(?:\(\s*)?\"\*\"\s*[)\]]"
         ),
         "CORS allows every origin with credentials",
         view="text",
@@ -7707,7 +7707,7 @@ _CORS_NEW = (
     _Pat(
         _CS,
         re.compile(
-            r"\.\s*SetIsOriginAllowed\s*\(\s*(?:\(\s*\w{0,32}\s*\)|\w{1,32}|_)\s*=>\s*true\b|"
+            r"\.\s*SetIsOriginAllowed\s*\(\s*(?:\(\s*(?:\w{1,32}\s*)?\)|\w{1,32}|_)\s*=>\s*true\b|"
             r"\.\s*AllowAnyOrigin\s*\(\s*\)"
         ),
         "CORS allows every origin with credentials",
@@ -8667,7 +8667,7 @@ _HOSTKEY_PATS = (
     _Pat(
         _GO,
         re.compile(
-            r"\bssh\s*\.\s*InsecureIgnoreHostKey\s*\(|\bHostKeyCallback\s*:\s*func\s*\([^)]{0,200}\)\s*error\s*\{\s*return\s+nil\s*;?\s*\}"
+            r"\bssh\s*\.\s*InsecureIgnoreHostKey\s*\(|\bHostKeyCallback\s*:\s*func\s*\([^)]{0,200}\)\s*error\s*\{\s*return\s+nil\s*(?:;\s*)?\}"
         ),
         "SSH client accepts any host key",
     ),
@@ -8688,7 +8688,7 @@ _HOSTKEY_PATS = (
     _Pat(
         _JS,
         re.compile(
-            r"\bhostVerifier\s*:\s*(?:(?:async\s+)?(?:\([^)]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:true\b|\{\s*return\s+true\s*;?\s*\})|function\s*[\w$]{0,40}\s*\([^)]{0,80}\)\s*\{\s*return\s+true\s*;?\s*\})"
+            r"\bhostVerifier\s*:\s*(?:(?:async\s+)?(?:\([^)]{0,80}\)|[\w$]{1,40})\s*=>\s*(?:true\b|\{\s*return\s+true\s*(?:;\s*)?\})|function\s*(?:[\w$]{1,40}\s*)?\([^)]{0,80}\)\s*\{\s*return\s+true\s*(?:;\s*)?\})"
         ),
         "SSH client accepts any host key",
     ),
@@ -9959,7 +9959,7 @@ _URL_FIXED = re.compile(
     r"\A(?:[A-Za-z][\w+.-]{0,20}://[^/?#\s\\]{1,253}[/?#]|/(?![/\\])|\.{1,2}/|[?#])"
 )
 _URL_LEAD = re.compile(
-    r"\A\s*(?:fmt\s*\.\s*Sprintf\s*\(|String\s*\.\s*format\s*\(|new\s+URL\s*\(|URL\s*\(|\()?\s*\Z"
+    r"\A\s*(?:(?:fmt\s*\.\s*Sprintf\s*\(|String\s*\.\s*format\s*\(|new\s+URL\s*\(|URL\s*\(|\()\s*)?\Z"
 )
 _URL_CONST_LEAD = re.compile(r"\A\s*([A-Za-z_$][\w$.]{0,127})\s*\+\s*\Z")
 _CONST_HOST = "https://constant.invalid"

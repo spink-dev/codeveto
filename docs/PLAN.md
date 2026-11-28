@@ -134,7 +134,15 @@ Same worker rules as phase B. Corpora live outside the repository in the orchest
 | F4e | Helm and other Go-template YAML reviewed as templates (SPEC 14.6) (done) | Careful | F3h |
 | F5 | Precision audit of every new language (`docs/precision.md` section, partial rates, benchmark) (done) | Heavy | F3, F4 |
 | F6 | Website, docs, README, SPEC 6.5 and CHANGELOG draft for the languages (done) | Medium | F5 |
-| F7 | Release 0.2.0 | orchestrator | F6 |
+| F7 | Release 0.2.0 (done) | orchestrator | F6 |
+| P1 | 0.2.1: `ci/secret-echo` follows shell groups and substitutions (done) | Careful | F7 |
+| P2 | 0.2.1: Kotlin backtick names in the C-family lexer (done) | Medium | F7 |
+| P3 | 0.2.1: `config/duplicate-json-key` proves duplicate-free JSON with the C parser (done) | Careful | F7 |
+| P4 | 0.2.1: `_Pragma` and `__pragma` suppressions (done) | Medium | F7 |
+| P5 | 0.2.1: Jenkins values through local variables (done) | Medium | F7 |
+| P6 | 0.2.1: reject adjacent unbounded repeats in rule regexes (done) | Careful | P1-P5 |
+| P7 | 0.2.1: rehearse the merge into `lang` on `merge-0.2.1` (done) | Careful | P6 |
+| P8 | Release 0.2.1 (done) | orchestrator | P7 |
 
 ### Phase F catalogue (E error, W warning, N note)
 

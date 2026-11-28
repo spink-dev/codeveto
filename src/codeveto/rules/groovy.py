@@ -20,6 +20,8 @@ are not checked.
 from __future__ import annotations
 
 import bisect
+import dataclasses
+import itertools
 import re
 from collections.abc import Iterator
 
@@ -255,6 +257,101 @@ def _shell_refs(
             yield m.start(), name, "warning"
 
 
+# A local assignment: ``def x = ...``, ``String x = ...``, ``final def x = ...``, ``x = ...``.
+_ASSIGN = re.compile(
+    r"\s{0,200}(?:(?:def|final|var|static|private|public|[A-Z][\w.]{0,60}(?:<[^<>\n]{0,80}>)?)"
+    r"\s{1,20}){0,3}([A-Za-z_]\w{0,100})\s{0,20}=(?![=~])"
+)
+# A value that only tests the source (``params.X == 'prod'``) carries none of its text.
+_TEST = re.compile(
+    r"==|!=|=~|\.\s{0,20}(?:equals|equalsIgnoreCase|contains|startsWith|endsWith|matches|"
+    r"isEmpty|toBoolean|toInteger|toLong|size|length)\s{0,20}\("
+)
+_MAX_HOPS = 4
+
+# name -> (file offsets of its assignments, ``(source, severity, hops)`` or None for each).
+_Taint = dict[str, tuple[list[int], list[tuple[str, str | None, int] | None]]]
+
+
+def _taint_at(taint: _Taint, name: str, offset: int) -> tuple[str, str | None, int] | None:
+    """What ``name`` holds at file ``offset``: its last assignment before it."""
+    entry = taint.get(name)
+    if entry is None:
+        return None
+    i = bisect.bisect_left(entry[0], offset) - 1
+    return entry[1][i] if i >= 0 else None
+
+
+def _in_call(masked: str, lo: int, hi: int) -> list[bool]:
+    """For each offset of ``masked[lo:hi]``: inside the arguments of a call such as ``f(x)``.
+
+    A helper's result (``flavor(env.BRANCH_NAME)``) is not the source's text, so a
+    value passed to a call does not taint the local; grouping parentheses do.
+    """
+    out: list[bool] = []
+    stack: list[bool] = []
+    calls = 0
+    for i in range(lo, hi):
+        c = masked[i]
+        if c == "(":
+            j = i - 1
+            while j >= lo and masked[j] in " \t":
+                j -= 1
+            call = j >= lo and (masked[j].isalnum() or masked[j] in "_$")
+            stack.append(call)
+            calls += call
+        elif c == ")" and stack:
+            calls -= stack.pop()
+        out.append(calls > 0)
+    return out
+
+
+def _local_taint(ctx: FileContext, params: dict[str, str], local_params: bool) -> _Taint:
+    """One pass over the file: locals assigned an untrusted value, chained up to 4 hops."""
+    taint: _Taint = {}
+    for stmt in ctx.statements():
+        masked = stmt.masked
+        m = _ASSIGN.match(masked)
+        if m is None or m.group(1) in ("params", "env"):
+            continue
+        lo, hi = m.end(), len(masked)
+        value: tuple[str, str | None, int] | None = None
+        if not _TEST.search(masked, lo, hi) and not _STEP.search(masked, lo, hi):
+            in_call = _in_call(masked, lo, hi)
+            rhs = _Step("", 0, lo, hi)
+            refs = [
+                (ref, sev, 0)
+                for at, ref, sev in _shell_refs(stmt, rhs, params, local_params)
+                if not in_call[at - lo]
+            ]
+            for b in _BARE.finditer(masked, lo, hi):
+                held = _taint_at(taint, b.group(1), stmt.start + b.start())
+                if held is not None and held[2] < _MAX_HOPS and not in_call[b.start() - lo]:
+                    refs.append(held)
+            if refs:
+                source, severity, hops = min(refs, key=lambda r: r[1] is not None)
+                value = (source, severity, hops + 1)
+        if value is None and m.group(1) not in taint:
+            continue
+        offsets, values = taint.setdefault(m.group(1), ([], []))
+        offsets.append(stmt.start)
+        values.append(value)
+    return taint
+
+
+def _tainted_refs(
+    stmt: Statement, step: _Step, params: dict[str, str], taint: _Taint
+) -> Iterator[tuple[int, str, str | None]]:
+    """Tainted locals in the step's script, named with the value they came from."""
+    for m in _BARE.finditer(stmt.masked, step.lo, step.hi):
+        name = m.group(1)
+        if name in params or name in _UNTRUSTED_ENV:
+            continue
+        held = _taint_at(taint, name, stmt.start + m.start())
+        if held is not None:
+            yield m.start(), f"{name} ({held[0]})", held[1]
+
+
 @rule(
     id="groovy/jenkins-shell-interpolation",
     severity="error",
@@ -269,7 +366,9 @@ def _shell_refs(
         "injection. A `params.*` value, or a parameter the pipeline declares used through "
         "`env` or by its bare name, is an error; a branch, tag, pull request title or "
         "commit author name from the SCM (`env.BRANCH_NAME`, `env.CHANGE_TITLE`) is a "
-        "warning, since whoever pushes a branch chooses it. Boolean parameters, build "
+        "warning, since whoever pushes a branch chooses it. A local variable assigned one "
+        "of these values earlier in the file (`def t = params.TARGET`, or a command string "
+        "built from one) is reported where it reaches the step. Boolean parameters, build "
         "numbers and other Jenkins-controlled values are not reported."
     ),
     hint=(
@@ -282,6 +381,7 @@ def jenkins_shell_interpolation(ctx: FileContext) -> Iterator[Hit]:
     """``params.*`` and SCM values in the script argument of a shell step."""
     params: dict[str, str] | None = None
     local_params: bool | None = None
+    taint: _Taint = {}
     for stmt in ctx.statements():
         if not _touched(ctx, stmt):
             continue
@@ -291,8 +391,18 @@ def jenkins_shell_interpolation(ctx: FileContext) -> Iterator[Hit]:
                 local_params = any(
                     _LOCAL_PARAMS.search(s.masked) is not None for s in ctx.statements()
                 )
+                taint = _local_taint(ctx, params, local_params)
             refs = _shell_refs(stmt, step, params, bool(local_params))
-            yield from _per_line(stmt, step.name, refs)
+            local = list(_tainted_refs(stmt, step, params, taint))
+            via: dict[int, list[str]] = {}
+            for offset, ref, _ in local:
+                via.setdefault(stmt.line_of(offset), []).append(ref)
+            for hit in _per_line(stmt, step.name, itertools.chain(refs, local)):
+                if hit.line in via:
+                    names = ", ".join(dict.fromkeys(via[hit.line]))
+                    message = f"Untrusted value reaches the {step.name} step through {names}"
+                    hit = dataclasses.replace(hit, message=message)
+                yield hit
 
 
 # --- groovy/jenkins-credential-interpolation -------------------------------------------

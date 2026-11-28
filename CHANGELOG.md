@@ -41,6 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commit parents are read as Git reads them, so a crafted `parent` header after the committer cannot change what a root commit is compared with.
 - A YAML document of a workflow or config file that the reader drops makes the file `partial`. Config files with Jinja or Ansible template markup are exempt, since they are rendered before they are read; Helm chart templates keep their benign `yaml template` reason.
 
+## [0.2.1] - 2026-11-28
+
+Fixes for the gaps the 0.2.0 precision audit left open.
+
+### Fixed
+
+- `ci/secret-echo` follows `( )` and `{ }` groups and `$( )` and backtick substitutions to the redirection or pipe after them: `(echo "$PASSPHRASE"; echo) | gpg --command-fd 0` is no longer reported, and a secret printed after a substitution (`echo $(date) "$TOKEN"`) now is.
+- `groovy/jenkins-shell-interpolation` follows an untrusted value through local variables (`def t = params.TARGET`, up to four assignments) to the shell step that interpolates it.
+- `agent/suppression-added` reports the operator forms of diagnostic pragmas in C, C++ and Objective-C: `_Pragma("GCC diagnostic ignored \"-Wformat\"")` and MSVC `__pragma(warning(disable: 4996))`.
+- A Kotlin backtick name holding quotes (`` fun `it's fine`() ``) no longer makes the file `partial`.
+- `config/duplicate-json-key` is about four times faster on large JSON files (1.0 s instead of 4.4 s on the 29 MiB worst case), with the same findings.
+- Rule regexes no longer hold two unbounded repeats that can split one run of characters (`\s*&?\s*`), which backtrack quadratically on long blank runs; 16 patterns in the `agent`, `rust` and `security` packs were rewritten to linear forms with the same matches, and a test rejects new ones.
+
 ## [0.2.0] - 2026-11-28
 
 Support for the popular programming languages.

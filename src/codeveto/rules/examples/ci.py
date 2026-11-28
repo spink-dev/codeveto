@@ -499,6 +499,73 @@ jobs:
 """,
             note="A comparison is a boolean; single quotes are literal.",
         ),
+        bad(
+            ".github/workflows/debug.yml",
+            """on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    env:
+      API_KEY: ${{ secrets.API_KEY }}
+    steps:
+      - run: |
+          (echo "key:"; echo "$API_KEY") | base64  # expect
+""",
+            note="The group's output goes through an encoder to the log.",
+        ),
+        bad(
+            ".github/workflows/debug.yml",
+            """on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    env:
+      API_KEY: ${{ secrets.API_KEY }}
+    steps:
+      - run: |
+          { echo "$API_KEY"; } 2>/dev/null  # expect
+""",
+            note="Hiding standard error does not hide standard output.",
+        ),
+        good(
+            ".github/workflows/release.yml",
+            """on: push
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    env:
+      PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
+    steps:
+      - run: |
+          (echo "$PGP_PASSPHRASE"; echo; echo) | gpg --command-fd 0 --change-passphrase "$KEY"
+""",
+            note="The subshell's output is piped into gpg, not printed.",
+        ),
+        good(
+            ".github/workflows/deploy.yml",
+            """on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+    steps:
+      - run: |
+          {
+            echo "[deploy]"
+            echo "key = $DEPLOY_KEY"
+          } > "$RUNNER_TEMP/deploy.ini"
+""",
+            note="The brace group is written to a file.",
+        ),
     ],
     "ci/curl-pipe-shell": [
         bad(
