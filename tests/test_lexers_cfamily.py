@@ -736,7 +736,7 @@ SAMPLES: dict[str, str] = {
     "c": (
         "#include <stdio.h> // io\n"
         "#define Q(x) #x /* str */\n"
-        "int main(void) { char c = 'q'; int n = 1'000; /* it's */\n"
+        "int main(void) { char c = 'q'; int n = 1000; /* it's */\n"
         '  printf("%d %s\\n", n, u8"x"); // done \\\n  continued\n}\n'
     ),
     "cpp": (

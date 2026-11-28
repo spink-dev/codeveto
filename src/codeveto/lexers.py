@@ -1543,6 +1543,7 @@ class _CxLexer(_CLexer):
         # ISO C (and Objective-C) without GNU extensions has no raw strings;
         # C++ (and Objective-C++) has them.
         self.plain_c = self.cpp and not (lang == "cpp" or cxx)
+        self.separator_seen = False
         self.nested = lang in ("swift", "dart", "scala")
         self.slashy = lang in ("swift", "groovy")
         code = _CX_CODE_CHARS[lang]
@@ -1931,7 +1932,11 @@ class _CxLexer(_CLexer):
             s -= 1
         kind, tok = self._pp_last_token(s, pos)
         if kind == "num" and pos + 1 < end and _is_word(text[pos + 1]):
-            # A digit separator (C++14, C23): 1'000'000, 0x1'FF.
+            # A digit separator (C++14, C23): 1'000'000, 0x1'FF. C before C23
+            # (gnu17, Objective-C) reads a character literal there instead.
+            if self.plain_c and not self.separator_seen:
+                self.separator_seen = True
+                self.issue(pos, "digit separator: C before C23 reads a character literal")
             m = _PP_NUMBER_REST.match(text, pos, end)
             return pos + 1 if m is None else max(m.end(), pos + 1)
         start = tok if kind == "ident" and text[tok:pos] in _C_PREFIXES else pos

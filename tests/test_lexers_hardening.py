@@ -243,6 +243,45 @@ def test_c_raw_string_both_readings_agree_on_is_clean() -> None:
     assert mask(text, result) == 'const char *s = R"(   )"; int x = 1;\n'
 
 
+# clang -std=gnu17 (the C and Objective-C default) has no digit separators:
+# it reads 'a' as a character literal and system() runs. C23 and the lexer
+# read 1'a as a number, then ') system("id"); DROP(' as a literal.
+_DROP = "#define DROP(...)\nDROP(1'a') system(\"id\"); DROP('b')\n"
+
+
+@pytest.mark.parametrize(("language", "path"), [("c", "a.c"), ("c", "a.h"), ("objc", "a.m")])
+@pytest.mark.parametrize("text", [_DROP, "int n = 1'000'000;\n", "unsigned m = 0x1'FF;\n"])
+def test_c_digit_separator_is_partial(language: str, path: str, text: str) -> None:
+    visible(language, text, "system(" if text == _DROP else "=", path)
+    result = lex(text, language, path=path)
+    assert result.partial
+    line = 2 if text == _DROP else 1
+    assert result.issues == (
+        f"line {line}: digit separator: C before C23 reads a character literal",
+    )
+
+
+def test_header_is_c_for_digit_separators() -> None:
+    # The language table maps .h to C, so a C++ header in .h is partial too.
+    assert language_of("include/x.h") == "c"
+    unsure(language_of("include/x.h"), "constexpr int n = 1'000;\n", "include/x.h")
+
+
+@pytest.mark.parametrize(
+    ("language", "path"), [("cpp", "a.cpp"), ("cpp", "a.hpp"), ("objc", "a.mm")]
+)
+def test_cxx_digit_separators_stay_exact(language: str, path: str) -> None:
+    # C++14 and Objective-C++ read separators: 'a' is part of the number.
+    text = "int n = 1'000'000; unsigned m = 0x1'FF; run(n);\n"
+    exact(language, text, "run(n);", path)
+    assert mask(text, lex(text, language, path=path)) == text
+
+
+def test_c_character_literals_after_numbers_are_not_separators() -> None:
+    exact("c", "int x = 1 + 'a'; char c = 'b'; run(x);\n", "run(x);", "a.c")
+    exact("objc", "x = (1)'a'; run(x);\n", "run(x);", "a.m")
+
+
 # --- YAML --------------------------------------------------------------------------------
 
 
