@@ -34,6 +34,8 @@ const STAMP_AFTER = 0.12;
 const IN_VIEW = 0.3;
 /** Milliseconds to wait for the stamp player before showing the static mark instead. */
 const STAMP_TIMEOUT = 1500;
+/** The CLI's finding symbols (SPEC 8); only blocking (error) findings take the veto colour. */
+const SYMBOLS = { error: '✕', warning: '▲', note: '·' } as const;
 
 type StampPlayer = {
   lottie: typeof import('lottie-web/build/player/lottie_light').default;
@@ -203,7 +205,8 @@ export default function TerminalPlayback({ lines, exitCode, pendingClass = 'cv-i
               <span className="l" data-out="" key={key}>
                 <span className="ln"></span>
                 {'    '}
-                <span className="x">✕</span> <span className="rid">{l.rule.padEnd(ruleWidth)}</span>
+                <span className={l.severity === 'error' ? 'x' : 'dim'}>{SYMBOLS[l.severity]}</span>{' '}
+                <span className="rid">{l.rule.padEnd(ruleWidth)}</span>
                 {l.message}
               </span>
             );

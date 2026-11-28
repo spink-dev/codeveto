@@ -1,5 +1,5 @@
 ---
-import { rulesSection } from '../../data/home';
+import { packCount, rulesSection } from '../../data/home';
 ---
 
 <section class="block">
@@ -20,7 +20,7 @@ import { rulesSection } from '../../data/home';
               ))}
             </div>
             <div class="count">
-              <b>{pack.count}</b> rules
+              <b>{packCount(pack)}</b> rules
             </div>
           </a>
         ))
