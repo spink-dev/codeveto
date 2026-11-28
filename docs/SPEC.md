@@ -149,6 +149,18 @@ Output spans: `StringSpan(kind: plain|raw|template|fstring|tstring|heredoc, star
 ### 5.6 Engine, verdict, fingerprints
 
 - Runs enabled rules per file by language and class, then change-scope rules; applies config (7) and inline ignores (7.3).
+- The engine sees configuration only through a `Policy` (defined in `engine.py`, implemented by `config.py`; tests use a default policy):
+
+  ```python
+  class Policy(Protocol):
+      fail_on: Literal["error", "warning", "note", "never"]
+      allow_inline_ignores: bool
+      def enabled(self, meta: RuleMeta) -> bool: ...
+      def severity(self, meta: RuleMeta) -> Severity: ...
+      def ignore_reason(self, rule_id: str, path: str) -> str | None: ...  # config [[ignore]] match
+      def file_class(self, path: str) -> str | None: ...  # trusted generated/vendored patterns, else None
+  ```
+- Inline ignores (7.3) are applied by the engine: it finds `codeveto-ignore:` comments with the lexer, honours one only when `allow_inline_ignores` is on, the rule may be ignored inline, and the comment line is not among the changed lines; every other ignore comment next to a finding becomes a `proposed_ignore`.
 - Per-rule exceptions are caught: file coverage `partial`, issue names the rule.
 - Deduplicates `(rule, path, side, line)`; caps findings at 500, keeping blocking findings first (overflow → issue).
 - Fingerprint: `sha256(rule, path, side, normalized line text, occurrence index among identical (rule, path, text))[:16]`.
