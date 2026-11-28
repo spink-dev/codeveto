@@ -1,0 +1,14 @@
+description = "A new export action blocks a request thread on the report Future and calls .get on the Option it returns"
+
+[[files]]
+path = "app/controllers/ReportController.scala"
+old = "ReportController.old.scala.txt"
+new = "ReportController.new.scala.txt"
+
+[[hits]]
+rule = "scala/await-result"
+line = 25
+
+[[hits]]
+rule = "scala/option-get"
+line = 25
