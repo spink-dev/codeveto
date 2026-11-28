@@ -1,0 +1,647 @@
+"""Frozen public rule API (SPEC 5.3).
+
+Rules are pure functions decorated with :func:`rule`. ``line`` and ``file``
+scope rules take a :class:`FileContext` and yield :class:`Hit` values;
+``change`` scope rules take a :class:`ChangeContext` and yield ``(path, Hit)``
+pairs, because a change-level finding still has to name the file it is about.
+
+Line numbers are 1-based and follow Git (:func:`codeveto.model.git_lines`).
+``Hit.column`` is 1-based; ``Hit.redact`` spans are 0-based, end-exclusive
+character offsets into the text of ``Hit.line`` on ``Hit.side``.
+"""
+
+from __future__ import annotations
+
+import ast
+import json as _json
+import re
+import tomllib
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from functools import cached_property
+from types import MappingProxyType
+from typing import Literal, TypeVar
+
+from codeveto.model import (
+    Changeset,
+    FileChange,
+    FileKind,
+    Side,
+    deletion_points,
+    git_lines,
+)
+
+__all__ = [
+    "REGISTRY",
+    "Change",
+    "ChangeContext",
+    "ChangeRule",
+    "Example",
+    "ExpectEntry",
+    "FileContext",
+    "FileRule",
+    "Hit",
+    "Registry",
+    "Rule",
+    "RuleMeta",
+    "Scope",
+    "Severity",
+    "bad",
+    "good",
+    "rule",
+]
+
+RULE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+# --- Severity and scope ----------------------------------------------------
+
+
+class Severity(StrEnum):
+    """Finding severity; compares by rank (``note < warning < error``).
+
+    Comparison also accepts the plain strings ``"error"``, ``"warning"`` and
+    ``"note"``; any other string raises ``ValueError``.
+    """
+
+    ERROR = "error"
+    WARNING = "warning"
+    NOTE = "note"
+
+    @property
+    def rank(self) -> int:
+        return _SEVERITY_RANK[self.value]
+
+    def _rank_of(self, other: object) -> int | None:
+        if isinstance(other, str):
+            return Severity(other).rank
+        return None
+
+    def __lt__(self, other: object) -> bool:
+        rank = self._rank_of(other)
+        return NotImplemented if rank is None else self.rank < rank
+
+    def __le__(self, other: object) -> bool:
+        rank = self._rank_of(other)
+        return NotImplemented if rank is None else self.rank <= rank
+
+    def __gt__(self, other: object) -> bool:
+        rank = self._rank_of(other)
+        return NotImplemented if rank is None else self.rank > rank
+
+    def __ge__(self, other: object) -> bool:
+        rank = self._rank_of(other)
+        return NotImplemented if rank is None else self.rank >= rank
+
+
+_SEVERITY_RANK: dict[str, int] = {"note": 0, "warning": 1, "error": 2}
+
+
+class Scope(StrEnum):
+    """What a rule looks at: one file's lines, one file as a whole, or the change."""
+
+    LINE = "line"
+    FILE = "file"
+    CHANGE = "change"
+
+
+# --- Hit ---------------------------------------------------------------------
+
+
+def _optional_positive(name: str, value: int | None) -> None:
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+        raise ValueError(f"Hit.{name} must be None or an int >= 1, got {value!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class Hit:
+    """One finding location reported by a rule.
+
+    ``line..end_line`` is the span; the engine anchors it to the first changed
+    line inside. ``line=None`` is a file-level hit (``file`` scope only).
+    """
+
+    line: int | None
+    end_line: int | None = None
+    column: int | None = None
+    side: Side = Side.NEW
+    message: str | None = None
+    evidence: str | None = None
+    redact: tuple[tuple[int, int], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "side", Side(self.side))
+        _optional_positive("line", self.line)
+        _optional_positive("end_line", self.end_line)
+        _optional_positive("column", self.column)
+        if self.line is None and (self.end_line is not None or self.column is not None):
+            raise ValueError("a file-level Hit (line=None) has no end_line or column")
+        if self.end_line is not None and self.line is not None and self.end_line < self.line:
+            raise ValueError("Hit.end_line must be >= Hit.line")
+        if not isinstance(self.redact, tuple):
+            raise TypeError("Hit.redact must be a tuple of (start, end) pairs")
+        for span in self.redact:
+            if (
+                not isinstance(span, tuple)
+                or len(span) != 2
+                or not all(isinstance(v, int) and not isinstance(v, bool) for v in span)
+                or not 0 <= span[0] < span[1]
+            ):
+                raise ValueError(f"Hit.redact span needs 0 <= start < end, got {span!r}")
+
+
+# --- Contexts ----------------------------------------------------------------
+
+_T = TypeVar("_T")
+
+ParseError = ValueError | SyntaxError | RecursionError
+"""What a failed ``json``/``toml``/``python_ast`` parse keeps as its error."""
+
+
+def _parse(text: str | None, parser: Callable[[str], _T]) -> tuple[_T | None, ParseError | None]:
+    if text is None:
+        return None, None
+    try:
+        return parser(text), None
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        return None, exc
+
+
+class FileContext:
+    """Read-only view of one changed file handed to ``line`` and ``file`` rules."""
+
+    def __init__(
+        self, change: FileChange, language: str, file_class: str, changeset: Changeset
+    ) -> None:
+        self._change = change
+        self._language = language
+        self._file_class = file_class
+        self._changeset = changeset
+
+    # Plain attributes of the change.
+
+    @property
+    def change(self) -> FileChange:
+        return self._change
+
+    @property
+    def path(self) -> str:
+        return self._change.path
+
+    @property
+    def old_path(self) -> str | None:
+        return self._change.old_path
+
+    @property
+    def language(self) -> str:
+        return self._language
+
+    @property
+    def file_class(self) -> str:
+        return self._file_class
+
+    @property
+    def kind(self) -> FileKind:
+        return self._change.kind
+
+    @property
+    def flags(self) -> frozenset[str]:
+        return self._change.flags
+
+    @property
+    def old_mode(self) -> str | None:
+        return self._change.old_mode
+
+    @property
+    def new_mode(self) -> str | None:
+        return self._change.new_mode
+
+    @property
+    def size(self) -> int | None:
+        """New-side size in bytes (``None`` for a deletion)."""
+        return self._change.new_size
+
+    @property
+    def new_text(self) -> str | None:
+        return self._change.new_text
+
+    @property
+    def old_text(self) -> str | None:
+        return self._change.old_text
+
+    @property
+    def added_lines(self) -> frozenset[int]:
+        return self._change.added_lines
+
+    @property
+    def removed_lines(self) -> frozenset[int]:
+        return self._change.removed_lines
+
+    @property
+    def changeset(self) -> Changeset:
+        return self._changeset
+
+    # Derived, cached helpers.
+
+    @cached_property
+    def lines(self) -> tuple[str, ...]:
+        """New-side lines in Git numbering (``lines[n - 1]`` is line ``n``)."""
+        return git_lines(self._change.new_text)
+
+    @cached_property
+    def old_lines(self) -> tuple[str, ...]:
+        """Old-side lines in Git numbering."""
+        return git_lines(self._change.old_text)
+
+    @cached_property
+    def deletion_points(self) -> frozenset[int]:
+        return deletion_points(self._change.hunks)
+
+    @cached_property
+    def _json(self) -> tuple[object, ParseError | None]:
+        return _parse(self._change.new_text, _json.loads)
+
+    @cached_property
+    def _old_json(self) -> tuple[object, ParseError | None]:
+        return _parse(self._change.old_text, _json.loads)
+
+    @property
+    def json(self) -> object:
+        """Parsed new-side JSON, ``None`` on failure (JSON ``null`` is also ``None``)."""
+        return self._json[0]
+
+    @property
+    def json_error(self) -> ParseError | None:
+        return self._json[1]
+
+    @property
+    def old_json(self) -> object:
+        return self._old_json[0]
+
+    @property
+    def old_json_error(self) -> ParseError | None:
+        return self._old_json[1]
+
+    @cached_property
+    def _toml(self) -> tuple[dict[str, object] | None, ParseError | None]:
+        return _parse(self._change.new_text, tomllib.loads)
+
+    @cached_property
+    def _old_toml(self) -> tuple[dict[str, object] | None, ParseError | None]:
+        return _parse(self._change.old_text, tomllib.loads)
+
+    @property
+    def toml(self) -> dict[str, object] | None:
+        """Parsed new-side TOML, ``None`` on failure (see ``toml_error``)."""
+        return self._toml[0]
+
+    @property
+    def toml_error(self) -> ParseError | None:
+        return self._toml[1]
+
+    @property
+    def old_toml(self) -> dict[str, object] | None:
+        return self._old_toml[0]
+
+    @property
+    def old_toml_error(self) -> ParseError | None:
+        return self._old_toml[1]
+
+    def _ast_parse(self, text: str) -> ast.Module:
+        return ast.parse(text, filename=self.path)
+
+    @cached_property
+    def _python_ast(self) -> tuple[ast.Module | None, ParseError | None]:
+        return _parse(self._change.new_text, self._ast_parse)
+
+    @cached_property
+    def _old_python_ast(self) -> tuple[ast.Module | None, ParseError | None]:
+        return _parse(self._change.old_text, self._ast_parse)
+
+    @property
+    def python_ast(self) -> ast.Module | None:
+        """``ast.parse`` of the new side, ``None`` on failure (see ``python_ast_error``)."""
+        return self._python_ast[0]
+
+    @property
+    def python_ast_error(self) -> ParseError | None:
+        return self._python_ast[1]
+
+    @property
+    def old_python_ast(self) -> ast.Module | None:
+        return self._old_python_ast[0]
+
+    @property
+    def old_python_ast_error(self) -> ParseError | None:
+        return self._old_python_ast[1]
+
+    # Lexer-backed helpers (SPEC 5.5), implemented in A3.
+
+    @property
+    def spans(self) -> tuple[object, ...]:
+        raise NotImplementedError("lexers arrive in A3")
+
+    @property
+    def masked_code(self) -> str:
+        raise NotImplementedError("lexers arrive in A3")
+
+    def comments(self) -> tuple[object, ...]:
+        raise NotImplementedError("lexers arrive in A3")
+
+    def strings(self) -> tuple[object, ...]:
+        raise NotImplementedError("lexers arrive in A3")
+
+    def statements(self) -> tuple[object, ...]:
+        raise NotImplementedError("lexers arrive in A3")
+
+    @property
+    def yaml(self) -> object:
+        raise NotImplementedError("lexers arrive in A3")
+
+
+class ChangeContext:
+    """Read-only view of the whole change handed to ``change`` scope rules."""
+
+    def __init__(self, changeset: Changeset, files: Iterable[FileContext]) -> None:
+        self._changeset = changeset
+        self._files = tuple(files)
+
+    @property
+    def changeset(self) -> Changeset:
+        return self._changeset
+
+    @property
+    def files(self) -> tuple[FileContext, ...]:
+        return self._files
+
+    def files_by_class(self, cls: str) -> tuple[FileContext, ...]:
+        """Contexts of the changed files whose file class is ``cls``, in change order."""
+        return tuple(f for f in self._files if f.file_class == cls)
+
+
+# --- Rule metadata and registry ---------------------------------------------
+
+FileRule = Callable[[FileContext], Iterable[Hit]]
+ChangeRule = Callable[[ChangeContext], Iterable[tuple[str, Hit]]]
+_F = TypeVar("_F", bound=FileRule | ChangeRule)
+
+
+@dataclass(frozen=True, slots=True)
+class RuleMeta:
+    """Validated metadata of one rule."""
+
+    id: str
+    severity: Severity
+    title: str
+    languages: frozenset[str] | None
+    classes: frozenset[str] | None
+    scope: Scope
+    introduced_only: bool
+    rationale: str
+    hint: str
+    tags: frozenset[str]
+    default_enabled: bool
+    non_waivable: bool
+
+    @property
+    def pack(self) -> str:
+        return self.id.split("/", 1)[0]
+
+    @property
+    def name(self) -> str:
+        return self.id.split("/", 1)[1]
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """A registered rule: its metadata and its check function."""
+
+    meta: RuleMeta
+    func: FileRule | ChangeRule
+
+    @property
+    def id(self) -> str:
+        return self.meta.id
+
+
+def _text(name: str, value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"rule {name} must be a non-empty string")
+    return value
+
+
+def _names(name: str, value: Iterable[str] | None, *, allow_none: bool) -> frozenset[str] | None:
+    if value is None:
+        if allow_none:
+            return None
+        raise ValueError(f"rule {name} must not be None")
+    if isinstance(value, str):
+        raise TypeError(f"rule {name} must be a collection of strings, not a string")
+    result = frozenset(value)
+    if any(not isinstance(v, str) or not v for v in result):
+        raise ValueError(f"rule {name} must hold non-empty strings")
+    if allow_none and not result:
+        raise ValueError(f"rule {name} must be None (all) or non-empty")
+    return result
+
+
+def _flag(name: str, value: object) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"rule {name} must be a bool")
+    return value
+
+
+class Registry:
+    """Rules by ID. Registering an ID twice raises ``ValueError``."""
+
+    def __init__(self) -> None:
+        self._rules: dict[str, Rule] = {}
+
+    def register(self, entry: Rule) -> Rule:
+        if entry.id in self._rules:
+            raise ValueError(f"duplicate rule id {entry.id!r}")
+        self._rules[entry.id] = entry
+        return entry
+
+    def get(self, rule_id: str) -> Rule | None:
+        return self._rules.get(rule_id)
+
+    def all(self) -> tuple[Rule, ...]:
+        """Every rule, sorted by ID."""
+        return tuple(self._rules[k] for k in sorted(self._rules))
+
+    def by_pack(self, pack: str) -> tuple[Rule, ...]:
+        """Rules of one pack, sorted by ID."""
+        return tuple(r for r in self.all() if r.meta.pack == pack)
+
+    def __contains__(self, rule_id: object) -> bool:
+        return rule_id in self._rules
+
+    def __len__(self) -> int:
+        return len(self._rules)
+
+    def rule(
+        self,
+        *,
+        id: str,
+        severity: Severity | Literal["error", "warning", "note"],
+        title: str,
+        languages: Iterable[str] | None = None,
+        classes: Iterable[str] | None = None,
+        scope: Scope | Literal["line", "file", "change"] = "line",
+        introduced_only: bool = True,
+        rationale: str,
+        hint: str,
+        tags: Iterable[str] = (),
+        default_enabled: bool = True,
+        non_waivable: bool = False,
+    ) -> Callable[[_F], _F]:
+        """Decorator that validates metadata and registers the function."""
+        if not isinstance(id, str) or not RULE_ID.fullmatch(id):
+            raise ValueError(f"rule id {id!r} must look like '<pack>/<kebab-name>'")
+        meta = RuleMeta(
+            id=id,
+            severity=Severity(severity),
+            title=_text("title", title),
+            languages=_names("languages", languages, allow_none=True),
+            classes=_names("classes", classes, allow_none=True),
+            scope=Scope(scope),
+            introduced_only=_flag("introduced_only", introduced_only),
+            rationale=_text("rationale", rationale),
+            hint=_text("hint", hint),
+            tags=_names("tags", tags, allow_none=False) or frozenset(),
+            default_enabled=_flag("default_enabled", default_enabled),
+            non_waivable=_flag("non_waivable", non_waivable),
+        )
+
+        def decorate(func: _F) -> _F:
+            if not callable(func):
+                raise TypeError(f"rule {id!r} must decorate a function")
+            self.register(Rule(meta=meta, func=func))
+            return func
+
+        return decorate
+
+
+REGISTRY = Registry()
+"""The process-wide registry that rule packs register into."""
+
+rule = REGISTRY.rule
+
+
+# --- Examples ------------------------------------------------------------------
+
+ExpectEntry = tuple[str, int | None, Side]
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """One file of a rule example (``None`` text means the side is absent)."""
+
+    old: str | None = None
+    new: str | None = None
+    old_path: str | None = None
+    mode: str | None = None
+    binary: bool = False
+    size: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.old is None and self.new is None and not self.binary:
+            raise ValueError("an example Change needs old or new text")
+        if self.size is not None and (isinstance(self.size, bool) or self.size < 0):
+            raise ValueError("Change.size must be None or >= 0")
+
+
+@dataclass(frozen=True, slots=True)
+class Example:
+    """A rule example: ``bad`` ones list every expected hit, ``good`` ones none."""
+
+    kind: Literal["bad", "good"]
+    files: Mapping[str, Change]
+    expect: tuple[ExpectEntry, ...] = ()
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("bad", "good"):
+            raise ValueError(f"Example.kind must be 'bad' or 'good', got {self.kind!r}")
+        files = dict(self.files)
+        if not files:
+            raise ValueError("an Example needs at least one file")
+        for path, change in files.items():
+            if not isinstance(path, str) or not path:
+                raise ValueError("Example file paths must be non-empty strings")
+            if not isinstance(change, Change):
+                raise TypeError(f"Example file {path!r} must map to a Change")
+        object.__setattr__(self, "files", MappingProxyType(files))
+        expect: list[ExpectEntry] = []
+        for path, line, side in self.expect:
+            if path not in files:
+                raise ValueError(f"expected hit on {path!r}, which is not an example file")
+            bad_line = isinstance(line, bool) or not isinstance(line, int) or line < 1
+            if line is not None and bad_line:
+                raise ValueError(f"expected line must be None or >= 1, got {line!r}")
+            expect.append((path, line, Side(side)))
+        object.__setattr__(self, "expect", tuple(expect))
+        if self.kind == "bad" and not self.expect:
+            raise ValueError("a bad Example needs at least one expected hit")
+        if self.kind == "good" and self.expect:
+            raise ValueError("a good Example cannot expect hits")
+
+
+# An expectation marker closes a line: "# expect", "// expect", "-- expect" or
+# "<!-- expect -->", preceded by whitespace or alone on the line.
+_MARKER = re.compile(r"(?:^|[ \t]+)(?:(?:#|//|--)[ \t]*expect|<!--[ \t]*expect[ \t]*-->)[ \t]*\Z")
+
+
+def _strip_markers(text: str | None) -> tuple[str | None, tuple[int, ...]]:
+    """Remove end-of-line expect markers; return the text and their line numbers."""
+    if text is None:
+        return None, ()
+    out: list[str] = []
+    marked: list[int] = []
+    for number, part in enumerate(text.split("\n"), start=1):
+        body, cr = (part[:-1], "\r") if part.endswith("\r") else (part, "")
+        match = _MARKER.search(body)
+        if match:
+            body = body[: match.start()]
+            marked.append(number)
+        out.append(body + cr)
+    return "\n".join(out), tuple(marked)
+
+
+def bad(
+    path: str,
+    new: str | None,
+    *,
+    old: str | None = None,
+    expect: Iterable[tuple[str, int | None, Side | str]] | None = None,
+    note: str = "",
+) -> Example:
+    """A bad example for one file, with hits taken from inline expect markers.
+
+    Markers in ``new`` expect new-side hits, markers in ``old`` old-side hits.
+    Pass ``expect=`` instead of markers for file-level or unmarked hits; giving
+    both, or neither, raises ``ValueError``.
+    """
+    new_text, new_marks = _strip_markers(new)
+    old_text, old_marks = _strip_markers(old)
+    found: tuple[ExpectEntry, ...] = tuple((path, n, Side.NEW) for n in new_marks) + tuple(
+        (path, n, Side.OLD) for n in old_marks
+    )
+    if expect is not None:
+        if found:
+            raise ValueError(f"bad example {path!r}: use expect markers or expect=, not both")
+        found = tuple((p, line, Side(side)) for p, line, side in expect)
+    elif not found:
+        raise ValueError(f"bad example {path!r} has no expect marker and no expect=")
+    return Example(
+        kind="bad", files={path: Change(old=old_text, new=new_text)}, expect=found, note=note
+    )
+
+
+def good(path: str, new: str | None, *, old: str | None = None, note: str = "") -> Example:
+    """A good example for one file; an expect marker in it raises ``ValueError``."""
+    if _strip_markers(new)[1] or _strip_markers(old)[1]:
+        raise ValueError(f"good example {path!r} contains an expect marker")
+    return Example(kind="good", files={path: Change(old=old, new=new)}, note=note)

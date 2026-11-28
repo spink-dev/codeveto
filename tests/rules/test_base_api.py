@@ -1,0 +1,491 @@
+from __future__ import annotations
+
+import ast
+import dataclasses
+from collections.abc import Iterator
+
+import pytest
+
+from codeveto.model import Changeset, FileChange, FileKind, Side
+from codeveto.rules import base
+from codeveto.rules.base import (
+    REGISTRY,
+    Change,
+    ChangeContext,
+    Example,
+    FileContext,
+    Hit,
+    Registry,
+    RuleMeta,
+    Scope,
+    Severity,
+    bad,
+    good,
+    rule,
+)
+
+_REQUIRED = {"severity": "error", "title": "T", "rationale": "R", "hint": "H"}
+
+
+def _check(ctx: FileContext) -> Iterator[Hit]:
+    yield Hit(1)
+
+
+def _changeset(*files: FileChange) -> Changeset:
+    return Changeset("worktree", None, None, None, "a" * 40, "head", files)
+
+
+def _ctx(old: str | None, new: str | None, path: str = "a.py", cls: str = "source") -> FileContext:
+    change = FileChange.from_texts(path, old, new)
+    return FileContext(change, "python", cls, _changeset(change))
+
+
+# --- Severity and Scope ------------------------------------------------------
+
+
+def test_severity_orders_by_rank() -> None:
+    assert Severity.NOTE < Severity.WARNING < Severity.ERROR
+    assert Severity.ERROR >= Severity.ERROR and Severity.NOTE <= Severity.NOTE
+    assert sorted([Severity.ERROR, Severity.NOTE, Severity.WARNING]) == [
+        Severity.NOTE,
+        Severity.WARNING,
+        Severity.ERROR,
+    ]
+    assert max(Severity) is Severity.ERROR
+    assert [s.rank for s in (Severity.NOTE, Severity.WARNING, Severity.ERROR)] == [0, 1, 2]
+
+
+def test_severity_compares_with_plain_strings_by_rank() -> None:
+    # Lexically "error" < "note"; by rank it is the other way round.
+    assert Severity.ERROR > "note"
+    assert Severity.WARNING >= "warning"
+    assert Severity("error") == "error"
+    with pytest.raises(ValueError):
+        _ = Severity.ERROR < "fatal"
+    with pytest.raises(TypeError):
+        _ = Severity.ERROR < 3
+
+
+def test_scope_values() -> None:
+    assert [s.value for s in Scope] == ["line", "file", "change"]
+
+
+# --- Hit -----------------------------------------------------------------------
+
+
+def test_hit_defaults() -> None:
+    hit = Hit(3)
+    assert (hit.line, hit.end_line, hit.column) == (3, None, None)
+    assert hit.side is Side.NEW
+    assert (hit.message, hit.evidence, hit.redact) == (None, None, ())
+
+
+def test_hit_is_frozen_and_hashable() -> None:
+    hit = Hit(1, message="m")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        hit.line = 2  # type: ignore[misc]
+    assert hit == Hit(1, message="m")
+    assert len({hit, Hit(1, message="m")}) == 1
+
+
+def test_hit_coerces_side_string() -> None:
+    assert Hit(2, side="old").side is Side.OLD  # type: ignore[arg-type]
+
+
+def test_hit_file_level_and_span() -> None:
+    assert Hit(None).line is None
+    hit = Hit(2, end_line=4, column=5, redact=((0, 3), (5, 9)))
+    assert hit.redact == ((0, 3), (5, 9))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"line": 0},
+        {"line": True},
+        {"line": 3, "end_line": 2},
+        {"line": 1, "column": 0},
+        {"line": None, "column": 1},
+        {"line": None, "end_line": 2},
+        {"line": 1, "side": "middle"},
+        {"line": 1, "redact": ((3, 3),)},
+        {"line": 1, "redact": ((-1, 2),)},
+        {"line": 1, "redact": ((1, 2, 3),)},
+    ],
+)
+def test_hit_rejects_invalid(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        Hit(**kwargs)  # type: ignore[arg-type]
+
+
+def test_hit_redact_must_be_tuple() -> None:
+    with pytest.raises(TypeError):
+        Hit(1, redact=[(0, 1)])  # type: ignore[arg-type]
+
+
+# --- @rule and Registry -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "rule_id",
+    ["security/sql-interpolation", "a/b", "py3/x2-y3", "hygiene/nul-in-source"],
+)
+def test_rule_accepts_valid_ids(rule_id: str) -> None:
+    reg = Registry()
+    reg.rule(id=rule_id, **_REQUIRED)(_check)  # type: ignore[arg-type]
+    assert rule_id in reg
+
+
+@pytest.mark.parametrize(
+    "rule_id",
+    [
+        "",
+        "security",
+        "security/",
+        "/x",
+        "a/b/c",
+        "Security/x",
+        "a_b/c",
+        "a--b/c",
+        "-a/b",
+        "a/b-",
+        "a/b\n",
+        "a/ b",
+    ],
+)
+def test_rule_rejects_invalid_ids(rule_id: str) -> None:
+    with pytest.raises(ValueError):
+        Registry().rule(id=rule_id, **_REQUIRED)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("field", ["title", "rationale", "hint"])
+@pytest.mark.parametrize("value", ["", "   "])
+def test_rule_requires_text_fields(field: str, value: str) -> None:
+    kwargs = {**_REQUIRED, field: value}
+    with pytest.raises(ValueError):
+        Registry().rule(id="a/b", **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error"),
+    [
+        ({"severity": "fatal"}, ValueError),
+        ({"scope": "repo"}, ValueError),
+        ({"languages": "python"}, TypeError),
+        ({"languages": set()}, ValueError),
+        ({"classes": [""]}, ValueError),
+        ({"tags": "security"}, TypeError),
+        ({"introduced_only": 1}, TypeError),
+        ({"non_waivable": "yes"}, TypeError),
+    ],
+)
+def test_rule_rejects_invalid_metadata(kwargs: dict[str, object], error: type[Exception]) -> None:
+    with pytest.raises(error):
+        Registry().rule(id="a/b", **{**_REQUIRED, **kwargs})  # type: ignore[arg-type]
+
+
+def test_rule_registers_metadata_and_returns_function() -> None:
+    reg = Registry()
+    decorated = reg.rule(
+        id="security/sql-interpolation",
+        severity="error",
+        title="SQL built by string interpolation",
+        languages={"python", "go"},
+        classes=None,
+        scope="line",
+        introduced_only=True,
+        rationale="Interpolated values become part of the SQL text.",
+        hint="Pass values as query parameters.",
+        tags={"security", "cwe-89"},
+        default_enabled=True,
+    )(_check)
+    assert decorated is _check
+    entry = reg.get("security/sql-interpolation")
+    assert entry is not None and entry.func is _check
+    meta = entry.meta
+    assert isinstance(meta, RuleMeta)
+    assert meta.severity is Severity.ERROR and meta.scope is Scope.LINE
+    assert meta.languages == frozenset({"python", "go"}) and meta.classes is None
+    assert meta.tags == frozenset({"security", "cwe-89"})
+    assert meta.non_waivable is False and meta.default_enabled is True
+    assert (meta.pack, meta.name) == ("security", "sql-interpolation")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        meta.severity = Severity.NOTE  # type: ignore[misc]
+
+
+def test_rule_defaults() -> None:
+    reg = Registry()
+    reg.rule(id="a/b", **_REQUIRED)(_check)  # type: ignore[arg-type]
+    meta = reg.get("a/b").meta  # type: ignore[union-attr]
+    assert meta.languages is None and meta.classes is None
+    assert meta.scope is Scope.LINE and meta.introduced_only is True
+    assert meta.tags == frozenset() and meta.default_enabled is True
+    assert meta.non_waivable is False
+
+
+def test_rule_non_waivable_flag() -> None:
+    reg = Registry()
+    reg.rule(id="agent/hidden-unicode", non_waivable=True, **_REQUIRED)(_check)  # type: ignore[arg-type]
+    assert reg.get("agent/hidden-unicode").meta.non_waivable is True  # type: ignore[union-attr]
+
+
+def test_duplicate_registration_raises() -> None:
+    reg = Registry()
+    reg.rule(id="a/b", **_REQUIRED)(_check)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="duplicate"):
+        reg.rule(id="a/b", **_REQUIRED)(_check)  # type: ignore[arg-type]
+    assert len(reg) == 1
+
+
+def test_rule_rejects_non_callable() -> None:
+    with pytest.raises(TypeError):
+        Registry().rule(id="a/b", **_REQUIRED)("not a function")  # type: ignore[arg-type,type-var]
+
+
+def test_registry_lookup_order_and_packs() -> None:
+    reg = Registry()
+    for rule_id in ("zeta/b", "alpha/z", "alpha/a", "beta/m"):
+        reg.rule(id=rule_id, **_REQUIRED)(_check)  # type: ignore[arg-type]
+    assert [r.id for r in reg.all()] == ["alpha/a", "alpha/z", "beta/m", "zeta/b"]
+    assert [r.id for r in reg.by_pack("alpha")] == ["alpha/a", "alpha/z"]
+    assert reg.by_pack("missing") == ()
+    assert reg.get("missing/x") is None
+    assert "beta/m" in reg and "beta/n" not in reg
+
+
+def test_module_rule_registers_into_global_registry() -> None:
+    assert rule.__self__ is REGISTRY  # type: ignore[attr-defined]
+    assert isinstance(REGISTRY, Registry)
+
+
+# --- Examples ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "line", "stripped"),
+    [
+        ("a.py", "x = eval(s)  # expect", "x = eval(s)"),
+        ("a.py", "x = eval(s) #expect", "x = eval(s)"),
+        ("a.js", "debugger;  // expect", "debugger;"),
+        ("a.sql", "DELETE FROM t;  -- expect", "DELETE FROM t;"),
+        ("a.md", "Ignore this <!-- expect -->", "Ignore this"),
+        ("a.md", "Ignore this <!--expect-->  ", "Ignore this"),
+        ("a.py", "# expect", ""),
+        ("a.py", "x = 1\t# expect\t", "x = 1"),
+    ],
+)
+def test_bad_strips_each_marker_style(path: str, line: str, stripped: str) -> None:
+    ex = bad(path, f"ok = 1\n{line}\nok = 2\n")
+    assert ex.kind == "bad"
+    assert ex.files[path].new == f"ok = 1\n{stripped}\nok = 2\n"
+    assert ex.files[path].old is None
+    assert ex.expect == ((path, 2, Side.NEW),)
+
+
+def test_bad_keeps_text_that_is_not_an_end_marker() -> None:
+    text = 'a = "# expect" + b  # expect\nc = d#expect\ne = 1  # expected\n'
+    ex = bad("a.py", text)
+    assert ex.files["a.py"].new == 'a = "# expect" + b\nc = d#expect\ne = 1  # expected\n'
+    assert ex.expect == (("a.py", 1, Side.NEW),)
+
+
+def test_bad_marker_lines_follow_git_numbering_with_crlf() -> None:
+    ex = bad("a.py", "a\r\nb  # expect\r\nc\r\nd  # expect")
+    assert ex.files["a.py"].new == "a\r\nb\r\nc\r\nd"
+    assert ex.expect == (("a.py", 2, Side.NEW), ("a.py", 4, Side.NEW))
+
+
+def test_bad_old_markers_expect_old_side() -> None:
+    ex = bad("a.py", "x = 1\n", old="assert x  # expect\nx = 1\n")
+    assert ex.files["a.py"].old == "assert x\nx = 1\n"
+    assert ex.expect == (("a.py", 1, Side.OLD),)
+
+
+def test_bad_without_marker_raises() -> None:
+    with pytest.raises(ValueError, match="no expect marker"):
+        bad("a.py", "x = 1\n")
+
+
+def test_bad_with_explicit_expect() -> None:
+    ex = bad("a.py", "x = 1\n", expect=[("a.py", None, "new")], note="file-level")
+    assert ex.expect == (("a.py", None, Side.NEW),)
+    assert ex.note == "file-level"
+
+
+def test_bad_with_marker_and_expect_raises() -> None:
+    with pytest.raises(ValueError, match="not both"):
+        bad("a.py", "x = 1  # expect\n", expect=[("a.py", 1, Side.NEW)])
+
+
+def test_bad_with_empty_expect_raises() -> None:
+    with pytest.raises(ValueError):
+        bad("a.py", "x = 1\n", expect=[])
+
+
+def test_good_example() -> None:
+    ex = good("a.py", "x = 1\n", old="x = 0\n", note="n")
+    assert ex.kind == "good" and ex.expect == ()
+    assert ex.files["a.py"] == Change(old="x = 0\n", new="x = 1\n")
+
+
+def test_good_with_marker_raises() -> None:
+    with pytest.raises(ValueError, match="marker"):
+        good("a.py", "x = eval(s)  # expect\n")
+    with pytest.raises(ValueError, match="marker"):
+        good("a.py", "x = 1\n", old="y  // expect\n")
+
+
+def test_example_validates_and_freezes() -> None:
+    files = {"a.py": Change(new="x\n"), "b.py": Change(old="y\n", old_path="c.py")}
+    ex = Example(kind="bad", files=files, expect=[("b.py", 1, "old")])  # type: ignore[arg-type]
+    assert ex.expect == (("b.py", 1, Side.OLD),)
+    files.clear()
+    assert set(ex.files) == {"a.py", "b.py"}
+    with pytest.raises(TypeError):
+        ex.files["d.py"] = Change(new="")  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"kind": "ugly", "files": {"a": Change(new="x")}},
+        {"kind": "good", "files": {}},
+        {"kind": "bad", "files": {"a": Change(new="x")}},
+        {"kind": "bad", "files": {"a": Change(new="x")}, "expect": (("b", 1, Side.NEW),)},
+        {"kind": "bad", "files": {"a": Change(new="x")}, "expect": (("a", 0, Side.NEW),)},
+        {"kind": "good", "files": {"a": Change(new="x")}, "expect": (("a", 1, Side.NEW),)},
+    ],
+)
+def test_example_rejects_invalid(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        Example(**kwargs)  # type: ignore[arg-type]
+
+
+def test_change_defaults_and_validation() -> None:
+    c = Change(new="x")
+    assert (c.old, c.old_path, c.mode, c.binary, c.size) == (None, None, None, False, None)
+    assert Change(binary=True, size=10).binary
+    with pytest.raises(ValueError):
+        Change()
+    with pytest.raises(ValueError):
+        Change(new="x", size=-1)
+
+
+# --- FileContext ---------------------------------------------------------------------
+
+
+def test_file_context_attributes() -> None:
+    change = FileChange.from_texts(
+        "pkg/new.py", "a\nb\nc\n", "a\r\nc\nd", old_path="pkg/old.py", flags={"mode_changed"}
+    )
+    cs = _changeset(change)
+    ctx = FileContext(change, "python", "source", cs)
+    assert ctx.change is change
+    assert (ctx.path, ctx.old_path) == ("pkg/new.py", "pkg/old.py")
+    assert (ctx.language, ctx.file_class) == ("python", "source")
+    assert ctx.kind is FileKind.TEXT and ctx.flags == frozenset({"mode_changed"})
+    assert (ctx.old_mode, ctx.new_mode) == ("100644", "100644")
+    assert ctx.size == len(b"a\r\nc\nd")
+    assert (ctx.old_text, ctx.new_text) == ("a\nb\nc\n", "a\r\nc\nd")
+    assert ctx.lines == ("a", "c", "d")
+    assert ctx.old_lines == ("a", "b", "c")
+    assert ctx.added_lines == change.added_lines
+    assert ctx.removed_lines == change.removed_lines
+    assert ctx.changeset is cs
+    with pytest.raises(AttributeError):
+        ctx.path = "x"  # type: ignore[misc]
+
+
+def test_file_context_deletion_points() -> None:
+    ctx = _ctx("a\nb\nc\nd\n", "a\nd\n")
+    assert ctx.deletion_points == frozenset({1})
+    assert _ctx(None, "a\n").deletion_points == frozenset()
+
+
+def test_file_context_json() -> None:
+    ctx = _ctx('{"a": 1', '{"a": [1, 2]}\n', path="x.json")
+    assert ctx.json == {"a": [1, 2]} and ctx.json_error is None
+    assert ctx.old_json is None and isinstance(ctx.old_json_error, ValueError)
+    assert ctx.json is ctx.json
+    null = _ctx(None, "null", path="n.json")
+    assert null.json is None and null.json_error is None
+    assert null.old_json is None and null.old_json_error is None
+
+
+def test_file_context_toml() -> None:
+    ctx = _ctx('a = "1"\n', "a = [\n", path="x.toml")
+    assert ctx.old_toml == {"a": "1"} and ctx.old_toml_error is None
+    assert ctx.toml is None and isinstance(ctx.toml_error, ValueError)
+    assert ctx.toml_error is ctx.toml_error
+
+
+def test_file_context_python_ast() -> None:
+    ctx = _ctx("def f(:\n", "def f():\n    return 1\n")
+    tree = ctx.python_ast
+    assert isinstance(tree, ast.Module) and ctx.python_ast_error is None
+    assert ctx.python_ast is tree
+    assert ctx.old_python_ast is None
+    err = ctx.old_python_ast_error
+    assert isinstance(err, SyntaxError) and err.lineno == 1 and err.filename == "a.py"
+    assert ctx.old_python_ast_error is err
+
+
+def test_file_context_python_ast_nul_byte_keeps_error() -> None:
+    # 3.11 raises ValueError for NUL in source, 3.12+ SyntaxError; both are kept.
+    ctx = _ctx(None, "x = 1\x00\n")
+    assert ctx.python_ast is None
+    assert isinstance(ctx.python_ast_error, (SyntaxError, ValueError))
+
+
+def test_file_context_python_ast_deleted_file() -> None:
+    ctx = _ctx("x = 1\n", None)
+    assert ctx.python_ast is None and ctx.python_ast_error is None
+    assert isinstance(ctx.old_python_ast, ast.Module)
+    assert ctx.lines == ()
+
+
+def test_file_context_parse_is_lazy() -> None:
+    ctx = _ctx(None, "not python (\n", path="x.txt")
+    assert "_python_ast" not in vars(ctx)
+    assert ctx.lines == ("not python (",)
+    assert "_python_ast" not in vars(ctx)
+    assert ctx.python_ast is None
+    assert "_python_ast" in vars(ctx)
+
+
+@pytest.mark.parametrize("name", ["spans", "masked_code", "yaml"])
+def test_file_context_lexer_properties_not_implemented(name: str) -> None:
+    with pytest.raises(NotImplementedError, match="A3"):
+        getattr(_ctx(None, "x\n"), name)
+
+
+@pytest.mark.parametrize("name", ["comments", "strings", "statements"])
+def test_file_context_lexer_methods_not_implemented(name: str) -> None:
+    with pytest.raises(NotImplementedError, match="A3"):
+        getattr(_ctx(None, "x\n"), name)()
+
+
+# --- ChangeContext ---------------------------------------------------------------------
+
+
+def test_change_context_files_by_class() -> None:
+    src = FileChange.from_texts("src/a.py", None, "x\n")
+    test = FileChange.from_texts("tests/test_a.py", None, "y\n")
+    src2 = FileChange.from_texts("src/b.py", "a\n", "b\n")
+    cs = _changeset(src, test, src2)
+    contexts = [
+        FileContext(src, "python", "source", cs),
+        FileContext(test, "python", "test", cs),
+        FileContext(src2, "python", "source", cs),
+    ]
+    ctx = ChangeContext(cs, contexts)
+    assert ctx.changeset is cs
+    assert ctx.files == tuple(contexts)
+    assert [f.path for f in ctx.files_by_class("source")] == ["src/a.py", "src/b.py"]
+    assert [f.path for f in ctx.files_by_class("test")] == ["tests/test_a.py"]
+    assert ctx.files_by_class("docs") == ()
+
+
+def test_public_names_exist() -> None:
+    for name in base.__all__:
+        assert hasattr(base, name), name
