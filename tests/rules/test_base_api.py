@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import subprocess
+import sys
+import warnings
 from collections.abc import Iterator
 
 import pytest
@@ -435,6 +438,72 @@ def test_file_context_python_ast_nul_byte_keeps_error() -> None:
     ctx = _ctx(None, "x = 1\x00\n")
     assert ctx.python_ast is None
     assert isinstance(ctx.python_ast_error, (SyntaxError, ValueError))
+
+
+_INVALID_ESCAPE = 'import re\nPAT = re.compile("\\d+")\nESC = "\\\x1b"\n'
+
+
+def test_file_context_python_ast_ignores_syntax_warnings_as_errors() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ctx = _ctx(None, _INVALID_ESCAPE)
+        assert isinstance(ctx.python_ast, ast.Module)
+        assert ctx.python_ast_error is None
+
+
+def test_file_context_python_ast_writes_nothing_to_stderr() -> None:
+    # pytest records warnings itself, so run outside it to see real stderr.
+    script = (
+        "import ast, sys\n"
+        "from codeveto.model import Changeset, FileChange\n"
+        "from codeveto.rules.base import FileContext\n"
+        "text = sys.stdin.read()\n"
+        "fc = FileChange.from_texts('a.py', text, text)\n"
+        "cs = Changeset('worktree', None, None, None, None, 'head', (fc,))\n"
+        "ctx = FileContext(fc, 'python', 'source', cs)\n"
+        "assert isinstance(ctx.python_ast, ast.Module)\n"
+        "assert isinstance(ctx.old_python_ast, ast.Module)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-W", "default", "-c", script],
+        input=_INVALID_ESCAPE,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stderr == "" and done.stdout == ""
+
+
+_DEEP = 200_000
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "prop"),
+    [
+        ("a.py", "x = " + "-" * _DEEP + "1\n", "python_ast"),
+        ("a.py", "x = " + "(" * _DEEP + ")" * _DEEP + "\n", "python_ast"),
+        ("a.json", "[" * _DEEP + "]" * _DEEP, "json"),
+        ("a.toml", "a = " + "[" * _DEEP + "]" * _DEEP + "\n", "toml"),
+    ],
+)
+def test_file_context_deep_nesting_gives_none_and_caches_error(
+    path: str, text: str, prop: str
+) -> None:
+    ctx = _ctx(None, text, path=path)
+    assert getattr(ctx, prop) is None
+    err = getattr(ctx, f"{prop}_error")
+    assert isinstance(err, (SyntaxError, ValueError, RecursionError, MemoryError))
+    assert getattr(ctx, f"{prop}_error") is err
+    assert f"_{prop}" in vars(ctx)
+
+
+def test_file_context_old_python_ast_error_names_old_path() -> None:
+    change = FileChange.from_texts("new.py", "def f(:\n", "x = 1\n", old_path="old.py")
+    ctx = FileContext(change, "python", "source", _changeset(change))
+    err = ctx.old_python_ast_error
+    assert isinstance(err, SyntaxError) and err.filename == "old.py"
 
 
 def test_file_context_python_ast_deleted_file() -> None:

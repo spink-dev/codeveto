@@ -16,6 +16,7 @@ import ast
 import json as _json
 import re
 import tomllib
+import warnings
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -155,17 +156,34 @@ class Hit:
 
 _T = TypeVar("_T")
 
-ParseError = ValueError | SyntaxError | RecursionError
-"""What a failed ``json``/``toml``/``python_ast`` parse keeps as its error."""
+ParseError = ValueError | SyntaxError | RecursionError | MemoryError
+"""What a failed ``json``/``toml``/``python_ast`` parse keeps as its error.
+
+``MemoryError`` is CPython's "parser stack overflowed" for hostile nesting.
+"""
 
 
 def _parse(text: str | None, parser: Callable[[str], _T]) -> tuple[_T | None, ParseError | None]:
+    # Never raises for bad input, so the cached_property callers cache failures too.
     if text is None:
         return None, None
     try:
         return parser(text), None
-    except (SyntaxError, ValueError, RecursionError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         return None, exc
+
+
+def _python_parser(filename: str) -> Callable[[str], ast.Module]:
+    def parse(text: str) -> ast.Module:
+        # As in legacy: compile-time warnings about the reviewed code (invalid
+        # escapes and the like) must neither become errors under -W error nor
+        # write untrusted source text to stderr.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return ast.parse(text, filename=filename)
+
+    return parse
 
 
 class FileContext:
@@ -308,16 +326,14 @@ class FileContext:
     def old_toml_error(self) -> ParseError | None:
         return self._old_toml[1]
 
-    def _ast_parse(self, text: str) -> ast.Module:
-        return ast.parse(text, filename=self.path)
-
     @cached_property
     def _python_ast(self) -> tuple[ast.Module | None, ParseError | None]:
-        return _parse(self._change.new_text, self._ast_parse)
+        return _parse(self._change.new_text, _python_parser(self.path))
 
     @cached_property
     def _old_python_ast(self) -> tuple[ast.Module | None, ParseError | None]:
-        return _parse(self._change.old_text, self._ast_parse)
+        old_name = self._change.old_path or self._change.path
+        return _parse(self._change.old_text, _python_parser(old_name))
 
     @property
     def python_ast(self) -> ast.Module | None:
