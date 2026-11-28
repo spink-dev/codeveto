@@ -20,7 +20,7 @@ const { label, cwd, exitCode, lines } = Astro.props;
   <div class="term-bar">
     <span>{cwd}</span><span>exit <b>{exitCode}</b></span>
   </div>
-  <pre tabindex="0" role="region" aria-label="Terminal output" data-lenis-prevent><TerminalPlayback client:load lines={lines} exitCode={exitCode} /></pre>
+  <pre tabindex="0" role="region" aria-label="Terminal output" data-lenis-prevent-horizontal><TerminalPlayback client:load lines={lines} exitCode={exitCode} /></pre>
 </figure>
 
 <style>

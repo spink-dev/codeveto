@@ -249,6 +249,15 @@ pre[tabindex]:focus-visible {
   outline-offset: -2px;
 }
 
+/*
+ * Lenis (home page) hands sideways gestures on [data-lenis-prevent-horizontal] scrollers back to
+ * the browser, and its stylesheet contains their overscroll on both axes. These scrollers only
+ * move sideways, so vertical scrolling (touch included) must still reach the page.
+ */
+html.lenis [data-lenis-prevent-horizontal] {
+  overscroll-behavior-y: auto;
+}
+
 /* Utilities */
 
 .vh {
