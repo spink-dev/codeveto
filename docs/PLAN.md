@@ -45,7 +45,7 @@ Merge gate: after each B merge the orchestrator runs the full examples and corpu
 
 **A4a Config and trust model.** `config.py`: sources and precedence, strict schema, repository-config restrictions, non-waivable rules, weakened-config comparison helper used by `agent/reviewer-config-weakened`, inline-ignore policy (SPEC 7.3), globs. Verify: pytest covering every "may not" in SPEC 7.2 and the inline-ignore bypass (an added ignore next to an added `error` still vetoes).
 
-**A4b Report and CLI surface.** `report.py` + `data/report-v1.schema.json`, `schema.py` (subset validator + test that schemas use only supported keywords; cross-check with `jsonschema`), `render/safe.py`, `render/{text,json,agent}.py`, renderer registry, full CLI surface as stubs + working `review`, `rules`, `explain`, `version`, top-level exception → exit 2, deterministic mode. Verify: golden tests with a synthetic report and fake registry (never the live registry), schema validation of real output, sanitizer tests (ANSI, bidi, newline-in-path).
+**A4b Report and CLI surface.** `report.py` + `data/report-v1.schema.json`, `schema.py` (subset validator + test that schemas use only supported keywords; cross-check with `jsonschema`), `render/safe.py`, `render/{text,json,agent}.py`, renderer registry, full CLI surface as stubs + working `review`, `rules`, `explain`, `version`, top-level exception → exit 2, deterministic mode. Verify: golden tests with a synthetic report and fake registry (never the live registry), schema validation of real output, sanitizer tests (ANSI, bidi, newline-in-path). Also add a sample `codeveto review` run on a fixture repository to the `test` job of `.github/workflows/release.yml` (SPEC 11).
 
 ## Phase B: rules (parallel after A3b + A4b; one pack per task, disjoint files)
 
@@ -89,7 +89,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 | C1 | AI layer (SPEC 9) | Heavy |
 | C2 | MCP server, git hooks, agent hook docs (SPEC 10.1–10.3) | Careful |
 | C3 | SARIF and markdown renderers, `publish github\|forgejo`, `init`, `action.yml`, templates, dogfood workflow (SPEC 10.4–10.5) | Careful |
-| C4 | Release workflow and RELEASING.md (SPEC 11), `workflow_dispatch` build-only dry run | Medium |
+| C4 | Release workflow and RELEASING.md (SPEC 11), `workflow_dispatch` build-only dry run (done) | Medium |
 
 C1 tests use a fake provider and recorded fixtures (no network in CI) and follow the `claude-api` skill. C3 mocks the GitHub and Forgejo HTTP APIs; the dogfood workflow installs from a base-revision build (`package: path:`).
 
