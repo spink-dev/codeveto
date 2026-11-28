@@ -1,9 +1,9 @@
 """Shell pack (SPEC 6.1, 6.5): bug patterns in shell scripts.
 
 ``shell/`` owns ``.sh`` files and shebang scripts (SPEC 6.1); workflow
-``run:`` blocks belong to ``ci/``. ``shell/rm-rf-variable`` also reads the
-``RUN`` commands and heredoc bodies of Dockerfiles, whose ``docker/`` pack has
-no rule of its own for them.
+``run:`` blocks belong to ``ci/``. Every rule here also reads the ``RUN``
+commands and heredoc bodies of Dockerfiles (``FileContext.embedded_scripts()``),
+whose ``docker/`` pack has no rules of its own for them.
 
 The rules share a small word splitter (:func:`commands`) that reads shell
 the way the shell does as far as these rules need: simple commands with
@@ -805,20 +805,20 @@ def _check_pipeline(script: Script, pipeline: list[Command]) -> Iterator[Hit]:
     id="shell/curl-pipe-shell",
     severity="error",
     title="Downloaded script piped into a shell",
-    languages={"shell"},
+    languages={"shell", "dockerfile"},
     rationale=(
         '`curl ... | sh`, `bash <(curl ...)` and `sh -c "$(curl ...)"` run whatever the '
         "server returns, unverified. Same policy as `ci/curl-pipe-shell`: a warning for "
         "an `https://` URL, an error over plain `http://` (anyone on the path can swap "
-        "the script), from a variable URL (the source is not reviewable) or into `sudo`."
+        "the script), from a variable URL (the source is not reviewable) or into `sudo`. "
+        "Shell scripts and Dockerfile `RUN` commands and heredocs are read."
     ),
     hint="Download to a file, verify its checksum or signature, then run it.",
     tags={"shell", "security", "supply-chain"},
 )
 def curl_pipe_shell(ctx: FileContext) -> Iterator[Hit]:
     """A ``curl``/``wget`` pipeline ending in a shell, or a shell fed a download."""
-    script = _file_script(ctx)
-    if script is not None:
+    for script in scripts(ctx):
         yield from _scan_pipes(script, 0)
 
 
@@ -829,31 +829,30 @@ def curl_pipe_shell(ctx: FileContext) -> Iterator[Hit]:
     id="shell/eval",
     severity="warning",
     title="eval of text built from variables",
-    languages={"shell"},
+    languages={"shell", "dockerfile"},
     rationale=(
         "`eval` parses its arguments as shell code a second time, so any variable in them "
         'that carries outside input becomes code. `eval "$(tool init)"` with a fixed '
-        "command and no variable is the usual idiom and is not reported."
+        "command and no variable is the usual idiom and is not reported. Shell scripts "
+        "and Dockerfile `RUN` commands and heredocs are read."
     ),
     hint="Call the command directly, use an array for arguments, or printf -v for names.",
     tags={"shell", "security", "cwe-95"},
 )
 def eval_(ctx: FileContext) -> Iterator[Hit]:
     """``eval`` with a parameter expansion among its arguments."""
-    script = _file_script(ctx)
-    if script is None:
-        return
-    for cmd in commands(script.code):
-        _, words = split_command(cmd)
-        words, _ = unwrap(words)
-        if command_name(words) != "eval" or words[0].literal != "eval":
-            continue
-        if any(p.kind == "var" for w in words[1:] for p in w.parts):
-            yield _hit(
-                script,
-                words[0].start,
-                evidence=" ".join(w.raw for w in words)[:300],
-            )
+    for script in scripts(ctx):
+        for cmd in commands(script.code):
+            _, words = split_command(cmd)
+            words, _ = unwrap(words)
+            if command_name(words) != "eval" or words[0].literal != "eval":
+                continue
+            if any(p.kind == "var" for w in words[1:] for p in w.parts):
+                yield _hit(
+                    script,
+                    words[0].start,
+                    evidence=" ".join(w.raw for w in words)[:300],
+                )
 
 
 __all__ = [

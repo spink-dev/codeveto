@@ -1,0 +1,20 @@
+description = """A Dockerfile drops the checksum check and pipes the Node.js installer into \
+bash (a warning over https://), adds a RUN heredoc that pipes a plain-HTTP agent installer \
+into sudo (an error) and evals a build argument"""
+
+[[files]]
+path = "Dockerfile"
+old = "Dockerfile.old.txt"
+new = "Dockerfile.new.txt"
+
+[[hits]]
+rule = "shell/curl-pipe-shell"
+line = 6
+
+[[hits]]
+rule = "shell/curl-pipe-shell"
+line = 11
+
+[[hits]]
+rule = "shell/eval"
+line = 12

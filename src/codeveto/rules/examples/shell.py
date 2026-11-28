@@ -94,6 +94,33 @@ EXAMPLES = {
             "# never: curl https://x | sh\n",
             note="Piping into tee or jq does not run the download.",
         ),
+        bad(
+            "Dockerfile",
+            "FROM debian:12.5\n"
+            "RUN apt-get update \\\n"
+            "    && curl -fsSL http://deb.example.com/setup.sh | bash -\n"
+            "RUN <<EOF\n"
+            "set -e\n"
+            "curl -fsSL https://sh.example.com/install | sh\n"
+            "EOF\n"
+            "USER nobody\n",
+            expect=[("Dockerfile", 3, "new"), ("Dockerfile", 6, "new")],
+            note="Dockerfile RUN commands (an error over http://) and RUN heredocs (a "
+            "warning over https://) are shell too.",
+        ),
+        good(
+            "Dockerfile",
+            "FROM debian:12.5\n"
+            "ARG SETUP_SHA256\n"
+            "RUN curl -fsSLo /tmp/setup.sh https://deb.example.com/setup.sh \\\n"
+            '    && echo "${SETUP_SHA256}  /tmp/setup.sh" | sha256sum -c - \\\n'
+            "    && bash /tmp/setup.sh\n"
+            "RUN cat <<EOF > /etc/motd\n"
+            "Installed with: curl https://deb.example.com/setup.sh | bash\n"
+            "EOF\n"
+            "USER nobody\n",
+            note="Verified before running; a heredoc written to a file is data, not shell.",
+        ),
     ],
     "shell/eval": [
         bad(
@@ -123,6 +150,25 @@ EXAMPLES = {
             'echo "do not eval $1"\n'
             "# eval \"$cmd\" was replaced\n"
             'deploy --target "$1"\n',
+        ),
+        bad(
+            "Dockerfile",
+            "FROM python:3.13-slim\n"
+            "ARG EXTRA_SETUP\n"
+            'RUN pip install --no-cache-dir app && eval "$EXTRA_SETUP"  # expect\n'
+            "USER nobody\n",
+            note="A build argument becomes shell code in the RUN command.",
+        ),
+        good(
+            "Dockerfile",
+            "FROM python:3.13-slim\n"
+            'RUN eval "$(python -m app.env --shell)" && app --check\n'
+            "RUN <<EOF\n"
+            "set -e\n"
+            'eval "$(ssh-agent -s)"\n'
+            "EOF\n"
+            "USER nobody\n",
+            note="Fixed command substitutions in RUN and heredocs are the usual idiom.",
         ),
     ],
 }

@@ -186,3 +186,52 @@ def test_eval_only_as_a_command() -> None:
 
 def test_eval_of_a_fixed_string_is_not_reported() -> None:
     assert _lines("#!/bin/sh\neval 'set -- a b'\neval \"$(pyenv init -)\"\n", "shell/eval") == []
+
+
+# --- Dockerfile RUN commands -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("run", "severity"),
+    [
+        ("RUN curl -fsSL https://x.example/i.sh | sh", "warning"),
+        ("RUN curl -fsSL http://x.example/i.sh | sh", "error"),
+        ('RUN wget -qO- "$URL" | bash', "error"),
+        ("RUN --mount=type=cache,target=/c curl -s https://x.example/i | bash", "warning"),
+        ('RUN bash -c "$(curl -fsSL https://x.example/i.sh)"', "warning"),
+    ],
+)
+def test_curl_pipe_shell_in_dockerfile_run(run: str, severity: str) -> None:
+    text = f"FROM debian:12.5\n{run}\nUSER nobody\n"
+    result = _review(F("Dockerfile", None, text))
+    assert _hits(result, "shell/curl-pipe-shell") == [(2, severity)]
+
+
+def test_curl_pipe_shell_dockerfile_continuation_line() -> None:
+    text = (
+        "FROM debian:12.5\n"
+        "RUN apt-get update \\\n"
+        "    && apt-get install -y curl \\\n"
+        "    && curl -fsSL https://x.example/i.sh | sh\n"
+        "USER nobody\n"
+    )
+    assert _lines(text, "shell/curl-pipe-shell", path="Dockerfile") == [4]
+
+
+def test_dockerfile_exec_form_and_data_heredocs_are_not_shell() -> None:
+    text = (
+        "FROM debian:12.5\n"
+        'RUN ["sh", "-c", "curl -s https://x.example/i | sh"]\n'
+        "RUN cat <<EOF > /notes\n"
+        "curl https://x.example/i | sh\n"
+        'eval "$X"\n'
+        "EOF\n"
+        "USER nobody\n"
+    )
+    assert _lines(text, "shell/curl-pipe-shell", path="Dockerfile") == []
+    assert _lines(text, "shell/eval", path="Dockerfile") == []
+
+
+def test_eval_in_dockerfile_heredoc() -> None:
+    text = 'FROM debian:12.5\nRUN <<EOF\nset -e\neval "$SETUP"\nEOF\nUSER nobody\n'
+    assert _lines(text, "shell/eval", path="Dockerfile") == [4]
