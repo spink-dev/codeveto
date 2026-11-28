@@ -1,0 +1,19 @@
+#import "Uploader.h"
+
+@implementation Uploader
+
+- (void)uploadFile:(NSURL *)fileURL {
+    NSString *status = [NSString stringWithFormat:@"uploading %@", fileURL.lastPathComponent];
+    NSLog(status);
+    [[self.session uploadTaskWithRequest:self.request
+                                fromFile:fileURL
+                       completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error != nil) {
+            NSLog(@"upload failed: %@", error);
+            return;
+        }
+        NSLog(@"uploaded %@", fileURL);
+    }] resume];
+}
+
+@end

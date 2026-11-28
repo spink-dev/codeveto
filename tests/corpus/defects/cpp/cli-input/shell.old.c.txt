@@ -1,0 +1,30 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "shell.h"
+
+static void print_prompt(const struct shell *sh)
+{
+    fprintf(stdout, "%s> ", sh->name);
+    fflush(stdout);
+}
+
+int shell_read(struct shell *sh, char *line, size_t size)
+{
+    print_prompt(sh);
+    if (fgets(line, (int)size, stdin) == NULL)
+        return -1;
+    line[strcspn(line, "\n")] = '\0';
+    return 0;
+}
+
+void shell_reset(struct shell *sh)
+{
+    memset(sh->history, 0, sizeof sh->history);
+    sh->count = 0;
+}
+
+void shell_error(const struct shell *sh, const char *msg)
+{
+    fprintf(stderr, "%s: %s\n", sh->name, msg);
+}

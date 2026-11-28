@@ -1,0 +1,9 @@
+description = "A status string built from a file name is passed to NSLog as its format"
+
+[[files]]
+path = "Sources/Uploader.m"
+new = "Uploader.new.m.txt"
+
+[[hits]]
+rule = "cpp/format-string"
+line = 7

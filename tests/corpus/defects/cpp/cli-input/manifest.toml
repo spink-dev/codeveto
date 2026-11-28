@@ -1,0 +1,22 @@
+description = "A shell reader switches to gets, copies with strcpy, swaps memset arguments and prints an error message as the format"
+
+[[files]]
+path = "src/shell.c"
+old = "shell.old.c.txt"
+new = "shell.new.c.txt"
+
+[[hits]]
+rule = "cpp/gets"
+line = 16
+
+[[hits]]
+rule = "cpp/unsafe-string-function"
+line = 18
+
+[[hits]]
+rule = "cpp/memset-swapped-args"
+line = 24
+
+[[hits]]
+rule = "cpp/format-string"
+line = 30
