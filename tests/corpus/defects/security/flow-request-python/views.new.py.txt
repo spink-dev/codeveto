@@ -1,0 +1,19 @@
+from flask import Flask, redirect, render_template_string, request
+
+from .models import Profile, db
+
+app = Flask(__name__)
+
+
+@app.get("/greet")
+def greet():
+    name = request.args.get("name", "guest")
+    return render_template_string(f"<h1>Hello {name}</h1>")
+
+
+@app.post("/profile")
+def create_profile():
+    profile = Profile(**request.get_json())
+    db.session.add(profile)
+    db.session.commit()
+    return redirect(request.args.get("next", "/"))

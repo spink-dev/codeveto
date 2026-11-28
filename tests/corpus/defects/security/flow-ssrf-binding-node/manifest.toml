@@ -1,0 +1,10 @@
+description = "Only the URL's binding changes to a request value; the unchanged fetch reads it"
+
+[[files]]
+path = "src/routes/status.js"
+old = "proxy.old.js.txt"
+new = "proxy.new.js.txt"
+
+[[hits]]
+rule = "security/ssrf"
+line = 7
