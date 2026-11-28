@@ -2,7 +2,7 @@
 title: Trust model
 description: Why configuration is read at the trust anchor, where the anchor comes from, and what a change can and cannot do to its own review.
 section: Background
-order: 1
+order: 2
 ---
 
 ## The problem
