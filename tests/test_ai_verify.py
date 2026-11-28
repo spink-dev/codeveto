@@ -200,6 +200,11 @@ def test_url_in_text(packet: Packet, text: str) -> None:
         assert reasons(packet, finding(packet, "new", 3, **{field: value})) == ["url_in_text"]
 
 
+def test_urls_hidden_by_format_characters_are_found(packet: Packet) -> None:
+    hidden = "See ht\N{ZERO WIDTH SPACE}tps:\N{SOFT HYPHEN}//example.invalid now."
+    assert reasons(packet, finding(packet, "new", 3, explanation=hidden)) == ["url_in_text"]
+
+
 @pytest.mark.parametrize(
     "text",
     [

@@ -145,9 +145,18 @@ def trivial(text: str) -> bool:
     return True
 
 
+def _without_cf(text: str) -> str:
+    """``text`` without format characters (a URL split by zero-width characters shows)."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _plain(text: str) -> str:
+    """Control and format characters as spaces, whitespace runs collapsed."""
+    return " ".join("".join(" " if unicodedata.category(c) in _UNSAFE else c for c in text).split())
+
+
 def _clean(text: str, secrets: Sequence[str]) -> str:
-    cleaned = "".join(" " if unicodedata.category(c) in _UNSAFE else c for c in text)
-    return (redact.redact_text(" ".join(cleaned.split()), secrets) or "").strip()
+    return (redact.redact_text(_plain(text), secrets) or "").strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,7 +259,8 @@ class Verifier:
             return reject("trivial_anchor", f"{side} line {line} has too little content to cite")
         if normalize_quote(item["quote"]) != normalize_quote(text):
             return reject("quote_mismatch", f"the quote does not match {side} line {line}")
-        if any(_URL.search(v) for v in (title, explanation, suggestion)):
+        prose = (title, explanation, suggestion)
+        if any(_URL.search(v) or _URL.search(_without_cf(v)) for v in prose):
             return reject("url_in_text", "the text contains a URL, link or image")
         category = item["category"]
         key = (packet.path, side, line, category)
