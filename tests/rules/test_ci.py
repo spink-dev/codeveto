@@ -1,0 +1,236 @@
+"""Edge cases of the ci pack beyond its examples."""
+
+from __future__ import annotations
+
+import pytest
+
+from codeveto.embedded import Embedded
+from codeveto.engine import CoverageStatus, DefaultPolicy, EngineResult, review
+from codeveto.model import Changeset, FileChange
+from codeveto.rules import ci, load_rules
+from codeveto.rules.base import Hit
+
+REGISTRY = load_rules()
+WF = ".github/workflows/ci.yml"
+HAS_HIT_SEVERITY = "severity" in Hit.__dataclass_fields__
+
+
+def _review(*files: FileChange) -> EngineResult:
+    changeset = Changeset("range", None, None, None, None, "base", files=files)
+    return review(changeset, registry=REGISTRY, policy=DefaultPolicy(all_rules=True))
+
+
+def _lines(result: EngineResult, rule: str) -> list[int | None]:
+    return sorted((f.line or 0) for f in result.findings if f.rule == rule)
+
+
+def _added(text: str, path: str = WF) -> EngineResult:
+    return _review(FileChange.from_texts(path, None, text))
+
+
+def _script(text: str) -> ci.Script:
+    return ci.Script(Embedded("shell", text, "workflow-run", 1, 1, ((0, 1),)))
+
+
+def _steps(run: str, *, on: str = "push", env: str = "") -> str:
+    body = "\n".join("          " + row for row in run.splitlines())
+    return (
+        f"on: {on}\npermissions:\n  contents: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+        f"{env}    steps:\n      - run: |\n{body}\n"
+    )
+
+
+# --- expressions -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("inner", "refs"),
+    [
+        (" github.event.issue.title ", ["github.event.issue.title"]),
+        (" toJSON(github.event.pull_request.body) ", ["github.event.pull_request.body"]),
+        (" format('{0}!', github.event.comment.body) ", ["github.event.comment.body"]),
+        (" github.event.commits[0].message ", ["github.event.commits.*.message"]),
+        (" github.event.pages[0].page_name ", ["github.event.pages.*.page_name"]),
+        (" gitea.event.issue.body ", ["github.event.issue.body"]),
+        (" github.event.workflow_run.head_commit.author.name ", None),
+        (" github.event.issue.title == 'x' ", []),
+        (" !github.event.issue.body ", []),
+        (" contains(github.event.issue.title, 'bug') ", []),
+        (" github.event.issue.number ", []),
+        (" github.event.pull_request.head.sha ", []),
+        (" toJSON(github.event.issue) ", []),
+    ],
+)
+def test_untrusted_refs(inner: str, refs: list[str] | None) -> None:
+    found = ci.untrusted_refs(inner)
+    if refs is None:
+        assert found == ["github.event.workflow_run.head_commit.author.name"]
+    else:
+        assert found == refs
+
+
+def test_secret_refs_need_text() -> None:
+    assert ci.secret_refs(" secrets.A ") == ["secrets.A"]
+    assert ci.secret_refs(" secrets['B'] ") == ["secrets.B"]
+    assert ci.secret_refs(" github.token ") == ["github.token"]
+    assert ci.secret_refs(" secrets.A != '' ") == []
+
+
+# --- shell helpers ---------------------------------------------------------------------
+
+
+def test_segments_split_on_operators_outside_strings() -> None:
+    script = _script("a 'x | y' && b | c; d >&2 || true\n")
+    names = [ci.command(script, s).name for s in script.segments if ci.command(script, s)]  # type: ignore[union-attr]
+    assert names == ["a", "b", "c", "d", "true"]
+    assert [s.sep for s in script.segments][:4] == ["&&", "|", ";", "||"]
+
+
+def test_var_refs_skip_single_quotes_and_comments() -> None:
+    script = _script("echo \"$A\" '$B' $C  # $D\n")
+    assert [name for _, name in script.var_refs()] == ["A", "C"]
+
+
+@pytest.mark.parametrize(
+    ("text", "strong"),
+    [
+        ("curl -fsSL https://x.example/i.sh | sh\n", False),
+        ("curl -fsSL http://x.example/i.sh | sh\n", True),
+        ('curl -fsSL "$URL" | bash\n', True),
+        ("curl -fsSL https://x.example/i.sh | sudo -E bash -\n", True),
+        ("curl -fsSL https://x.example/i.sh | tee i.sh | sh\n", False),
+        ("bash <(curl -fsSL https://x.example/i.sh)\n", False),
+        ("curl -sSL https://install.python-poetry.org | python3 -\n", False),
+    ],
+)
+def test_curl_pipe_findings(text: str, strong: bool) -> None:
+    found = list(ci.curl_pipe_findings(_script(text)))
+    assert len(found) == 1
+    assert found[0].strong is strong
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "curl -fsS https://x.example/a.json | sh -c 'cat > a.json'\n",
+        "curl -fsS https://x.example/a.json | jq .\n",
+        "echo 'curl https://x.example | sh'\n",
+        "# curl https://x.example | sh\n",
+        "curl -o i.sh https://x.example/i.sh && sh i.sh\n",
+    ],
+)
+def test_curl_pipe_findings_ignore_data_and_text(text: str) -> None:
+    assert list(ci.curl_pipe_findings(_script(text))) == []
+
+
+# --- rules -----------------------------------------------------------------------------
+
+
+def test_script_injection_is_introduced_only() -> None:
+    old = _steps('echo "${{ github.event.issue.title }}"\nmake')
+    new = _steps('echo "${{ github.event.issue.title }}"  \nmake all')
+    result = _review(FileChange.from_texts(WF, old, new))
+    assert _lines(result, "ci/script-injection") == []
+
+
+def test_script_injection_in_composite_action_and_other_shells() -> None:
+    action = (
+        "name: greet\nruns:\n  using: composite\n  steps:\n"
+        "    - run: Write-Host '${{ github.event.issue.body }}'\n      shell: pwsh\n"
+    )
+    assert _lines(_added(action, "greet/action.yml"), "ci/script-injection") == [5]
+
+
+def test_env_file_write_through_job_env_and_heredoc() -> None:
+    env = "    env:\n      MSG: ${{ github.event.head_commit.message }}\n"
+    text = _steps('cat >> "$GITHUB_ENV" <<EOF\nCOMMIT_MSG=$MSG\nEOF', env=env)
+    assert _lines(_added(text), "ci/script-injection") == [12]
+
+
+def test_secret_echo_to_stderr_counts_but_files_do_not() -> None:
+    env = "    env:\n      T: ${{ secrets.T }}\n"
+    text = _steps('echo "$T" >&2\necho "$T" > t.txt\necho "$T" 2>/dev/null', env=env)
+    assert _lines(_added(text), "ci/secret-echo") == [11, 13]
+
+
+def test_unpinned_action_without_ref_and_with_sha256_object_id() -> None:
+    text = (
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout\n"
+        "      - uses: example/act@" + "ab" * 32 + "\n"
+    )
+    assert _lines(_added(text), "ci/unpinned-action") == [6]
+
+
+def test_untrusted_checkout_workflow_run_head() -> None:
+    text = (
+        "on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\n"
+        "jobs:\n  post:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout@v4\n        with:\n"
+        "          ref: ${{ github.event.workflow_run.head_sha }}\n"
+        "      - uses: ./.github/actions/report\n"
+    )
+    result = _added(text)
+    assert _lines(result, "ci/untrusted-checkout") == [11]
+    assert [f.severity for f in result.findings if f.rule == "ci/untrusted-checkout"] == ["error"]
+
+
+@pytest.mark.skipif(not HAS_HIT_SEVERITY, reason="engine without Hit.severity")
+def test_untrusted_checkout_data_only_is_a_warning() -> None:
+    text = (
+        "on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout@v4\n        with:\n"
+        "          ref: refs/pull/${{ github.event.number }}/merge\n"
+        "          path: pr\n"
+        "      - run: echo done\n"
+    )
+    result = _added(text)
+    assert [(f.line, f.severity) for f in result.findings if f.rule == "ci/untrusted-checkout"] == [
+        (8, "warning")
+    ]
+
+
+@pytest.mark.skipif(not HAS_HIT_SEVERITY, reason="engine without Hit.severity")
+def test_curl_pipe_shell_severity_follows_the_case() -> None:
+    text = _steps("curl -fsSL https://x.example/i.sh | sh\ncurl -fsSL http://x.example/i.sh | sh")
+    result = _added(text)
+    got = [(f.line, f.severity) for f in result.findings if f.rule == "ci/curl-pipe-shell"]
+    assert got == [(9, "warning"), (10, "error")]
+
+
+def test_disabled_check_runner_wrappers() -> None:
+    text = _steps("npx eslint . || true\npython -m pytest || :\npnpm run lint:css || exit 0")
+    assert _lines(_added(text), "ci/disabled-check") == [9, 10, 11]
+
+
+def test_default_permissions_new_job_in_covered_workflow() -> None:
+    old = (
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions:\n"
+        "      contents: read\n    steps:\n      - run: make\n"
+    )
+    new = old + "  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make b\n"
+    result = _review(FileChange.from_texts(WF, old, new))
+    assert _lines(result, "ci/default-permissions") == [9]
+
+
+def test_workflow_changed_on_rename_is_file_level() -> None:
+    text = "on: push\njobs: {}\n"
+    change = FileChange.from_texts(
+        ".github/workflows/new.yml", text, text, old_path=".github/workflows/old.yml"
+    )
+    result = _review(change)
+    assert [f.line for f in result.findings if f.rule == "ci/workflow-changed"] == [None]
+
+
+def test_unreadable_yaml_does_not_fail_rules() -> None:
+    text = "on: push\njobs:\n  a:\n    steps:\n      - ? complex\n        : key\n"
+    result = _added(text)
+    assert not [i for i in result.issues if i.kind == "rule-error"]
+    assert result.coverage[0].status is CoverageStatus.PARTIAL
+
+
+def test_git_hooks_paths() -> None:
+    assert ci.is_hook_path(".husky/pre-push")
+    assert ci.is_hook_path("tools/.githooks/commit-msg")
+    assert ci.is_hook_path("lefthook.yml")
+    assert not ci.is_hook_path("src/husky/main.py")
