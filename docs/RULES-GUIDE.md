@@ -105,7 +105,8 @@ becomes `partial` with that reason. Never put file text in the reason.
 the real line: report `column=text.column(match.start())`, and check
 `text.at_line_start` / `text.at_line_end` before treating `^`, `$` or
 `startswith` as the line's own ends, since a window of a long line starts
-and ends mid-line. Windows overlap by 256 characters; the engine keeps one
+and ends mid-line. Windows overlap by 2,000 characters (half a window), so a
+match up to that length lies whole in one window; the engine keeps one
 finding per rule and line, so a match in an overlap counts once.
 
 Never run a regex over `new_text` as a whole. Regexes run on one line or one
