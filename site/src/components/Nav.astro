@@ -1,0 +1,69 @@
+---
+import Brand from './Brand.astro';
+import Button from './Button.astro';
+import { GITHUB_URL } from '../config';
+
+const links = [
+  { label: 'Docs', href: '/docs/' },
+  { label: 'Rules', href: '/rules/' },
+  { label: 'Changelog', href: '/changelog/' },
+  { label: 'GitHub', href: GITHUB_URL },
+];
+---
+
+<header class="nav">
+  <div class="wrap nav-row">
+    <Brand />
+    <nav class="links" aria-label="Primary">
+      {links.map((l) => <a href={l.href}>{l.label}</a>)}
+    </nav>
+    <Button href="/#install" size="sm" class="nav-install">Install</Button>
+  </div>
+</header>
+
+<style>
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: color-mix(in srgb, var(--bg) 86%, transparent);
+    backdrop-filter: saturate(1.4) blur(10px);
+    -webkit-backdrop-filter: saturate(1.4) blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .nav-row {
+    height: 60px;
+    display: flex;
+    align-items: center;
+    gap: 32px;
+  }
+
+  .links {
+    display: flex;
+    gap: 28px;
+    font-size: 0.9375rem;
+    color: var(--ink-2);
+    margin-left: auto;
+  }
+
+  .links a {
+    transition: color var(--duration-hover) ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .links a:hover {
+      color: var(--ink);
+    }
+  }
+
+  @media (max-width: 1000px) {
+    .links {
+      display: none;
+    }
+
+    .nav-row :global(.nav-install) {
+      margin-left: auto;
+    }
+  }
+</style>

@@ -1,0 +1,69 @@
+---
+/**
+ * Filled button. Renders a link when `href` is given, otherwise a <button>.
+ * Hover dims to .86 opacity (fine pointers only); press scales to .97 over 150ms.
+ */
+import type { HTMLAttributes } from 'astro/types';
+
+type Props = {
+  href?: string;
+  size?: 'md' | 'sm';
+  type?: 'button' | 'submit';
+  class?: string;
+} & Omit<HTMLAttributes<'a'>, 'href' | 'class' | 'type'>;
+
+const { href, size = 'md', type = 'button', class: className, ...rest } = Astro.props;
+const classes = ['btn', 'btn-primary', size === 'sm' && 'btn-sm', className];
+---
+
+{
+  href ? (
+    <a class:list={classes} href={href} {...rest}>
+      <slot />
+    </a>
+  ) : (
+    <button class:list={classes} type={type} {...(rest as HTMLAttributes<'button'>)}>
+      <slot />
+    </button>
+  )
+}
+
+<style>
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 16px;
+    border-radius: var(--radius-md);
+    font: 500 0.9375rem/1 var(--font-sans);
+    border: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      transform var(--duration-press) ease-out,
+      opacity var(--duration-hover) ease;
+  }
+
+  .btn:active {
+    transform: scale(0.97);
+  }
+
+  .btn-primary {
+    background: var(--btn);
+    color: var(--btn-ink);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .btn-primary:hover {
+      opacity: 0.86;
+    }
+  }
+
+  .btn-sm {
+    height: 34px;
+    padding: 0 13px;
+    font-size: 0.875rem;
+  }
+</style>

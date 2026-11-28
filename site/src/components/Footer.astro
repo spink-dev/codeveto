@@ -1,0 +1,47 @@
+---
+import Brand from './Brand.astro';
+import ThemeToggle from './ThemeToggle.astro';
+import { GITHUB_URL, PYPI_URL } from '../config';
+
+const links = [
+  { label: 'Docs', href: '/docs/' },
+  { label: 'Rules', href: '/rules/' },
+  { label: 'Changelog', href: '/changelog/' },
+  { label: 'PyPI', href: PYPI_URL },
+  { label: 'GitHub', href: GITHUB_URL },
+];
+---
+
+<footer class="footer">
+  <div class="wrap foot">
+    <Brand size={18} />
+    <span>MIT license</span>
+    <nav aria-label="Footer">
+      {links.map((l) => <a href={l.href}>{l.label}</a>)}
+    </nav>
+    <ThemeToggle />
+  </div>
+</footer>
+
+<style>
+  .footer {
+    border-top: 1px solid var(--line);
+    padding: 32px 0 48px;
+    color: var(--ink-3);
+    font-size: 0.875rem;
+  }
+
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 28px;
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 22px;
+    margin-left: auto;
+  }
+</style>

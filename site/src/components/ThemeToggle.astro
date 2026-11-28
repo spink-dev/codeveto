@@ -1,0 +1,110 @@
+---
+/**
+ * Light / System / Dark segmented control. "System" removes the stored choice so the
+ * page follows prefers-color-scheme again. The pre-paint script in Base.astro applies
+ * a stored choice before first render; this script only keeps the buttons in sync.
+ */
+const options = [
+  { value: 'light', label: 'Light' },
+  { value: 'system', label: 'System' },
+  { value: 'dark', label: 'Dark' },
+] as const;
+---
+
+<div class="theme-toggle" role="group" aria-label="Colour theme" data-theme-toggle>
+  {
+    options.map((o) => (
+      <button type="button" data-value={o.value} aria-pressed={o.value === 'system' ? 'true' : 'false'}>
+        {o.label}
+      </button>
+    ))
+  }
+</div>
+
+<script>
+  const KEY = 'codeveto-theme';
+  type Choice = 'light' | 'system' | 'dark';
+
+  function read(): Choice {
+    try {
+      const v = localStorage.getItem(KEY);
+      return v === 'light' || v === 'dark' ? v : 'system';
+    } catch {
+      return 'system';
+    }
+  }
+
+  function apply(choice: Choice) {
+    const root = document.documentElement;
+    // Suppress transitions for one frame so colours swap at once.
+    root.classList.add('theme-switching');
+    if (choice === 'system') delete root.dataset.theme;
+    else root.dataset.theme = choice;
+    try {
+      if (choice === 'system') localStorage.removeItem(KEY);
+      else localStorage.setItem(KEY, choice);
+    } catch {
+      /* storage blocked: the choice still applies for this page view */
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
+  }
+
+  function sync(group: Element, choice: Choice) {
+    group.querySelectorAll<HTMLButtonElement>('button[data-value]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.value === choice));
+    });
+  }
+
+  document.querySelectorAll('[data-theme-toggle]').forEach((group) => {
+    sync(group, read());
+    group.addEventListener('click', (event) => {
+      const button = (event.target as Element).closest<HTMLButtonElement>('button[data-value]');
+      if (!button) return;
+      const choice = button.dataset.value as Choice;
+      apply(choice);
+      document.querySelectorAll('[data-theme-toggle]').forEach((g) => sync(g, choice));
+    });
+  });
+</script>
+
+<style>
+  .theme-toggle {
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
+    background: var(--bg);
+    border: 1px solid var(--line-2);
+    border-radius: 10px;
+    font: 500 0.8125rem/1 var(--font-sans);
+  }
+
+  button {
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    padding: 8px 12px;
+    border-radius: 7px;
+    cursor: pointer;
+    font: inherit;
+    touch-action: manipulation;
+    transition:
+      color var(--duration-hover) ease,
+      background-color var(--duration-hover) ease,
+      transform var(--duration-press) ease-out;
+  }
+
+  button:active {
+    transform: scale(0.97);
+  }
+
+  button[aria-pressed='true'] {
+    background: var(--bg-2);
+    color: var(--ink);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    button:hover {
+      color: var(--ink);
+    }
+  }
+</style>

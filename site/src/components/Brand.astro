@@ -1,0 +1,28 @@
+---
+/** The veto mark plus the wordmark, linking home. */
+interface Props {
+  /** Mark size in px: 22 in the nav, 18 in the footer. */
+  size?: number;
+}
+
+const { size = 22 } = Astro.props;
+---
+
+<a class="brand" href="/">
+  <svg width={size} height={size} viewBox="0 0 22 22" aria-hidden="true">
+    <rect width="22" height="22" rx="6" fill="var(--veto)"></rect>
+    <rect x="5" y="9.5" width="12" height="3" rx="1.5" fill="#fff"></rect>
+  </svg>codeveto
+</a>
+
+<style>
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    font-size: 1.0625rem;
+    letter-spacing: -0.01em;
+    flex-shrink: 0;
+  }
+</style>
