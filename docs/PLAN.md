@@ -183,7 +183,7 @@ Self-audit against SECURITY.md's threat model, differential fuzzing of the text 
 | G10d | agent pack bypasses | Careful | G6, G7 | done |
 | G10e | agent-config class covers the agent pack's instruction and tool-config paths | Medium | G10d | done |
 | G11 | Coverage gaps in security-critical modules (`tests/test_<module>_gaps.py`) | Medium | G1–G5 | done |
-| G12 | Precision and performance pass on phase G (`docs/precision.md`) | Careful | G8–G10 | running |
+| G12 | Precision and performance pass on phase G (`docs/precision.md`) | Careful | G8–G10 | done |
 
 Research and probe outputs were working files in the orchestrator's scratchpad; their decisions are recorded in the catalogue below, in SPEC and in `docs/precision.md`. Left open for phase F owners: C digit separators before C23 and Swift regex literals against a custom `/` operator (lexer readings that depend on compiler mode).
 

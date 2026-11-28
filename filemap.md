@@ -81,7 +81,7 @@
 - `tests/test_engine_hardening.py` — engine hardening regressions: long-line window edges, moved-block pairing, unread code in binaries, image names, renames into another language or class, inline-ignore widening and anchor hits, redaction
 - `tests/test_<module>_gaps.py` — coverage-gap tests for the core modules (git, worktree, anchor, config, globoverlap, engine, schema, cli_review, render, render_markdown, publish_action, publish_event, publish_forge, mcp, hooks, prepush, ai_packets): fail-closed paths no other test reached
 - `tests/rules/test_<pack>.py` — per-pack edge-case tests (python, tests, …)
-- `tests/rules/test_<pack>_hardening.py`, `tests/rules/test_security_inject.py`, `tests/rules/test_security_config.py`, `tests/rules/test_sql_access.py` — phase G recall, false-positive and new-rule tests per pack, driven by the bypass probe
+- `tests/rules/test_<pack>_hardening.py`, `tests/rules/test_security_inject.py`, `tests/rules/test_security_config.py`, `tests/rules/test_security_flow.py`, `tests/rules/test_sql_access.py` — phase G recall, false-positive and new-rule tests per pack, driven by the bypass probe
 - `tests/rules/test_examples.py`, `tests/rules/test_corpus.py`, `tests/rules/test_reference_rules.py`, `tests/rules/test_regex_bounds.py` — example harness, corpus runner, reference rule edge cases, nested-quantifier check
 - `tests/corpus/` — clean seed sets per language and defect cases per pack; manifest format in `tests/corpus/README.md` (excluded from pytest collection)
 - `tests/reportdata.py` — fake registry, synthetic changeset and the SPEC example report for report and renderer tests
