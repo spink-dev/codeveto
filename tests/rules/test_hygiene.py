@@ -114,6 +114,51 @@ def test_image_binary_is_silent_but_checked() -> None:
     assert result.coverage[0].status is CoverageStatus.CHECKED
 
 
+@pytest.mark.parametrize("path", ["web/shell.jsp", "web/logo", "templates/page.erb.txt"])
+def test_image_magic_under_a_non_image_name_is_not_silent(path: str) -> None:
+    # A GIF header in front of a server page made the page pass as a silent image.
+    result = _review(_binary(path, flags=frozenset({"image:gif"})))
+    found = [f for f in result.findings if f.rule == "hygiene/binary-file"]
+    assert [(f.severity, f.message) for f in found] == [("note", "Binary file was not reviewed")]
+
+
+def _renamed_binary(old_path: str, path: str, flags: frozenset[str] = frozenset()) -> FileChange:
+    return FileChange(
+        path=path,
+        old_path=old_path,
+        status=FileStatus.RENAMED,
+        kind=FileKind.BINARY,
+        old_mode="100644",
+        new_mode="100644",
+        old_text=None,
+        new_text=None,
+        old_size=10,
+        new_size=10,
+        similarity=100,
+        flags=flags,
+    )
+
+
+@pytest.mark.parametrize(
+    ("old_path", "path", "flags", "expected"),
+    [
+        ("assets/logo.png", "web/logo.jsp", frozenset({"image:gif"}), ["note"]),
+        ("data/blob.bin", "lib/libx.so", frozenset(), ["error"]),
+        ("data/blob.bin", "dist/blob.zip", frozenset(), ["warning"]),
+        ("assets/logo.png", "static/logo.PNG", frozenset({"image:png"}), []),
+        ("lib/libx.so", "lib/libx.so.1", frozenset(), []),
+        ("dist/site.tgz", "data/site.bin", frozenset(), []),
+    ],
+    ids=["image-to-page", "blob-to-library", "blob-to-archive", "image", "library", "downgrade"],
+)
+def test_a_pure_rename_is_silent_unless_its_new_name_is_more_severe(
+    old_path: str, path: str, flags: frozenset[str], expected: list[str]
+) -> None:
+    result = _review(_renamed_binary(old_path, path, flags))
+    found = [f.severity for f in result.findings if f.rule == "hygiene/binary-file"]
+    assert found == expected
+
+
 def test_lfs_pointer_is_a_note() -> None:
     change = FileChange(
         path="assets/video.mp4",

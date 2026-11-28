@@ -122,7 +122,7 @@ from enum import StrEnum
 from types import FrameType
 from typing import Literal, Protocol
 
-from codeveto import languages, redact
+from codeveto import images, languages, redact
 from codeveto.git import FLAG_IMAGE_PREFIX, FLAG_INVALID_PATH, FLAG_MODE_CHANGE, SKIPPED_PREFIX
 from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Hunk, Side, git_lines
 from codeveto.rules.base import (
@@ -214,14 +214,6 @@ _UNREAD_CODE_KINDS: dict[FileKind, str] = {
     FileKind.BINARY: "binary content of a {} file was not reviewed",
     FileKind.LFS_POINTER: "{} file stored in Git LFS was not reviewed",
 }
-_IMAGE_EXTENSIONS = frozenset(
-    # Formats intake recognizes by magic bytes (git.image_format), plus the
-    # TIFF-based camera raw formats that share TIFF's magic.
-    """
-    png apng jpg jpeg jpe jfif pjpeg pjp gif webp ico bmp dib tif tiff avif avifs
-    heic heics heif heifs hif dng cr2 nef nrw arw srf sr2 orf pef rw2
-    """.split()  # noqa: SIM905
-)
 _SUPPRESSION_RULE = "agent/suppression-added"
 _EXECUTABLE = "100755"
 _ALARM_REPEAT_S = 0.05
@@ -481,16 +473,11 @@ def _is_pure_rename(change: FileChange) -> bool:
     return change.similarity == 100
 
 
-def _has_image_name(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return "." in name.lstrip(".") and name.rsplit(".", 1)[-1].lower() in _IMAGE_EXTENSIONS
-
-
 def _is_benign_image(change: FileChange) -> bool:
     return (
         change.kind is FileKind.BINARY
         and any(f.startswith(FLAG_IMAGE_PREFIX) for f in change.flags)
-        and _has_image_name(change.path)
+        and images.has_image_name(change.path)
         and change.status in (FileStatus.ADDED, FileStatus.MODIFIED, FileStatus.RENAMED)
         and change.new_mode != _EXECUTABLE
         and FLAG_MODE_CHANGE not in change.flags
