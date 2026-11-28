@@ -1,0 +1,17 @@
+description = "A new storage backend ships with todo!(), dbg!() and an unwrap on configuration"
+
+[[files]]
+path = "src/storage/s3.rs"
+new = "s3.new.rs.txt"
+
+[[hits]]
+rule = "rust/unwrap"
+line = 12
+
+[[hits]]
+rule = "rust/dbg-macro"
+line = 20
+
+[[hits]]
+rule = "rust/todo-macro"
+line = 24

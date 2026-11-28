@@ -1,0 +1,38 @@
+//! S3 storage backend.
+
+use crate::{Backend, Error, Object};
+
+pub struct S3 {
+    client: Client,
+    bucket: String,
+}
+
+impl S3 {
+    pub fn from_env() -> S3 {
+        let bucket = std::env::var("S3_BUCKET").unwrap();
+        S3 { client: Client::default(), bucket }
+    }
+}
+
+impl Backend for S3 {
+    fn get(&self, key: &str) -> Result<Object, Error> {
+        let resp = self.client.get(&self.bucket, key).map_err(Error::from)?;
+        Ok(Object::new(dbg!(resp.body)))
+    }
+
+    fn delete(&self, _key: &str) -> Result<(), Error> {
+        todo!("delete objects")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_bucket_from_env() {
+        std::env::set_var("S3_BUCKET", "b");
+        assert_eq!(S3::from_env().bucket, "b");
+        S3::from_env().get("k").unwrap();
+    }
+}
