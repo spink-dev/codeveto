@@ -6,9 +6,12 @@ them here instead:
 
 - workflow ``run:`` values (``jobs.<id>.steps[*]`` and a composite action's
   ``runs.steps[*]``). The language comes from the step's ``shell:``, else
-  ``defaults.run.shell`` of the job, else of the workflow: ``bash``/``sh`` (and
-  no shell at all) are ``shell``, ``python`` is ``python``, anything else
-  (``pwsh``, ``cmd``, a custom command) is ``text``. Aliases and ``<<``
+  ``defaults.run.shell`` of the job, else of the workflow: ``bash``/``sh`` are
+  ``shell``, ``python`` is ``python``, ``pwsh``/``powershell`` are
+  ``powershell``, anything else (``cmd``, a custom command) is ``text``.
+  Without any shell the runner's default applies: PowerShell for a job whose
+  literal ``runs-on`` names Windows (``windows-latest``, a ``windows`` label),
+  else ``shell`` (also when ``runs-on`` is an expression). Aliases and ``<<``
   merge keys are followed, as runners expand them.
 - Dockerfile ``RUN`` commands in shell form, with line continuations
   removed as Docker removes them (escape directive honoured, blank and comment
@@ -76,18 +79,44 @@ def _program(command: str) -> str:
     return words[0].replace("\\", "/").rsplit("/", 1)[-1].lower() if words else ""
 
 
-def _shell_language(shell: str | None) -> str:
+def _shell_language(shell: str | None, *, windows: bool = False) -> str:
     if shell is None:
-        return "shell"
+        return "powershell" if windows else "shell"
     program = _program(shell).removesuffix(".exe")
     if program in ("bash", "sh"):
         return "shell"
     if program.rstrip("0123456789.") == "python":
         return "python"
+    if program in ("pwsh", "powershell"):
+        return "powershell"
     return "text"
 
 
-def _steps(nodes: Resolver, steps: YamlNode | None, shell: str | None, out: list[Embedded]) -> None:
+def _windows(nodes: Resolver, job: YamlMap) -> bool:
+    """Does the job's literal ``runs-on`` name a Windows runner?
+
+    GitHub-hosted ``windows-*`` labels, or a self-hosted ``windows`` label; a
+    label written as an expression decides nothing.
+    """
+    runs_on = nodes.deref(nodes.get(job, "runs-on"))
+    group = nodes.map(runs_on)
+    if group is not None:
+        runs_on = nodes.deref(nodes.get(group, "labels"))
+    items = runs_on.items if isinstance(runs_on, YamlSeq) else (runs_on,)
+    labels = [s.value.strip().lower() for s in map(nodes.scalar, items) if s is not None]
+    if not labels or any("${{" in label for label in labels):
+        return False
+    return any(label == "windows" or label.startswith("windows-") for label in labels)
+
+
+def _steps(
+    nodes: Resolver,
+    steps: YamlNode | None,
+    shell: str | None,
+    out: list[Embedded],
+    *,
+    windows: bool = False,
+) -> None:
     seq = nodes.deref(steps)
     if not isinstance(seq, YamlSeq):
         return
@@ -103,7 +132,7 @@ def _steps(nodes: Resolver, steps: YamlNode | None, shell: str | None, out: list
         line_map = run.line_map or ((0, run.start_line),)
         out.append(
             Embedded(
-                language=_shell_language(chosen),
+                language=_shell_language(chosen, windows=windows),
                 text=run.value,
                 source="workflow-run",
                 start_line=line_map[0][1],
@@ -134,7 +163,9 @@ def workflow_scripts(result: YamlResult | None) -> tuple[Embedded, ...]:
             for entry in jobs.entries:
                 job = nodes.map(entry.value)
                 if job is not None:
-                    _steps(nodes, nodes.get(job, "steps"), _default_shell(nodes, job, top), out)
+                    shell = _default_shell(nodes, job, top)
+                    steps = nodes.get(job, "steps")
+                    _steps(nodes, steps, shell, out, windows=_windows(nodes, job))
         runs = nodes.map(nodes.get(root, "runs"))
         if runs is not None:
             _steps(nodes, nodes.get(runs, "steps"), top, out)
