@@ -1,0 +1,7 @@
+name: shop
+channels:
+  - conda-forge
+  - https://conda.anaconda.org/bioconda
+dependencies:
+  - python=3.12
+  - numpy
