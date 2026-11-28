@@ -453,6 +453,13 @@ EXAMPLES = {
             f'REMOTE = "https://ci:{PASSWORD_2}@git.acme.io/platform/api.git"  # expect\n',
             note="In test files a hit is only a warning.",
         ),
+        bad(
+            "lib/Acme/Mirror.pm",
+            "package Acme::Mirror;\n\n=head1 SYNOPSIS\n\n"
+            f"  Acme::Mirror->new('https://deploy:{PASSWORD_2}@git.acme.io/api.git');  # expect\n"
+            "\n=cut\n\n1;\n",
+            note="In a documentation comment (Perl POD, Javadoc) a hit is only a warning.",
+        ),
         good(
             "docker-compose.yml",
             "services:\n"

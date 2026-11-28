@@ -378,6 +378,20 @@ def test_url_credentials_in_tests_and_docs_are_warnings() -> None:
         assert [f.severity for f in _secret_findings(result)] == [severity], path
 
 
+def test_url_credentials_in_documentation_comments_are_warnings() -> None:
+    url = f"https://deploy:{ex.PASSWORD_2}@git.acme.io/x.git"
+    for path, text, severity in (
+        ("lib/Acme/Git.pm", f"=head2 clone\n\n  Acme::Git->clone('{url}');\n\n=cut\n", "warning"),
+        ("src/Git.java", f"/**\n * Example: {url}\n */\nclass Git {{}}\n", "warning"),
+        ("src/Git.java", f"// fallback: {url}\nclass Git {{}}\n", "error"),
+        ("lib/Acme/Git.pm", f"my $url = '{url}';\n", "error"),
+    ):
+        found = [
+            f for f in _secret_findings(_added(path, text)) if f.rule.endswith("url-credentials")
+        ]
+        assert [f.severity.value for f in found] == [severity], (path, text)
+
+
 # --- .env and credential files --------------------------------------------------------
 
 
