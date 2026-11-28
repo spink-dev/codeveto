@@ -478,7 +478,6 @@ def test_line_breaks_and_blank_marks_in_code_are_errors(path: str, text: str) ->
     [
         ("app/x.py", f"s = '''a{CR}b'''\n"),
         ("src/x.js", f"const s = 'a{LS}b';\n"),
-        ("README.md", f"hello{CR}world\n"),
         ("app/x.py", f"x = 'a{KHMER_AQ}'\n"),
     ],
 )
@@ -491,6 +490,8 @@ def test_line_breaks_in_strings_and_prose_are_warnings(path: str, text: str) -> 
     [
         ("app/x.py", "x = 1\r\r\ny = 2\r\n"),
         ("app/x.py", "x = 1\r\n"),
+        ("README.md", f"hello{CR}world\n"),
+        ("data/vector.txt", f"a{CR}b{LS}c\n"),
         # a combining grapheme joiner between Hebrew points keeps their order
         ("app/x.py", "# " + chr(0x05E9) + chr(0x05B8) + CGJ + chr(0x05B4) + "\n"),
     ],

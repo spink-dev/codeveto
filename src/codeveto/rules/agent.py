@@ -1523,14 +1523,16 @@ def _hidden_chars(
         cp = ord(ch)
         if cp in _LINE_BREAKS:
             run = 0
+            if not (code_language or ctx.language == "yaml"):
+                continue  # data and prose: nothing reads it as a line break of code
             offset = line_start + window.offset + i
             rest = text[offset + 1 : line_end]
             if rest.strip(" \t\r\u2028\u2029"):  # text follows on the same Git line
                 name = "lone carriage return" if cp == 0x0D else f"line separator U+{cp:04X}"
-                if (code_language or ctx.language == "yaml") and not containers.in_string(offset):
-                    found.append((i, Severity.ERROR, f"{name} inside a line"))
-                else:
+                if containers.in_string(offset):
                     found.append((i, WARNING, f"{name} inside a line"))
+                else:
+                    found.append((i, Severity.ERROR, f"{name} inside a line"))
             continue
         if cp < 0xAD:
             run = 0
@@ -1608,7 +1610,7 @@ def _hidden_chars(
         "same line, in the code or a comment of a programming language or YAML (Git keeps it "
         "inside the line, many compilers end the line there, and viewers hide it). Warnings: "
         "other invisible characters (zero-width space, joiners, direction marks) and those "
-        "line breaks in string literals and other files. Emoji ZWJ "
+        "line breaks in string literals. Emoji ZWJ "
         "sequences, joiners inside words of scripts that use them, direction marks and "
         "closed isolates in right-to-left text, and a leading byte order mark are not "
         "reported."
