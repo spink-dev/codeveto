@@ -1,0 +1,28 @@
+# The website's terminal demo (site/src/data/demo.json).
+#
+# scripts/site_data.py commits base/ on the base branch and head/ on top of it, in a
+# temporary repository with the identity and dates below, runs the real CLI with
+# `command` (plus --format and --color flags) and turns its output into demo.json.
+# head/ holds the deliberate defects; .codeveto.toml ignores it.
+
+# The figure's accessible name and the path shown in the terminal's title bar.
+label = "Example: codeveto review output for a pull request"
+cwd = "~/acme/api"
+
+# What the terminal shows as typed; the script runs exactly this, without the
+# leading "codeveto", as `python -m codeveto <args>`.
+command = "codeveto review --base main"
+
+[identity]
+name = "Acme Developer"
+email = "dev@acme.example"
+
+[base]
+branch = "main"
+message = "Add the user export endpoint"
+date = "2026-11-02T09:14:00+00:00"
+
+[head]
+branch = "agent/export-preview"
+message = "Return every user column and deploy previews for pull requests"
+date = "2026-11-03T16:41:00+00:00"
