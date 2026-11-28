@@ -137,6 +137,13 @@ IR = "deps/insecure-registry"
             [(4, "warning")],
         ),
         (".github/workflows/ci.yml", "env:\n  GOPROXY: https://proxy.golang.org,direct\n", []),
+        # Cloud Build: each entry of the env list is one quoted NAME=value string
+        ("cloudbuild.yaml", "steps:\n  - env: ['GOPROXY=https://proxy.golang.org']\n", []),
+        (
+            "cloudbuild.yaml",
+            "steps:\n  - env: ['GOPROXY=https://goproxy.example.net']\n",
+            [(2, "warning")],
+        ),
         (
             "Dockerfile",
             "FROM x\nENV PIP_EXTRA_INDEX_URL https://pypi.example.net/simple\n",
