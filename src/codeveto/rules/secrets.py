@@ -852,13 +852,262 @@ def private_key_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
                 if block is not None:
                     yield block
             pos = line.find("-----BEGIN ", pos + 1)
+        pos = line.find("---- BEGIN SSH2 ")
+        while pos >= 0:
+            match = _SSH2_BEGIN.match(line, pos)
+            if match is not None:
+                end_marker = f"---- END {match.group('label')} ----"
+                end_at = line.find(end_marker, match.end())
+                if end_at >= 0:
+                    block = _single_line_key(number, line, match, end_at)
+                else:
+                    block = _multi_line_key(lines, number, match, end_marker)
+                if block is not None:
+                    yield block
+            pos = line.find("---- BEGIN SSH2 ", pos + 1)
+
+
+# --- Keys in other forms ----------------------------------------------------------
+
+# The SSH.com / RFC 4716 form PuTTYgen exports: four dashes and spaces.
+_SSH2_BEGIN = re.compile(r"---- BEGIN (?P<label>SSH2 (?:ENCRYPTED )?PRIVATE KEY) ----")
+
+_B64_RUN = re.compile(r"[A-Za-z0-9+/]{16,16384}={0,2}")
+_B64_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+_ENCODED_MAX_CHARS = 400_000
+
+
+def _encoded(*markers: bytes) -> tuple[str, ...]:
+    """The base64 text that encodes each marker, at each of the three byte alignments.
+
+    Only characters whose six bits all come from the marker are kept, so the
+    text appears in any base64 stream that holds the marker, wherever it sits
+    (the approach of the AI packet layer's backstop).
+    """
+    needles = []
+    for marker in markers:
+        for skew in range(3):
+            encoded = base64.b64encode(b"\0" * skew + marker).decode("ascii")
+            first = -(-8 * skew // 6)
+            last = (8 * (skew + len(marker)) - 6) // 6
+            needles.append(encoded[first : last + 1])
+    return tuple(needles)
+
+
+_ENCODED_KEY = _encoded(b"PRIVATE KEY", b"Private-Lines")
+
+
+def _decoded_texts(blob: str) -> Iterator[str]:
+    """``blob`` decoded from each of the four character offsets of a base64 group."""
+    core = blob.rstrip("=")
+    for skip in range(4):
+        chunk = core[skip:]
+        if len(chunk) % 4 == 1:
+            chunk = chunk[:-1]  # a lone character holds no whole byte
+        chunk += "=" * (-len(chunk) % 4)
+        try:
+            yield base64.b64decode(chunk, validate=True).decode("latin-1")
+        except (binascii.Error, ValueError):
+            continue
+
+
+def _decoded_key(blob: str) -> KeyBlock | None:
+    """The first private key block in the text that ``blob`` encodes."""
+    for text in _decoded_texts(blob):
+        if "PRIVATE KEY" not in text and "Private-Lines" not in text:
+            continue
+        inner = tuple(text.replace("\r\n", "\n").split("\n"))
+        for block in (*private_key_blocks(inner), *_putty_blocks(inner, require_header=True)):
+            return block
+    return None
+
+
+def encoded_key_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
+    """Private keys held as base64 (a Kubernetes ``tls.key``, Helm values, a constant).
+
+    A blob is a base64 run that holds the encoding of ``PRIVATE KEY`` or
+    ``Private-Lines`` at any byte alignment, with the lines after it that
+    hold nothing but base64 when the run ends its line (a value wrapped at
+    76 columns). It is a key only if its decoded text holds a private key
+    block that :func:`private_key_blocks` or a PuTTY body check accepts, so
+    the precision is that of the plain forms. Every base64 line of the blob
+    is redacted.
+    """
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not any(needle in line for needle in _ENCODED_KEY):
+            index += 1
+            continue
+        stop = index
+        for run in _B64_RUN.finditer(line):
+            if not any(needle in run.group() for needle in _ENCODED_KEY):
+                continue
+            spans = [(index + 1, run.start() + 1, run.end() + 1)]
+            parts = [run.group()]
+            last = index
+            if run.end() == _content_span(line)[1]:
+                while last + 1 < len(lines) and last - index < _PEM_MAX_LINES:
+                    if parts[-1].endswith("=") or sum(map(len, parts)) > _ENCODED_MAX_CHARS:
+                        break  # padding ends one encoded value
+                    following = lines[last + 1]
+                    lo, hi = _content_span(following)
+                    if hi - lo < 4 or not set(following[lo:hi].rstrip("=")) <= _B64_ALPHABET:
+                        break
+                    last += 1
+                    spans.append((last + 1, lo + 1, hi + 1))
+                    parts.append(following[lo:hi])
+            inner = _decoded_key("".join(parts))
+            if inner is not None:
+                yield KeyBlock(
+                    f"base64-encoded {inner.label}",
+                    index + 1,
+                    run.start() + 1,
+                    last + 1,
+                    tuple(spans),
+                    "".join(parts),
+                )
+                stop = max(stop, last)
+        index = stop + 1
+
+
+_PUTTY_PRIVATE = re.compile(r"Private-Lines:[ \t]{0,5}(?P<count>[0-9]{1,3})[ \t]{0,5}$")
+_PUTTY_HEADER = "PuTTY-User-Key-File-"
+_PUTTY_HEADER_LINES = 40
+
+
+def _putty_blocks(lines: tuple[str, ...], *, require_header: bool = False) -> Iterator[KeyBlock]:
+    """PuTTY ``.ppk`` private bodies: ``Private-Lines: N`` and the N base64 lines after it.
+
+    Outside key files the ``PuTTY-User-Key-File-`` header must come first
+    (``require_header``). Lines may carry string syntax or comment leaders,
+    as PEM body lines may.
+    """
+    for index, line in enumerate(lines):
+        if "Private-Lines:" not in line:
+            continue
+        lo, hi = _content_span(line)
+        match = _PUTTY_PRIVATE.match(line, lo, hi)
+        if match is None:
+            continue
+        if require_header:
+            before = lines[max(0, index - _PUTTY_HEADER_LINES) : index]
+            if not any(_PUTTY_HEADER in item for item in before):
+                continue
+        count = int(match.group("count"))
+        spans: list[tuple[int, int, int]] = []
+        parts: list[str] = []
+        for k in range(index + 1, min(len(lines), index + 1 + count)):
+            core = _body_core(lines[k])
+            if core is None:
+                break
+            spans.append((k + 1, core[0] + 1, core[1] + 1))
+            parts.append(lines[k][core[0] : core[1]])
+        body = "".join(parts)
+        if count and len(parts) == count and _plausible_key(body):
+            yield KeyBlock(
+                "PuTTY private key", index + 1, lo + 1, index + 1 + count, tuple(spans), body
+            )
+
+
+# age (age-encryption.org) identities: Bech32 with the human-readable part
+# "age-secret-key-", upper-cased, so the checksum tells a real key from a typed one.
+_AGE_KEY = re.compile(
+    r"(?<![A-Za-z0-9-])AGE-SECRET-KEY-1(?P<data>[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58})"
+    r"(?![A-Za-z0-9])"
+)
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32_GEN = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+
+
+def bech32_polymod(hrp: str, values: list[int]) -> int:
+    """The Bech32 checksum state of ``values`` (5-bit groups) after ``hrp``."""
+    check = 1
+    for value in [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + values:
+        top = check >> 25
+        check = (check & 0x1FFFFFF) << 5 ^ value
+        for bit, gen in enumerate(_BECH32_GEN):
+            if top >> bit & 1:
+                check ^= gen
+    return check
+
+
+def bech32_ok(hrp: str, data: str) -> bool:
+    """Does Bech32 ``data`` (lower case, checksum included) verify for ``hrp``?"""
+    return bech32_polymod(hrp, [_BECH32.index(c) for c in data]) == 1
+
+
+def _age_keys(ctx: FileContext) -> Iterator[Token]:
+    for number, full, match in _line_matches(ctx, _AGE_KEY, ("AGE-SECRET-KEY-1",)):
+        if bech32_ok("age-secret-key-", match.group("data").lower()):
+            yield Token(number, match.start(), match.end(), match.group(), full)
+
+
+# JSON Web Keys: the private members of an RSA, EC or OKP key ("d" for all three).
+_JWK_MEMBER = re.compile(
+    r"(?<![A-Za-z0-9_])[\"']?(?P<member>d|p|q|dp|dq|qi)[\"']?[ \t]{0,3}[:=][ \t]{0,3}"
+    r"[\"'](?P<value>[A-Za-z0-9_-]{20,4096})[\"']"
+)
+_JWK_TYPE = re.compile(r"[\"']?kty[\"']?[ \t]{0,3}[:=][ \t]{0,3}[\"'](?:RSA|EC|OKP)[\"']")
+_JWK_LINES = 15
+_JWK_MIN_D = 32
+
+
+def _same_object_kty(lines: tuple[str, ...], index: int, column: int, lo: int, hi: int) -> bool:
+    """Is there a ``kty`` of RSA, EC or OKP in the object that holds ``d`` at ``index``?
+
+    The object is approximated as the text between ``kty`` and ``d`` without a
+    closing brace, within ``lines[lo:hi]``.
+    """
+    for k in range(lo, hi):
+        for kty in _JWK_TYPE.finditer(lines[k][:8000]):
+            if (k, kty.start()) < (index, column):
+                between = [lines[k][kty.end() :], *lines[k + 1 : index], lines[index][:column]]
+                if k == index:
+                    between = [lines[k][kty.end() : column]]
+            else:
+                between = [lines[index][column:], *lines[index + 1 : k], lines[k][: kty.start()]]
+                if k == index:
+                    between = [lines[k][column : kty.start()]]
+            if not any("}" in part for part in between):
+                return True
+    return False
+
+
+def _jwk_keys(ctx: FileContext) -> Iterator[Hit]:
+    lines = ctx.lines
+    needles = ('"d"', "'d'", "d:", "d=", "d =")
+    for number, _, match in _line_matches(ctx, _JWK_MEMBER, needles):
+        value = match.group("value")
+        if match.group("member") != "d" or len(value) < _JWK_MIN_D:
+            continue
+        if is_fake_token(value) or len(set(value)) < 16:
+            continue
+        lo, hi = max(0, number - 1 - _JWK_LINES), min(len(lines), number + _JWK_LINES)
+        if not _same_object_kty(lines, number - 1, match.start(), lo, hi):
+            continue
+        spans = {(number, match.start("value") + 1, match.end("value") + 1)}
+        spans.update(
+            (k + 1, member.start("value") + 1, member.end("value") + 1)
+            for k in range(lo, hi)
+            for member in _JWK_MEMBER.finditer(lines[k])
+        )
+        end = max(span[0] for span in spans)
+        yield Hit(
+            number,
+            end_line=end if end > number else None,
+            column=match.start() + 1,
+            message="Private key (JSON Web Key) in the change",
+            evidence=f"JWK private key {fingerprint(value)}",
+            redact=tuple(sorted(spans)),
+        )
 
 
 # --- URL credentials --------------------------------------------------------------
 
 URL_CREDENTIALS = re.compile(
     r"(?<![A-Za-z0-9+.-])(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{1,20})://"
-    r"(?P<user>[^\s:/@?#\"'`<>]{0,128}):(?P<password>[^\s/@?#\"'`<>]{1,256})"
+    r"(?P<user>[^\s:/@?#\"'`<>]{0,128}):(?P<password>[^\s/?#\"'`<>]{1,256})"
     r"@(?P<host>\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9._~-]{1,253})"
 )
 
@@ -1187,8 +1436,10 @@ _PROVIDER_HINT = (
     title="Private key",
     rationale=(
         "A committed private key is compromised for good: anyone with the history can "
-        "impersonate its owner, decrypt traffic or sign as them. A header alone or a "
-        "placeholder body is not reported."
+        "impersonate its owner, decrypt traffic or sign as them. PEM, PGP and SSH.com "
+        "blocks are found in clear or base64-encoded (a Kubernetes tls.key), and so are "
+        "PuTTY key bodies, age identities (by their checksum) and JSON Web Keys with private "
+        "members. A header alone or a placeholder body is not reported."
     ),
     hint=(
         "Remove the key, rotate it, and load keys from a secret store or a file outside "
@@ -1197,14 +1448,30 @@ _PROVIDER_HINT = (
     tags={"secrets", "cwe-798"},
 )
 def private_key(ctx: FileContext) -> Iterator[Hit]:
-    """A PEM (RSA, EC, DSA, OpenSSH, PKCS#8, encrypted) or PGP private key block.
+    """A private key: PEM (RSA, EC, DSA, OpenSSH, PKCS#8, encrypted), PGP or SSH.com
+    blocks, plain or base64-encoded; PuTTY bodies; age identities; private JWKs.
 
     The hit spans the block from its BEGIN line; every body line is redacted.
     """
     if not ctx.added_lines:
         return
-    for block in private_key_blocks(ctx.lines):
+    lines = ctx.lines
+    blocks = (
+        *private_key_blocks(lines),
+        *encoded_key_blocks(lines),
+        *_putty_blocks(lines, require_header=True),
+    )
+    for block in blocks:
         yield block.hit(f"Private key ({block.label}) in the change")
+    for token in _age_keys(ctx):
+        yield Hit(
+            token.line,
+            column=token.start + 1,
+            message="Private key (age secret key) in the change",
+            evidence=f"age secret key {fingerprint(token.value)}",
+            redact=((token.line, token.start + 1, token.end + 1),),
+        )
+    yield from _jwk_keys(ctx)
 
 
 def _provider_rule(rule_id: str, title: str, rationale: str, severity: str = "error") -> None:
@@ -1506,28 +1773,6 @@ def _credential_values(
         span = _value_span(line, match.end())
         if span is not None:
             yield span[0], span[1], match.group("key")
-
-
-_PUTTY_PRIVATE = re.compile(r"Private-Lines:[ \t]{0,5}(?P<count>[0-9]{1,3})[ \t]{0,5}$")
-
-
-def _putty_blocks(lines: tuple[str, ...]) -> Iterator[KeyBlock]:
-    for index, line in enumerate(lines):
-        match = _PUTTY_PRIVATE.match(line.rstrip("\r"))
-        if match is None:
-            continue
-        count = int(match.group("count"))
-        body_lines = lines[index + 1 : index + 1 + count]
-        spans = tuple(
-            (index + 2 + k, 1, len(text.rstrip("\r")) + 1)
-            for k, text in enumerate(body_lines)
-            if text.rstrip("\r")
-        )
-        body = "".join(t.strip() for t in body_lines)
-        if spans and _plausible_key(body) and set(body) <= _BASE64_CHARS:
-            yield KeyBlock(
-                "PuTTY private key", index + 1, 1, index + 1 + len(body_lines), spans, body
-            )
 
 
 @rule(
