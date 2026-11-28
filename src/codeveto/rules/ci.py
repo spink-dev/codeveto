@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import bisect
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from codeveto import lexers
@@ -939,7 +939,9 @@ def secret_echo(ctx: FileContext) -> Iterator[Hit]:
     in the command, or a ``$NAME`` that ``env:`` binds to one. Reported when
     the command's standard output is not redirected to a file and is not
     piped, or is piped into an encoder or ``tee`` (``base64``, ``xxd``,
-    ``rev`` and the like), which defeats log masking. ``::add-mask::``
+    ``rev`` and the like), which defeats log masking, whose own output is
+    neither redirected nor piped into another command (``base64 -d >
+    key.gpg``, ``base64 -d | gpg --import`` print nothing). ``::add-mask::``
     commands are not reported.
     """
     scripts = _scripts_by_line(ctx)
@@ -954,6 +956,20 @@ def secret_echo(ctx: FileContext) -> Iterator[Hit]:
                 script = Script(embedded)
                 tainted = _env_taint(wf.env, job.env, step.env, refs=secret_refs)
                 yield from _secret_echoes(script, tainted)
+
+
+def _reaches_log(script: Script, segments: Sequence[Segment], k: int) -> bool:
+    """Does the output of ``segments[k]`` reach the job log, directly or through encoders?"""
+    while True:
+        seg = segments[k]
+        if _stdout_redirected(script.masked[seg.start : seg.end]):
+            return False
+        if seg.sep != "|":
+            return True
+        nxt = command(script, segments[k + 1]) if k + 1 < len(segments) else None
+        if nxt is None or nxt.name not in _LOGGING_PIPES:
+            return False  # a consumer reads it (gpg, docker login), or it is decoded to a file
+        k += 1
 
 
 def _secret_echoes(script: Script, tainted: dict[str, str]) -> Iterator[Hit]:
@@ -976,12 +992,8 @@ def _secret_echoes(script: Script, tainted: dict[str, str]) -> Iterator[Hit]:
                 if name in tainted:
                     found = (offset, tainted[name])
                     break
-        if found is None or _stdout_redirected(script.masked[seg.start : seg.end]):
+        if found is None or not _reaches_log(script, segments, k):
             continue
-        if seg.sep == "|":
-            nxt = command(script, segments[k + 1]) if k + 1 < len(segments) else None
-            if nxt is None or nxt.name not in _LOGGING_PIPES:
-                continue
         yield Hit(
             script.line_of(found[0]),
             evidence=f"{cmd.name} {found[1]}",

@@ -450,6 +450,23 @@ jobs:
             note="Encoding the secret defeats log masking.",
         ),
         good(
+            ".github/workflows/release.yml",
+            """on: push
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    env:
+      PGP_SECRET: ${{ secrets.PGP_SECRET }}
+    steps:
+      - run: |
+          echo "$PGP_SECRET" | base64 -d | gpg --import
+          echo "$PGP_SECRET" | base64 -d > "$RUNNER_TEMP/key.gpg"
+""",
+            note="Decoded into a consumer or a file: the encoder's output is not printed.",
+        ),
+        good(
             ".github/workflows/deploy.yml",
             """on: push
 permissions:
