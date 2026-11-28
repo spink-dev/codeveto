@@ -5050,7 +5050,6 @@ _PATH_SAFE = re.compile(
 )
 
 
-
 # --- Request-value flow (shared by the request-flow rules) ---------------------------------------
 
 _SinkArg = tuple[int, int, int, str]
@@ -5104,9 +5103,7 @@ class _Checked:
         if len(entry[2]) < 64:
             entry[2].append(_compact(view.text))
 
-    def _entries(
-        self, env: _Env
-    ) -> Iterator[tuple[dict[str, list[_Piece]], set[str], list[str]]]:
+    def _entries(self, env: _Env) -> Iterator[tuple[dict[str, list[_Piece]], set[str], list[str]]]:
         for scope in env.scopes:
             entry = self._scopes.get(id(scope))
             if entry is not None and entry[0] is scope:
@@ -5229,9 +5226,7 @@ def _request_flow(
             checked.add(env, f.view(stmt))
 
 
-def _flow_hits(
-    f: _File, flows: Iterator[_Flow], message: Callable[[_Flow], str]
-) -> Iterator[Hit]:
+def _flow_hits(f: _File, flows: Iterator[_Flow], message: Callable[[_Flow], str]) -> Iterator[Hit]:
     """One hit per statement: the first flow that lands on a changed line."""
     last: Statement | None = None
     for flow in flows:
@@ -5281,7 +5276,9 @@ _KW_ARG = re.compile(r"\s*([A-Za-z_]\w{0,63})\s*=(?!=)")
 def _pos(index: int, *names: str) -> _Pick:
     """Positional argument ``index`` (keyword arguments skipped), or keyword ``names``."""
 
-    def pick(view: _View, _lo: int, _hi: int, args: list[tuple[int, int]]) -> tuple[int, int] | None:
+    def pick(
+        view: _View, _lo: int, _hi: int, args: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
         positional: list[tuple[int, int]] = []
         for a, b in args:
             kw = _KW_ARG.match(view.code, a, b)
@@ -5445,9 +5442,375 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
     """
     f = _File(ctx)
     sink = _path_sink(f)
-    flows = _request_flow(
-        f, _call_sinks(((sink, _all_args),)), sink, safe=_PATH_SAFE, heads=False
-    )
+    flows = _request_flow(f, _call_sinks(((sink, _all_args),)), sink, safe=_PATH_SAFE, heads=False)
     yield from _flow_hits(f, flows, lambda _flow: "Request value used as a file path")
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/ssrf -------------------------------------------------------------------------------
+
+_SSRF_VERBS = r"(?:get|post|put|patch|delete|head|options|stream)"
+_SSRF_SINKS: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            re.compile(r"(?<![\w.])(?:requests|httpx)\s*\.\s*" + _SSRF_VERBS + r"\s*\("),
+            _pos(0, "url"),
+        ),
+        (re.compile(r"(?<![\w.])(?:requests|httpx)\s*\.\s*request\s*\("), _pos(1, "url")),
+        (
+            re.compile(
+                r"(?<![\w.])(?:urllib\s*\.\s*request\s*\.\s*)?urlopen\s*\("
+                r"|(?<![\w.])urllib\s*\.\s*request\s*\.\s*Request\s*\("
+            ),
+            _pos(0, "url"),
+        ),
+    ),
+    "javascript": (
+        (
+            re.compile(
+                r"(?:(?<![\w$.])(?:window|globalThis|self)\s*\.\s*|(?<![\w$.]))"
+                r"(?:fetch|axios|got|ky|\$fetch|ofetch)\s*\("
+            ),
+            _url_arg(0),
+        ),
+        (
+            re.compile(
+                r"(?<![\w$.])(?:axios|got|ky|superagent|undici|needle)\s*\.\s*"
+                r"(?:get|post|put|patch|delete|head|options|request|stream|fetch)\s*\("
+            ),
+            _url_arg(0),
+        ),
+        (re.compile(r"(?<![\w$.])https?\s*\.\s*(?:get|request)\s*\("), _url_arg(0)),
+    ),
+    "go": (
+        (re.compile(r"(?<![\w.])http\s*\.\s*(?:Get|Head|Post|PostForm)\s*\("), _pos(0)),
+        (re.compile(r"(?<![\w.])http\s*\.\s*NewRequest\s*\("), _pos(1)),
+        (re.compile(r"(?<![\w.])http\s*\.\s*NewRequestWithContext\s*\("), _pos(2)),
+        (
+            re.compile(
+                r"(?<![\w.])(?:client|httpClient|hc|cli)\s*\.\s*(?:Get|Head|Post|PostForm)\s*\("
+            ),
+            _pos(0),
+        ),
+    ),
+    "java": (
+        (
+            re.compile(
+                r"\b\w{0,40}[Rr]estTemplate\s*\.\s*(?:getForObject|getForEntity|exchange|"
+                r"postForObject|postForEntity|postForLocation|put|delete|patchForObject|"
+                r"headForHeaders|optionsForAllow|execute)\s*\("
+            ),
+            _pos(0),
+        ),
+        (re.compile(r"\bJsoup\s*\.\s*connect\s*\("), _pos(0)),
+        (re.compile(r"\bBuilder\s*\(\s*\)\s*\.\s*url\s*\("), _pos(0)),
+        (re.compile(r"\bWebClient\s*\.\s*create\s*\("), _pos(0)),
+        (
+            re.compile(
+                r"\.\s*(?:get|post|put|patch|delete|head|options)\s*\(\s*\)\s*\.\s*uri\s*\("
+            ),
+            _pos(0),
+        ),
+        (re.compile(r"\bHttpRequest\s*\.\s*newBuilder\s*\("), _pos(0)),
+    ),
+}
+_SSRF_SINKS["typescript"] = _SSRF_SINKS["javascript"]
+_SSRF_SINKS["kotlin"] = _SSRF_SINKS["java"]
+_SSRF_GATED: dict[str, tuple[tuple[tuple[str, ...], re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            ("ClientSession", "requests.Session", "httpx.Client", "httpx.AsyncClient"),
+            re.compile(
+                r"(?<![\w.])(?:self\s*\.\s*)?(?:client|http_client|http|sess|session)\s*\.\s*"
+                + _SSRF_VERBS
+                + r"\s*\("
+            ),
+            _pos(0, "url"),
+        ),
+        (
+            ("urllib3",),
+            re.compile(r"(?<![\w.])(?:self\s*\.\s*)?(?:http|pool|manager)\s*\.\s*request\s*\("),
+            _pos(1, "url"),
+        ),
+    ),
+    "java": (
+        (
+            ("openConnection", "openStream"),
+            re.compile(r"\bnew\s+URL\s*\(|(?<![\w.])URL\s*\("),
+            _all_args,
+        ),
+        (
+            ("HttpRequest", "HttpClient", "HttpGet", "HttpPost"),
+            re.compile(r"\bURI\s*\.\s*create\s*\(|\bnew\s+Http(?:Get|Post|Put|Delete|Head)\s*\("),
+            _pos(0),
+        ),
+    ),
+}
+_SSRF_GATED["kotlin"] = _SSRF_GATED["java"]
+_SSRF_SAFE = re.compile(
+    r"\b(?:is_?safe_?url|is_?valid_?url|validate_?url|ssrf\w{0,20}|allow_?list\w{0,20}|"
+    r"allowed_?(?:hosts?|domains?|urls?|origins?)\w{0,20}|white_?list\w{0,20}|is_?allowed\w{0,20}|"
+    r"isSafeUrl|isValidUrl|validateUrl|isAllowed\w{0,20})\b"
+    r"|\.\s*(?:hostname|host|netloc)\s*(?:not\s+)?in\b",
+    re.I,
+)
+"""A URL validator or allowlist check (also clears a name it mentions for later sinks)."""
+
+
+def _ssrf_sinks(f: _File) -> tuple[tuple[re.Pattern[str], _Pick], ...]:
+    sinks = list(_SSRF_SINKS.get(f.lang, ()))
+    for needles, regex, pick in _SSRF_GATED.get(f.lang, ()):
+        if any(n in f.source for n in needles) and not (
+            f.lang == "python" and "session" in regex.pattern and "flask" in f.source
+        ):
+            sinks.append((regex, pick))
+    return tuple(sinks)
+
+
+@rule(
+    id="security/ssrf",
+    severity="warning",
+    title="Request value used as the URL of an outgoing request",
+    languages=_CODE,
+    rationale=(
+        "A URL taken from the request lets the caller make the server fetch internal "
+        "addresses, cloud metadata endpoints or other hosts (server-side request forgery)."
+    ),
+    hint=(
+        "Fix scheme and host in code and put only path or query values from the request "
+        "into the URL, or check the host against an allowlist first."
+    ),
+    tags={"security", "cwe-918"},
+)
+def ssrf(ctx: FileContext) -> Iterator[Hit]:
+    """A request value is the URL (or its host) of an outgoing HTTP request.
+
+    Sinks (the URL argument): Python ``requests``/``httpx`` verbs and
+    ``request``, ``urllib.request.urlopen``/``Request``, ``aiohttp``/``httpx``
+    client and session verbs, ``urllib3`` ``request``; JS/TS ``fetch``,
+    ``axios``, ``got``, ``ky``, ``superagent``, ``undici``, ``needle``,
+    ``http(s).get``/``request`` (an options object's ``url``/``host``); Go
+    ``http.Get``/``Post``/``Head``/``PostForm``, ``http.NewRequest``
+    (``WithContext``), ``client.Get``; Java/Kotlin ``RestTemplate``,
+    ``WebClient``, ``Jsoup.connect``, OkHttp ``Request.Builder().url``,
+    ``HttpRequest.newBuilder``, ``URI.create`` and ``new URL`` where the file
+    sends requests. Sources and bindings as in ``request-path-traversal``.
+
+    Ignores: URLs whose literal start fixes scheme and host
+    (``f"https://api.github.com/users/{user}"``, `` `${API_BASE}/items/${id}` ``)
+    or is a relative path; values that pass an allowlist or URL validator
+    (``is_safe_url``, ``validate_url``, ``ALLOWED_HOSTS``, ``.hostname in``),
+    in the call, in the binding, or in an earlier statement of the same scope
+    that mentions the name.
+    """
+    f = _File(ctx)
+    sinks = _ssrf_sinks(f)
+    if not sinks:
+        return
+    flows = _request_flow(
+        f,
+        _call_sinks(sinks),
+        _prefilter(sinks),
+        safe=_SSRF_SAFE,
+        exempt=_fixed_host,
+        validator=_SSRF_SAFE,
+    )
+    yield from _flow_hits(f, flows, lambda flow: f"Request value used as the URL of {flow.label}()")
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/open-redirect ----------------------------------------------------------------------
+
+_REDIRECT_SINKS: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            re.compile(
+                r"(?<![\w.])(?:(?:flask|shortcuts|self)\s*\.\s*)?(?:redirect|HttpResponseRedirect|"
+                r"HttpResponsePermanentRedirect|RedirectResponse)\s*\("
+            ),
+            _pos(0, "url", "to", "location", "redirect_to"),
+        ),
+    ),
+    "javascript": (
+        (
+            re.compile(r"(?<![\w$.])(?:res|response|reply|ctx|context|c)\s*\.\s*redirect\s*\("),
+            _last_value,
+        ),
+        (re.compile(r"(?<![\w$.])NextResponse\s*\.\s*redirect\s*\("), _pos(0)),
+        (
+            re.compile(
+                r"(?<![\w$.])(?:(?:window|document|self|top)\s*\.\s*)?location\s*\.\s*"
+                r"(?:assign|replace)\s*\("
+            ),
+            _pos(0),
+        ),
+    ),
+    "go": (
+        (re.compile(r"(?<![\w.])http\s*\.\s*Redirect\s*\("), _pos(2)),
+        (re.compile(r"(?<![\w.])(?:c|ctx|context)\s*\.\s*Redirect\s*\("), _pos(1)),
+    ),
+    "java": (
+        (re.compile(r"\.\s*sendRedirect\s*\("), _pos(0)),
+        (re.compile(r"\bnew\s+RedirectView\s*\(|(?<![\w.])RedirectView\s*\("), _pos(0)),
+    ),
+}
+_REDIRECT_SINKS["typescript"] = _REDIRECT_SINKS["javascript"]
+_REDIRECT_SINKS["kotlin"] = _REDIRECT_SINKS["java"]
+_REDIRECT_FRAMEWORKS = (
+    "next/navigation",
+    "@remix-run/",
+    "react-router",
+    "@sveltejs/kit",
+    "@tanstack/react-router",
+)
+"""Modules whose bare ``redirect(...)`` sends a redirect response."""
+_REDIRECT_BARE = re.compile(r"(?<![\w$.])(?:redirect|permanentRedirect)\s*\(")
+_LOCATION_ASSIGN = re.compile(
+    r"(?<![\w$.])(?:(?:window|document|self|top)\s*\.\s*location(?:\s*\.\s*href)?"
+    r"|location\s*\.\s*href)\s*=(?![=>])"
+)
+_REDIRECT_CLIENT = re.compile(
+    r"\blocation\s*\.\s*(?:search|hash)\b|\brouter\s*\.\s*query\b|\bsearchParams\s*\.\s*get\s*\("
+)
+"""Client-side redirect sources: the page's own query string and fragment."""
+_REDIRECT_SAFE = re.compile(
+    r"\b(?:url_has_allowed_host_and_scheme|is_?safe_?url|is_?safe_?redirect\w{0,20}|"
+    r"safe_?redirect\w{0,20}|is_?local_?url|is_?relative\w{0,20}|validate_?redirect\w{0,20}|"
+    r"allow_?list\w{0,20}|allowed_?(?:hosts?|domains?|urls?|origins?|redirects?)\w{0,20}|"
+    r"white_?list\w{0,20}|startswith|isSafeRedirect\w{0,20}|isSafeUrl|isLocalUrl|"
+    r"isRelative\w{0,20}|validateRedirect\w{0,20})\b",
+    re.I,
+)
+"""A redirect-target validator (also clears a name it mentions for later sinks)."""
+_SPRING_REDIRECT = re.compile(r"\A(?:redirect|forward):")
+_ROUTE_BUILDER = re.compile(
+    r"\s*(?:url_for|reverse|reverse_lazy|resolve_url|(?:request\s*\.\s*)?url_path_for|"
+    r"(?:request\s*\.\s*)?url_for)\s*\("
+)
+
+
+def _redirect_finder(f: _File) -> _Finder:
+    sinks = list(_REDIRECT_SINKS.get(f.lang, ()))
+    if f.lang in _JS and any(m in f.source for m in _REDIRECT_FRAMEWORKS):
+        sinks.append((_REDIRECT_BARE, _last_value))
+    calls = _call_sinks(tuple(sinks))
+
+    def find(f: _File, view: _View) -> Iterator[_SinkArg]:
+        yield from calls(f, view)
+        if f.lang in _JS:
+            for m in _LOCATION_ASSIGN.finditer(view.code):
+                end = len(view.code.rstrip().rstrip(";"))
+                if end > m.end():
+                    yield m.start(), m.end(), end, _norm(m.group(0).rstrip("= "))
+        if f.lang in _JVM:
+            yield from _spring_redirects(f, view)
+
+    return find
+
+
+def _expr_end(code: str, start: int) -> int:
+    """End of the expression starting at ``start`` (a top-level ``,``, ``;`` or closing bracket)."""
+    depth = 0
+    for j in range(start, len(code)):
+        c = code[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return j
+            depth -= 1
+        elif c in ",;" and depth == 0:
+            return j
+    return len(code.rstrip())
+
+
+def _spring_redirects(f: _File, view: _View) -> Iterator[_SinkArg]:
+    """``"redirect:" + url`` and ``"redirect:$url"`` view names (Spring MVC)."""
+    base = view.stmt.start
+    for span in view.strings:
+        if not _SPRING_REDIRECT.match(f.source[span.content_start : span.content_end]):
+            continue
+        a = span.start - base
+        after = view.code[span.end - base :]
+        if span.interpolations or re.match(r"\s*\+", after):
+            yield a, a, _expr_end(view.code, a), '"redirect:"'
+
+
+def _redirect_relative(f: _File, view: _View, a: int, b: int) -> bool:
+    """A relative or host-fixed target, a route built by the framework (``url_for``), or a
+    Spring ``"redirect:/path/" + id`` view name."""
+    if _fixed_host(f, view, a, b) or _ROUTE_BUILDER.match(view.code, a, b):
+        return True
+    base = view.stmt.start
+    for span in view.strings:
+        s = span.start - base
+        if a <= s < b and s == a:
+            content = f.source[span.content_start : span.content_end]
+            m = _SPRING_REDIRECT.match(content)
+            if m:
+                rest = _literal_lead(f, span, "")[m.end() :]
+                return bool(_URL_FIXED.match(rest))
+        break
+    return False
+
+
+@rule(
+    id="security/open-redirect",
+    severity="warning",
+    title="Request value used as a redirect target",
+    languages=_CODE,
+    rationale=(
+        "Redirecting to a URL taken from the request sends users to any site an attacker "
+        "puts in a link to yours (phishing, OAuth token theft)."
+    ),
+    hint=(
+        "Redirect only to relative paths or allowlisted hosts (url_has_allowed_host_and_scheme, "
+        "a startswith('/') and not '//' check), or map the value to a known route."
+    ),
+    tags={"security", "cwe-601"},
+)
+def open_redirect(ctx: FileContext) -> Iterator[Hit]:
+    """A request value is the target of a redirect response or a page navigation.
+
+    Sinks: Flask/Django/Starlette ``redirect``, ``HttpResponseRedirect``,
+    ``HttpResponsePermanentRedirect``, ``RedirectResponse``, Tornado
+    ``self.redirect``; Express/Fastify/Koa/Hono ``res|reply|ctx|c.redirect``
+    (the last argument that is not a status), ``NextResponse.redirect``, a
+    bare ``redirect`` from Next.js, Remix, React Router or SvelteKit,
+    ``location.href =``/``window.location =``/``location.assign|replace``;
+    Go ``http.Redirect`` and gin/Echo ``c.Redirect``; Java/Kotlin
+    ``sendRedirect``, ``RedirectView`` and ``"redirect:" + value`` view names.
+    Sources as in ``request-path-traversal``, plus ``location.search``/
+    ``hash``, ``searchParams.get`` and ``router.query`` for page navigations.
+
+    Ignores: relative targets and targets whose literal start fixes the host
+    (``"/users/" + id``, ``f"https://example.com/{path}"``), values that pass
+    a redirect validator (``url_has_allowed_host_and_scheme``,
+    ``is_safe_url``, ``isSafeRedirect``, an allowlist, a ``startswith``
+    check) in the call, in the binding or in an earlier statement of the same
+    scope that mentions the name.
+    """
+    f = _File(ctx)
+    source = _REQUEST_SOURCES.get(f.lang)
+    if source is None:
+        return
+    if f.lang in _JS:
+        source = re.compile(f"{source.pattern}|{_REDIRECT_CLIENT.pattern}")
+    find = _redirect_finder(f)
+    prefilter = re.compile(r"(?i:redirect)|\blocation\b" + ('|"' if f.lang in _JVM else ""))
+    flows = _request_flow(
+        f,
+        find,
+        prefilter,
+        source=source,
+        safe=_REDIRECT_SAFE,
+        exempt=_redirect_relative,
+        validator=_REDIRECT_SAFE,
+    )
+    yield from _flow_hits(
+        f, flows, lambda flow: f"Request value used as the target of {flow.label}"
+    )
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
