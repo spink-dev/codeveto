@@ -20,6 +20,8 @@
 - `docs/RULES-GUIDE.md` — how to write a rule: decorator fields, helpers, examples, precision checklist, performance limits
 
 ## Python package
+- `action.yml` — composite GitHub Action: runs CodeVeto from its own pinned source, hashed AI SDK venv only when `ai` is set, review → publish → result
+- `requirements-ai.txt` — hash-pinned AI SDKs for the action (kept in sync with the `ai` extra by a test)
 - `pyproject.toml` — package metadata, hatchling build, extras, dev group, ruff and pytest config
 - `uv.lock` — locked dependency resolution for uv
 - `src/codeveto/__init__.py` — package docstring and `__version__`
@@ -28,11 +30,14 @@
 - `src/codeveto/cli_review.py` — `review` wiring: mode, anchor, config at anchor, intake with limits, engine watchdog, report, render, atomic `--output`
 - `src/codeveto/cli_rules.py`, `src/codeveto/cli_explain.py` — `rules` and `explain` commands
 - `src/codeveto/cli_mcp.py`, `src/codeveto/cli_hook.py` — `mcp` and `hook` commands
-- `src/codeveto/cli_{packets,verify,init,publish}.py` — subcommands (stubs until C1/C3)
+- `src/codeveto/cli_init.py`, `src/codeveto/cli_publish.py` — `init github|forgejo` (pinned templates, release-filled `ACTION_SHA`) and `publish github|forgejo`
+- `src/codeveto/cli_{packets,verify}.py` — harness AI commands (stubs until C1 merges)
+- `src/codeveto/publish/` — untrusted-report checks, urllib HTTP client (no redirects), event reader, diff parser, sticky comment and review (`github.py`), commit status (`forgejo.py`), action bootstrap and `prepare` (`action.py`)
+- `src/codeveto/data/templates/` — workflows written by `init` (GitHub, Forgejo)
 - `src/codeveto/integrations/` — `mcp.py` stdio MCP server (launch-bound repo, revision and anchor), `mcp_ai.py` adapter to the AI harness, `hooks.py` hook install/uninstall, `prepush.py` pre-push runner
 - `src/codeveto/report.py` — JSON report v1 builder (deterministic mode, coverage helpers, schema loader)
 - `src/codeveto/schema.py` — stdlib validator for the JSON Schema subset used under `data/`
-- `src/codeveto/render/` — renderer registry (`__init__.py`), `safe.py` untrusted-text sanitizer (SPEC 8.1), `text.py`, `json.py`, `agent.py`; `sarif.py`, `markdown.py`, `github.py` stubs until C3
+- `src/codeveto/render/` — renderer registry (`__init__.py`), `safe.py` untrusted-text sanitizer (SPEC 8.1), `text.py`, `json.py`, `agent.py`, `sarif.py` (SARIF 2.1.0), `markdown.py` (PR summary), `github.py` (annotations)
 - `src/codeveto/py.typed` — PEP 561 typed marker
 - `src/codeveto/globs.py` — Git path globs (SPEC 5.4): compile_glob, Glob.match, match_any, GlobError; linear-time matching
 - `src/codeveto/languages.py` — frozen language and file-class table: classify, language_of, shebang_language, test_regions
@@ -66,6 +71,8 @@
 - `tests/reportdata.py` — fake registry, synthetic changeset and the SPEC example report for report and renderer tests
 - `tests/test_report.py`, `tests/test_schema.py`, `tests/test_render_safe.py`, `tests/test_render_golden.py`, `tests/test_cli.py` — report, schema (cross-checked with jsonschema), sanitizer, golden renderers, CLI
 - `tests/test_mcp.py`, `tests/test_hooks.py` — MCP conformance and stdio sessions; hook install rules, end-to-end hooks, pre-push records
+- `tests/test_action.py` (+ `actionsim.py`), `tests/test_publish_*.py` (+ `fakeforge.py`, `publishdata.py`), `tests/test_render_forge.py`, `tests/test_init.py`, `tests/test_requirements_ai.py` — action simulation, publishing against a local fake forge, SARIF/Markdown/annotation renderers, init, AI requirements sync
+- `tests/data/` — golden lexer outputs and the official SARIF 2.1.0 schema (provenance in its README)
 - `tests/gitrepo.py` — builds real fixture Git repos with isolated config, fixed identity and dates
 - `tests/conftest.py` — `git_repo` and `make_git_repo` fixtures
 - `tests/test_git.py` — Git intake tests: legacy protections, hostile repos and forged objects, statuses and kinds, limits, staged mode
@@ -77,6 +84,7 @@
 
 ## CI
 - `.github/workflows/ci.yml` — lint, test matrix (3.11–3.14, macOS, Windows) and site build/check; actions pinned by SHA
+- `.github/workflows/codeveto.yml` — dogfood gate: the base revision's own action under `pull_request_target`
 - `.github/workflows/release.yml` — tag-driven release: build, test, PyPI trusted publishing (env `pypi`), GitHub release, minor-tag move, site redeploy; dispatch is a dry run
 
 ## Website (`site/`)
