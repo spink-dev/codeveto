@@ -87,7 +87,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 | # | Task | Tier |
 | --- | --- | --- |
 | C1 | AI layer (SPEC 9) | Heavy |
-| C2 | MCP server, git hooks, agent hook docs (SPEC 10.1–10.3) | Careful |
+| C2 | MCP server, git hooks, agent hook docs (SPEC 10.1–10.3) (done; AI tools wired after C1) | Careful |
 | C3 | SARIF and markdown renderers, `publish github\|forgejo`, `init`, `action.yml`, templates, dogfood workflow (SPEC 10.4–10.5) | Careful |
 | C4 | Release workflow and RELEASING.md (SPEC 11), `workflow_dispatch` build-only dry run (done) | Medium |
 

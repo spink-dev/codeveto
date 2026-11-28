@@ -16,6 +16,7 @@
 - `docs/PLAN.md` — task plan, ownership table, rule catalogue
 - `docs/design/home-mockup.html` — approved visual reference for the website (tokens, layout, copy)
 - `docs/design/references.md` — distilled design rules (type, colour, motion, bans)
+- `docs/agents.md` — Git hooks, Claude Code and Codex hook recipes, MCP server configuration
 - `docs/RULES-GUIDE.md` — how to write a rule: decorator fields, helpers, examples, precision checklist, performance limits
 
 ## Python package
@@ -26,7 +27,9 @@
 - `src/codeveto/cli.py` — frozen SPEC 8 command surface; dispatches to `cli_<name>.run`, maps every error to exit 2
 - `src/codeveto/cli_review.py` — `review` wiring: mode, anchor, config at anchor, intake with limits, engine watchdog, report, render, atomic `--output`
 - `src/codeveto/cli_rules.py`, `src/codeveto/cli_explain.py` — `rules` and `explain` commands
-- `src/codeveto/cli_{packets,verify,mcp,hook,init,publish}.py` — subcommands (stubs until C1–C3)
+- `src/codeveto/cli_mcp.py`, `src/codeveto/cli_hook.py` — `mcp` and `hook` commands
+- `src/codeveto/cli_{packets,verify,init,publish}.py` — subcommands (stubs until C1/C3)
+- `src/codeveto/integrations/` — `mcp.py` stdio MCP server (launch-bound repo, revision and anchor), `mcp_ai.py` adapter to the AI harness, `hooks.py` hook install/uninstall, `prepush.py` pre-push runner
 - `src/codeveto/report.py` — JSON report v1 builder (deterministic mode, coverage helpers, schema loader)
 - `src/codeveto/schema.py` — stdlib validator for the JSON Schema subset used under `data/`
 - `src/codeveto/render/` — renderer registry (`__init__.py`), `safe.py` untrusted-text sanitizer (SPEC 8.1), `text.py`, `json.py`, `agent.py`; `sarif.py`, `markdown.py`, `github.py` stubs until C3
@@ -62,6 +65,7 @@
 - `tests/corpus/` — clean seed sets per language and defect cases per pack; manifest format in `tests/corpus/README.md` (excluded from pytest collection)
 - `tests/reportdata.py` — fake registry, synthetic changeset and the SPEC example report for report and renderer tests
 - `tests/test_report.py`, `tests/test_schema.py`, `tests/test_render_safe.py`, `tests/test_render_golden.py`, `tests/test_cli.py` — report, schema (cross-checked with jsonschema), sanitizer, golden renderers, CLI
+- `tests/test_mcp.py`, `tests/test_hooks.py` — MCP conformance and stdio sessions; hook install rules, end-to-end hooks, pre-push records
 - `tests/gitrepo.py` — builds real fixture Git repos with isolated config, fixed identity and dates
 - `tests/conftest.py` — `git_repo` and `make_git_repo` fixtures
 - `tests/test_git.py` — Git intake tests: legacy protections, hostile repos and forged objects, statuses and kinds, limits, staged mode
