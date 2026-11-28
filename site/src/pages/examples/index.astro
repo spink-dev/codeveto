@@ -1,0 +1,297 @@
+---
+/**
+ * Example pull requests and what CodeVeto reports on each, from site/src/data/examples.json
+ * (scripts/site_data.py reviews every case in tests/corpus/site-examples/ with the real CLI).
+ * Static: nothing here needs script.
+ */
+import Base from '../../layouts/Base.astro';
+import ExampleDiff from '../../components/rules/ExampleDiff.astro';
+import CaseTerminal from '../../components/examples/CaseTerminal.astro';
+import { GITHUB_URL } from '../../config';
+import { VERDICT_LABELS, caseRules, caseSeverity, casesInGroup, examplesData } from '../../data/examples';
+
+const title = 'Examples';
+const description =
+  'Pull requests a reviewer could wave through, each with its diff, the CodeVeto output and the verdict from a real run.';
+const corpusPath = 'tests/corpus/site-examples';
+const corpusUrl = `${GITHUB_URL}/tree/main/${corpusPath}`;
+const groups = examplesData.groups.map((g) => ({ ...g, cases: casesInGroup(g.name) })).filter((g) => g.cases.length);
+---
+
+<Base title={`${title} · CodeVeto`} description={description}>
+  <div class="wrap page">
+    <h1 class="page-title">{title}</h1>
+    <p class="sub">
+      These are pull requests a reviewer could wave through, and what CodeVeto reports on each. Every case is a small
+      Git repository in <a class="corpus" href={corpusUrl}><code>{corpusPath}</code></a>, reviewed by CodeVeto when
+      this site is built, and the output below is copied from that run.
+    </p>
+
+    <nav class="index" aria-label="Examples">
+      {
+        groups.map((g) => (
+          <div class="index-group">
+            <p class="index-title">{g.title}</p>
+            <ul>
+              {g.cases.map((c) => (
+                <li>
+                  <a href={`#${c.slug}`}>{c.title}</a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </nav>
+
+    {
+      groups.map((g) => (
+        <section class="group" id={`group-${g.name}`} aria-labelledby={`group-${g.name}-title`}>
+          <div class="group-head">
+            <h2 id={`group-${g.name}-title`}>{g.title}</h2>
+            <p class="group-desc">{g.description}</p>
+          </div>
+          {g.cases.map((c) => {
+            const severity = caseSeverity(c);
+            return (
+              <article class="case" id={c.slug} aria-labelledby={`${c.slug}-title`}>
+                <div class="case-text">
+                  <h3 id={`${c.slug}-title`}>{c.title}</h3>
+                  <p class="summary">{c.summary}</p>
+                  <p class="caught-label">Caught by</p>
+                  <ul class="caught">
+                    {caseRules(c).map((r) => (
+                      <li>
+                        <a href={`/rules/#${r.rule}`}>{r.rule}</a>
+                      </li>
+                    ))}
+                  </ul>
+                  <p class="verdict">
+                    <span class:list={['verdict-word', c.verdict]}>{VERDICT_LABELS[c.verdict]}</span> · exit{' '}
+                    {c.exit_code}
+                  </p>
+                </div>
+                <div class="case-evidence">
+                  <div class="diff">
+                    {c.files.map((file) => (
+                      <ExampleDiff file={file} severity={severity} />
+                    ))}
+                  </div>
+                  <CaseTerminal case={c} />
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      ))
+    }
+  </div>
+</Base>
+
+<style>
+  .page {
+    padding: clamp(72px, 10vw, 128px) 0;
+  }
+
+  /* Inner pages use the section heading role, not the hero display size. */
+  .page-title {
+    font-size: clamp(1.9rem, 1.4rem + 1.6vw, 2.75rem);
+    line-height: 1.08;
+    letter-spacing: -0.018em;
+    margin: 0 0 18px;
+    max-width: 20ch;
+  }
+
+  .corpus {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    overflow-wrap: anywhere;
+  }
+
+  .corpus code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+  }
+
+  /* Index: one plain hairline list per group. */
+  .index {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 32px;
+    margin-top: 48px;
+  }
+
+  .index-group {
+    min-width: 0;
+  }
+
+  .index-title {
+    margin: 0;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--ink);
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+
+  .index ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .index li {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .index a {
+    display: block;
+    padding: 10px 0;
+    font-size: 0.9375rem;
+    color: var(--ink-2);
+    transition: color var(--duration-hover) ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .index a:hover {
+      color: var(--ink);
+    }
+  }
+
+  /* Groups and cases */
+  .group {
+    margin-top: clamp(96px, 12vw, 160px);
+    scroll-margin-top: 76px;
+  }
+
+  .group-head {
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--ink);
+  }
+
+  .group h2 {
+    font-size: 1.5rem;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    margin: 0 0 6px;
+    max-width: none;
+  }
+
+  .group-desc {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: 0.9375rem;
+    max-width: 38rem;
+  }
+
+  .case {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    padding: clamp(48px, 7vw, 80px) 0 0;
+    scroll-margin-top: 76px;
+  }
+
+  .case + .case {
+    margin-top: clamp(64px, 8vw, 96px);
+    border-top: 1px solid var(--line);
+  }
+
+  .case > * {
+    min-width: 0;
+  }
+
+  @media (min-width: 1100px) {
+    .case {
+      grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+      gap: 48px;
+      align-items: start;
+    }
+  }
+
+  h3 {
+    margin: 0 0 12px;
+    font-size: 1.25rem;
+    line-height: 1.25;
+    font-weight: 500;
+    text-wrap: balance;
+  }
+
+  .summary {
+    margin: 0 0 24px;
+    color: var(--ink-2);
+    font-size: 0.9688rem;
+    line-height: 1.55;
+    max-width: 38rem;
+    text-wrap: pretty;
+  }
+
+  .caught-label {
+    margin: 0 0 6px;
+    color: var(--ink-3);
+    font-size: 0.875rem;
+  }
+
+  .caught {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 0 0 20px;
+    padding: 0;
+    list-style: none;
+    font: 400 0.8125rem/1.5 var(--font-mono);
+  }
+
+  .caught li {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .caught a {
+    color: var(--ink-2);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--duration-hover) ease,
+      text-decoration-color var(--duration-hover) ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .caught a:hover {
+      color: var(--ink);
+      text-decoration-color: currentColor;
+    }
+  }
+
+  .verdict {
+    margin: 0;
+    font-size: 0.9375rem;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .verdict-word {
+    font-weight: 500;
+  }
+
+  .verdict-word.vetoed {
+    color: var(--veto);
+  }
+
+  .verdict-word.clear {
+    color: var(--pass);
+  }
+
+  .verdict-word.incomplete {
+    color: var(--warn);
+  }
+
+  .case-evidence {
+    display: grid;
+    gap: 24px;
+  }
+
+  .case-evidence > * {
+    min-width: 0;
+  }
+</style>
