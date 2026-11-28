@@ -40,7 +40,9 @@ Order of work:
    else anywhere in the file (a moved block); each old hit cancels at most
    one new hit. :func:`normalize` strips the ends and collapses whitespace
    runs to one space, so re-indenting does not re-report, while a changed
-   argument, string or quote does.
+   argument, string or quote does. An old hit cancels a new one only when
+   its effective severity (step 6) is at least the new hit's, so a
+   pre-existing warning that the change turns into an error is reported.
 5. Exceptions and budgets: a rule that raises (anything but
    ``KeyboardInterrupt``: ``SystemExit`` and ``GeneratorExit`` too) keeps the
    hits it yielded before, and its file becomes ``partial`` with an issue
@@ -56,8 +58,12 @@ Order of work:
    Code that ignores signals (a regex running in C, other threads, Windows)
    cannot be interrupted: callers enforce :func:`hard_deadline_s` with a
    watchdog (see there).
-6. Dedupe on ``(rule, path, side, line)``, severity as ``policy.severity``
-   returns it, config ignores (``policy.ignore_reason``; the policy alone
+6. Severity and dedupe: a hit's effective severity is the lower of its own
+   ``Hit.severity`` (when set) and ``policy.severity``, so a hit never
+   exceeds its rule's configured severity; a hit whose ``severity`` exceeds
+   the rule's metadata severity is a rule error. Dedupe on ``(rule, path,
+   side, line)`` keeps the first hit of the highest effective severity. Then
+   config ignores (``policy.ignore_reason``; the policy alone
    enforces the repository-config limits on non-waivable rules, SPEC 6.3),
    inline ignores (SPEC 7.3, see :func:`inline_ignorable` and step 7),
    redaction, stable fingerprints, then a cap of :data:`MAX_FINDINGS` keeping
@@ -521,6 +527,10 @@ class _InvalidHit(Exception):
     pass
 
 
+class _InvalidSeverity(_InvalidHit):
+    pass
+
+
 class _RuleTimeout(BaseException):
     """Raised inside a running rule by the interval timer once its budget is spent."""
 
@@ -598,6 +608,7 @@ class _Raw:
     evidence: str | None
     spans: tuple[RedactSpan, ...]
     lines: Sequence[str]
+    hit_severity: Severity | None = None
     severity: Severity = Severity.NOTE
     blocking: bool = False
 
@@ -768,9 +779,17 @@ class _Review:
         self.out_of_time = False
         self.ran: set[str] = set()
         self.raws: list[_Raw] = []
+        self.severities: dict[str, Severity] = {}  # policy severity by rule id, set by _run
         self.rule_errors: set[tuple[str, str | None]] = set()
         self.files: list[_FileState] = []
         self.by_path: dict[str, _FileState] = {}
+
+    def effective(self, raw: _Raw) -> Severity:
+        """The lower of the hit's own severity and the rule's policy severity."""
+        policy = self.severities.get(raw.rule.id, raw.rule.meta.severity)
+        if raw.hit_severity is None or raw.hit_severity >= policy:
+            return policy
+        return raw.hit_severity
 
     # Issues and budgets.
 
@@ -927,12 +946,24 @@ class _Review:
         side = hit.side
         lines = ctx.lines if side is Side.NEW else ctx.old_lines
         self.collect_secrets(hit, lines)
+        if hit.severity is not None and hit.severity > rule.meta.severity:
+            raise _InvalidSeverity
         old_run = old_valid is not None
         if hit.line is None:
             if rule.meta.scope is Scope.LINE or not _file_level_ok(fs.change) or old_run:
                 raise _InvalidHit
             return _Raw(
-                rule, fs, side, None, None, None, hit.message, hit.evidence, hit.redact, lines
+                rule,
+                fs,
+                side,
+                None,
+                None,
+                None,
+                hit.message,
+                hit.evidence,
+                hit.redact,
+                lines,
+                hit.severity,
             )
         if old_run and side is Side.OLD:
             return None  # the reversed change's old side is the new side: not compared
@@ -948,7 +979,17 @@ class _Review:
         column = hit.column if line == hit.line else None
         end_line = hit.end_line if hit.end_line is not None and hit.end_line > line else None
         return _Raw(
-            rule, fs, side, line, end_line, column, hit.message, hit.evidence, hit.redact, lines
+            rule,
+            fs,
+            side,
+            line,
+            end_line,
+            column,
+            hit.message,
+            hit.evidence,
+            hit.redact,
+            lines,
+            hit.severity,
         )
 
     def anchor_all(
@@ -967,9 +1008,9 @@ class _Review:
                 if not isinstance(hit, Hit) or hit.path is not None:
                     raise _InvalidHit
                 raw = self.anchor(rule, fs, hit, ctx, old_valid)
-            except _InvalidHit:
+            except _InvalidHit as exc:
                 if not old_run:
-                    self.rule_error(rule, fs, "rule reported a hit with an invalid location")
+                    self.rule_error(rule, fs, _invalid_message(exc))
                 continue
             if raw is not None:
                 raws.append(raw)
@@ -997,7 +1038,7 @@ class _Review:
             self.timed_out(rule, fs)
         if result.error is not None or result.overflow or result.timed_out or not old:
             return raws  # old side unknown or empty: keep every new hit
-        dropped = _match(fs, fresh, old)
+        dropped = _match(fs, fresh, old, self.effective)
         return [r for r in raws if id(r) not in dropped]
 
     # Runs.
@@ -1093,18 +1134,27 @@ class _Review:
                 fs = self.by_path[hit.path]
                 try:
                     raw = self.anchor(rule, fs, hit, fs.ctx)
-                except _InvalidHit:
-                    self.rule_error(rule, fs, "rule reported a hit with an invalid location")
+                except _InvalidHit as exc:
+                    self.rule_error(rule, fs, _invalid_message(exc))
                     continue
                 if raw is not None:
                     self.raws.append(raw)
 
 
-def _match(fs: _FileState, fresh: list[_Raw], old: list[_Raw]) -> set[int]:
-    """IDs of new raws an old raw of the same rule cancels (module docstring, step 4)."""
+def _match(
+    fs: _FileState,
+    fresh: list[_Raw],
+    old: list[_Raw],
+    effective: Callable[[_Raw], Severity],
+) -> set[int]:
+    """IDs of new raws an old raw of the same rule cancels (module docstring, step 4).
+
+    An old raw cancels only a new raw whose effective severity is at most its own.
+    """
     used = [False] * len(old)
     same: dict[tuple[int | None, str], deque[int]] = defaultdict(deque)
     anywhere: dict[str, deque[int]] = defaultdict(deque)
+    old_rank = [effective(raw).rank for raw in old]
     for i, raw in enumerate(old):
         key = raw.match_key()
         same[(fs.hunk_of(Side.OLD, raw.line or 0), key)].append(i)
@@ -1112,24 +1162,30 @@ def _match(fs: _FileState, fresh: list[_Raw], old: list[_Raw]) -> set[int]:
     dropped: set[int] = set()
     for raw in fresh:
         key = raw.match_key()
+        rank = effective(raw).rank
         hunk = fs.hunk_of(Side.NEW, raw.line or 0)
-        match = _take(same.get((hunk, key)), used) if hunk is not None else None
+        match = _take(same.get((hunk, key)), used, old_rank, rank) if hunk is not None else None
         if match is None:
-            match = _take(anywhere.get(key), used)
+            match = _take(anywhere.get(key), used, old_rank, rank)
         if match is not None:
             used[match] = True
             dropped.add(id(raw))
     return dropped
 
 
-def _take(queue: deque[int] | None, used: list[bool]) -> int | None:
-    while queue:
-        i = queue[0]
-        if used[i]:
-            queue.popleft()
-            continue
-        return i
-    return None
+def _take(queue: deque[int] | None, used: list[bool], old_rank: list[int], rank: int) -> int | None:
+    """The first unused old raw in ``queue`` whose severity rank is at least ``rank``."""
+    if not queue:
+        return None
+    while queue and used[queue[0]]:
+        queue.popleft()
+    return next((i for i in queue if not used[i] and old_rank[i] >= rank), None)
+
+
+def _invalid_message(exc: _InvalidHit) -> str:
+    if isinstance(exc, _InvalidSeverity):
+        return "rule reported a hit above its severity"
+    return "rule reported a hit with an invalid location"
 
 
 # --- Finishing: dedupe, severity, ignores, redaction, fingerprints, verdict ----------------
@@ -1169,10 +1225,9 @@ class _Proposal:
 
 
 class _Finisher:
-    def __init__(self, review: _Review, fail_on: FailOn, severities: dict[str, Severity]) -> None:
+    def __init__(self, review: _Review, fail_on: FailOn) -> None:
         self.review = review
         self.fail_on = fail_on
-        self.severities = severities
         self.proposed: list[_Proposal] = []
         self.notes: dict[tuple[str, str], ConfigNote] = {}
         self._config: dict[tuple[str, str], str | None] = {}
@@ -1300,14 +1355,16 @@ class _Finisher:
     def finish(self, secrets: Sequence[str]) -> tuple[list[Finding], list[Suppressed]]:
         review = self.review
         raws: list[_Raw] = []
-        seen: set[tuple[str, str, Side, int | None]] = set()
+        seen: dict[tuple[str, str, Side, int | None], int] = {}
         for raw in review.raws:
-            if raw.key in seen:
-                continue
-            seen.add(raw.key)
-            raw.severity = self.severities[raw.rule.id]
+            raw.severity = review.effective(raw)
             raw.blocking = _blocks(raw.severity, self.fail_on)
-            raws.append(raw)
+            at = seen.get(raw.key)
+            if at is None:
+                seen[raw.key] = len(raws)
+                raws.append(raw)
+            elif raw.severity > raws[at].severity:
+                raws[at] = raw
         config: dict[int, str] = {}
         for raw in raws:
             reason = self.config_reason(raw)
@@ -1317,7 +1374,7 @@ class _Finisher:
         for raw in self.suppression_findings():
             if raw.key in seen:
                 continue
-            seen.add(raw.key)
+            seen[raw.key] = len(raws)
             raws.append(raw)
             reason = self.config_reason(raw)
             if reason is not None:
@@ -1442,7 +1499,7 @@ def _run(
     for message in changeset.issues:
         run.issue("changeset", message)
     rules: list[Rule] = []
-    severities: dict[str, Severity] = {}
+    severities = run.severities
     for rule in registry.all():
         if not policy.enabled(rule.meta):
             continue
@@ -1456,7 +1513,7 @@ def _run(
     run.run_files(rules)
     run.run_change(rules)
     secrets = sorted(run.secrets, key=lambda s: (-len(s), s))
-    finisher = _Finisher(run, fail_on, severities)
+    finisher = _Finisher(run, fail_on)
     findings, suppressed = finisher.finish(secrets)
     capped = _cap(findings, "findings", run)
     if len(suppressed) > MAX_FINDINGS:
