@@ -211,5 +211,5 @@ on Windows) and is unrestricted; `--config FILE` adds another trusted file, and
 
 MIT. See [LICENSE](LICENSE).
 
-[site-docs]: https://codeveto.example/docs/
-[site-rules]: https://codeveto.example/rules/
+[site-docs]: https://github.com/spink-dev/codeveto/tree/main/site/src/content/docs
+[site-rules]: https://github.com/spink-dev/codeveto/blob/main/site/src/content/docs/rules.md
