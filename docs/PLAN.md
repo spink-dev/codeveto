@@ -19,8 +19,8 @@ Merge gate: after each B merge the orchestrator runs the full examples and corpu
 
 | # | Task | Tier | Depends | Status |
 | --- | --- | --- | --- | --- |
-| A1 | Scaffold | Light | — | doing |
-| W1 | Website scaffold and design system | Medium | A1 | doing |
+| A1 | Scaffold | Light | — | done |
+| W1 | Website scaffold and design system | Medium | A1 | done |
 | A2a | Model and frozen rule types | Careful | A1 | todo |
 | A2b | Git intake: range, commit, staged + fixture builder | Careful | A2a | todo |
 | A2c | Worktree mode and trust anchor | Heavy | A2b | todo |
