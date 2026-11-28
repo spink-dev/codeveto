@@ -58,7 +58,7 @@ Each task: `src/codeveto/rules/<pack>.py`, `src/codeveto/rules/examples/<pack>.p
 | B3 | agent | Careful |
 | B4 | ci, deps | Careful |
 | B5 | python | Medium (done) |
-| B6 | js | Medium |
+| B6 | js | Medium (done) |
 | B7 | go, rust, shell, docker | Medium |
 | B8 | sql, config, hygiene | Medium |
 | B9 | tests | Medium (done) |
