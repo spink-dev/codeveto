@@ -1,4 +1,4 @@
-"""Shared helpers for the AI-layer tests: fake detectors and changesets.
+"""Shared helpers for the AI-layer tests: fake detectors, changesets, a fake provider.
 
 Nothing here talks to a network or imports an AI SDK. Fake secrets are built
 from fragments so the repository never holds a literal credential-shaped
@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
 from codeveto.ai.packets import Packet
+from codeveto.ai.providers import Outcome, ProviderUnavailable, Request, Usage
 from codeveto.model import Changeset, FileChange
 from codeveto.rules.base import FileContext, Hit, Registry
 
@@ -20,8 +23,10 @@ __all__ = [
     "BASE",
     "HEAD",
     "SECRET",
+    "FakeProvider",
     "answer",
     "changeset",
+    "echo_empty",
     "finding",
     "registry",
 ]
@@ -126,3 +131,50 @@ def finding(packet: Packet, side: str, line: int, /, **overrides: Any) -> dict[s
 
 def answer(packet: Packet, *findings: dict[str, Any]) -> str:
     return json.dumps({"packet_id": packet.packet_id, "findings": list(findings)})
+
+
+@dataclass
+class FakeProvider:
+    """A provider double: ``respond(request) -> Outcome`` decides each answer.
+
+    Records every request (with the number of requests in flight when it
+    arrived) and never touches the network.
+    """
+
+    respond: Callable[[Request], Outcome]
+    name: str = "claude"
+    model: str | None = "fake-model"
+    endpoint: str | None = "api.example.invalid"
+    effort: str | None = "high"
+    unavailable: str | None = None
+    requests: list[Request] = field(default_factory=list)
+    concurrent: list[int] = field(default_factory=list)
+    prepared: bool = False
+    _active: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def prepare(self) -> None:
+        if self.unavailable is not None:
+            raise ProviderUnavailable(self.unavailable)
+        self.prepared = True
+
+    def review(self, request: Request) -> Outcome:
+        with self._lock:
+            self._active += 1
+            self.requests.append(request)
+            self.concurrent.append(self._active)
+        try:
+            return self.respond(request)
+        finally:
+            with self._lock:
+                self._active -= 1
+
+
+def echo_empty(usage: Usage | None = None) -> Callable[[Request], Outcome]:
+    """A responder that abstains on every packet."""
+
+    def respond(request: Request) -> Outcome:
+        text = json.dumps({"packet_id": request.packet_id, "findings": []})
+        return Outcome("ok", text, "fake-model", usage or Usage(100, 10, 0, 0))
+
+    return respond
