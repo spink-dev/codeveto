@@ -607,6 +607,36 @@ def _exception_like(name: str) -> bool:
     return name[:1].isupper() and name.endswith(("Error", "Exception")) and name != "Error"
 
 
+def _expects_exception(func: ast.expr) -> bool:
+    """A context manager that expects its body to raise or warn: ``pytest.raises``,
+    ``self.assertRaises(Regex)``, ``pytest.warns``, ``deprecated_call``, or a test
+    helper such as ``self.check_suggestion(...)`` or ``expect_error(...)``."""
+    name = _final_name(func) or ""
+    lowered = name.lower()
+    return (
+        "raises" in lowered
+        or "warns" in lowered
+        or name.startswith(("assert", "expect", "check_"))
+        or name == "deprecated_call"
+    )
+
+
+def _expecting_bodies(tree: ast.AST) -> set[int]:
+    """IDs of statements inside a ``with`` whose context manager expects an exception."""
+    inside: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.With, ast.AsyncWith)):
+            continue
+        if not any(
+            isinstance(item.context_expr, ast.Call) and _expects_exception(item.context_expr.func)
+            for item in node.items
+        ):
+            continue
+        for statement in node.body:
+            inside.update(id(n) for n in ast.walk(statement))
+    return inside
+
+
 @rule(
     id="python/missing-raise",
     severity="error",
@@ -626,12 +656,16 @@ def missing_raise(ctx: FileContext) -> Iterator[Hit]:
     module (``errors.ValidationError(...)``).
 
     Silent for methods (``self.LogError(...)`` in CamelCase-method code bases), for
-    a name the module defines as a function, and for a bare ``Error(...)``, which
-    result-type libraries use as a constructor.
+    a name the module defines as a function, for a bare ``Error(...)``, which
+    result-type libraries use as a constructor, and inside a ``with`` block that
+    expects an exception or warning (``pytest.raises``, ``self.assertRaises``,
+    ``self.assertRaisesRegex``, ``pytest.warns``): there the constructor call is
+    the code under test.
     """
     src = _source(ctx)
     if src is None:
         return
+    expecting = _expecting_bodies(src.tree)
     functions: set[str] = set()
     known: set[str] = set()
     modules: set[str] = set()
@@ -648,6 +682,8 @@ def missing_raise(ctx: FileContext) -> Iterator[Hit]:
             modules.update(a.asname or a.name.split(".")[0] for a in node.names)
     for node in ast.walk(src.tree):
         if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
+            continue
+        if id(node) in expecting:
             continue
         func = node.value.func
         name = _final_name(func)

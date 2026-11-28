@@ -217,6 +217,20 @@ EXAMPLES = {
             "    self_check = Reporter()\n    self_check.ReportError('done')\n",
             note="An exception stored for later, and a CamelCase method call.",
         ),
+        good(
+            "tests/test_errors.py",
+            "import pytest\n\n\ndef test_bad_keyword(self):\n"
+            "    with pytest.raises(TypeError):\n        ImportError(invalid='keyword')\n"
+            "    with self.assertRaisesRegex(TypeError, 'arguments'):\n"
+            "        ExceptionGroup('no errors')\n",
+            note="Inside pytest.raises or assertRaises the constructor call is what is tested.",
+        ),
+        bad(
+            "src/jobs.py",
+            "def run(job, lock):\n    with lock:\n        if job.done:\n"
+            "            RuntimeError('job ran twice')  # expect\n        job.start()\n",
+            note="A with block that expects nothing does not excuse the missing raise.",
+        ),
     ],
     "python/mutable-default": [
         bad(
