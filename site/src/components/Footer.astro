@@ -42,6 +42,13 @@ const links = [
     display: flex;
     flex-wrap: wrap;
     gap: 8px 22px;
-    margin-left: auto;
+  }
+
+  /* Push the links right only where the footer fits on one line; once it wraps,
+     every row starts at the left edge. */
+  @media (min-width: 960px) {
+    nav {
+      margin-left: auto;
+    }
   }
 </style>
