@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codeveto:report:v1",
+  "title": "CodeVeto JSON report v1",
+  "description": "Output of `codeveto review --format json` (SPEC 8). Only additive changes are made within v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool",
+    "verdict",
+    "exit_code",
+    "fail_on",
+    "target",
+    "summary",
+    "findings",
+    "proposed_ignores",
+    "ai",
+    "coverage",
+    "issues",
+    "config_notes"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "const": "codeveto" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[0-9A-Za-z.+-]+$" }
+      }
+    },
+    "verdict": { "enum": ["clear", "vetoed", "incomplete"] },
+    "exit_code": { "enum": [0, 1, 2] },
+    "fail_on": { "$ref": "#/$defs/fail_on" },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "base", "head", "merge_base", "anchor", "anchor_source", "anchor_notes"],
+      "properties": {
+        "mode": { "enum": ["range", "commit", "staged", "worktree"] },
+        "base": { "$ref": "#/$defs/oid_or_null" },
+        "head": { "$ref": "#/$defs/oid_or_null" },
+        "merge_base": { "$ref": "#/$defs/oid_or_null" },
+        "anchor": { "$ref": "#/$defs/oid_or_null" },
+        "anchor_source": { "enum": ["explicit", "upstream", "origin-head", "head", "base", "parent"] },
+        "anchor_notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "rules_run", "errors", "warnings", "notes", "blocking", "duration_ms"],
+      "properties": {
+        "files": { "$ref": "#/$defs/count" },
+        "rules_run": { "$ref": "#/$defs/count" },
+        "errors": { "$ref": "#/$defs/count" },
+        "warnings": { "$ref": "#/$defs/count" },
+        "notes": { "$ref": "#/$defs/count" },
+        "blocking": { "$ref": "#/$defs/count" },
+        "duration_ms": { "$ref": "#/$defs/count" }
+      }
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "proposed_ignores": { "type": "array", "items": { "$ref": "#/$defs/proposed_ignore" } },
+    "ai": { "$ref": "#/$defs/ai" },
+    "coverage": { "type": "array", "items": { "$ref": "#/$defs/coverage" } },
+    "issues": { "type": "array", "items": { "$ref": "#/$defs/issue" } },
+    "config_notes": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "fail_on": { "enum": ["error", "warning", "note", "never"] },
+    "severity": { "enum": ["error", "warning", "note"] },
+    "side": { "enum": ["new", "old"] },
+    "count": { "type": "integer", "minimum": 0 },
+    "line": { "type": ["integer", "null"], "minimum": 1 },
+    "string_or_null": { "type": ["string", "null"] },
+    "oid_or_null": {
+      "anyOf": [
+        { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+        { "type": "null" }
+      ]
+    },
+    "rule_id": { "type": "string", "maxLength": 200, "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" },
+    "benign_reasons": {
+      "description": "Coverage reasons that do not make a review incomplete (SPEC 5.6): a file not checked only for these reasons is benign.",
+      "enum": ["deleted file", "pure rename", "image binary"]
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fingerprint",
+        "rule",
+        "severity",
+        "blocking",
+        "path",
+        "old_path",
+        "side",
+        "line",
+        "end_line",
+        "column",
+        "message",
+        "hint",
+        "snippet",
+        "source"
+      ],
+      "properties": {
+        "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "rule": { "$ref": "#/$defs/rule_id" },
+        "severity": { "$ref": "#/$defs/severity" },
+        "blocking": { "type": "boolean" },
+        "path": { "type": "string", "minLength": 1 },
+        "old_path": { "$ref": "#/$defs/string_or_null" },
+        "side": { "$ref": "#/$defs/side" },
+        "line": { "$ref": "#/$defs/line" },
+        "end_line": { "$ref": "#/$defs/line" },
+        "column": { "$ref": "#/$defs/line" },
+        "message": { "type": "string" },
+        "hint": { "type": "string" },
+        "snippet": { "$ref": "#/$defs/string_or_null" },
+        "source": { "enum": ["rules", "ai"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 }
+      }
+    },
+    "proposed_ignore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "rule",
+        "reason",
+        "target_rule",
+        "target_line",
+        "severity",
+        "why",
+        "comment_changed"
+      ],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "line": { "type": "integer", "minimum": 1 },
+        "rule": { "type": "string" },
+        "reason": { "$ref": "#/$defs/string_or_null" },
+        "target_rule": { "$ref": "#/$defs/rule_id" },
+        "target_line": { "type": "integer", "minimum": 1 },
+        "severity": { "$ref": "#/$defs/severity" },
+        "why": {
+          "enum": [
+            "malformed",
+            "not-ignorable",
+            "added-by-change",
+            "covers-added-line",
+            "inline-ignores-disabled"
+          ]
+        },
+        "comment_changed": { "type": "boolean" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "status", "reason"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["checked", "partial", "skipped"] },
+        "reason": { "$ref": "#/$defs/string_or_null" }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "message", "path", "rule", "incomplete"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*$" },
+        "message": { "type": "string" },
+        "path": { "$ref": "#/$defs/string_or_null" },
+        "rule": { "anyOf": [{ "$ref": "#/$defs/rule_id" }, { "type": "null" }] },
+        "incomplete": { "type": "boolean" }
+      }
+    },
+    "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "provider",
+        "model",
+        "endpoint",
+        "run_id",
+        "effort",
+        "packets",
+        "coverage",
+        "usage",
+        "verified",
+        "rejected",
+        "rejections"
+      ],
+      "properties": {
+        "status": { "enum": ["off", "complete", "partial", "failed"] },
+        "provider": { "$ref": "#/$defs/string_or_null" },
+        "model": { "$ref": "#/$defs/string_or_null" },
+        "endpoint": { "$ref": "#/$defs/string_or_null" },
+        "run_id": { "$ref": "#/$defs/string_or_null" },
+        "effort": { "$ref": "#/$defs/string_or_null" },
+        "packets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["packet_id", "path", "status", "reason", "served_model"],
+            "properties": {
+              "packet_id": { "type": "string", "minLength": 1 },
+              "path": { "type": "string", "minLength": 1 },
+              "status": { "enum": ["verified", "refused", "truncated", "error", "skipped"] },
+              "reason": { "$ref": "#/$defs/string_or_null" },
+              "served_model": { "$ref": "#/$defs/string_or_null" }
+            }
+          }
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "reason"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string" }
+            }
+          }
+        },
+        "usage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens"
+          ],
+          "properties": {
+            "input_tokens": { "$ref": "#/$defs/count" },
+            "output_tokens": { "$ref": "#/$defs/count" },
+            "cache_creation_input_tokens": { "$ref": "#/$defs/count" },
+            "cache_read_input_tokens": { "$ref": "#/$defs/count" }
+          }
+        },
+        "verified": { "$ref": "#/$defs/count" },
+        "rejected": { "$ref": "#/$defs/count" },
+        "rejections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["packet_id", "reason", "detail"],
+            "properties": {
+              "packet_id": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 },
+              "detail": { "$ref": "#/$defs/string_or_null" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
