@@ -5286,6 +5286,82 @@ def weak_cipher(ctx: FileContext) -> Iterator[Hit]:
     yield from _scan(_File(ctx), _WEAK_CIPHER_PATS)
 
 
+# --- security/insecure-tls-version ---------------------------------------------------------------
+
+_OLD_TLS_PATS = (
+    _Pat(
+        _PY,
+        re.compile(
+            r"\bPROTOCOL_(?:SSLv2|SSLv3|TLSv1|TLSv1_1)(?!\w)|\b(?:SSLv2|SSLv3|TLSv1|TLSv1_1)_METHOD\b|\bssl\s*\.\s*wrap_socket\s*\("
+        ),
+        "Protocol version older than TLS 1.2 selected",
+        check=_not_import,
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bTLSVersion\s*\.\s*(?:SSLv3|TLSv1|TLSv1_1)(?!\w)"),
+        "Protocol version older than TLS 1.2 allowed",
+        requires=re.compile(r"\b(?:minimum|maximum)_version\b"),
+    ),
+    _Pat(
+        _JS,
+        re.compile(
+            r"\bsecureProtocol\s*:\s*[\"'`](?:SSLv2|SSLv3|TLSv1|TLSv1_1)_(?:client_|server_)?method[\"'`]|\b(?:minVersion|maxVersion)\s*:\s*[\"'`](?:SSLv3|TLSv1|TLSv1\.1)[\"'`]|\btls\s*\.\s*DEFAULT_MIN_VERSION\s*=\s*[\"'`](?:SSLv3|TLSv1|TLSv1\.1)[\"'`]"
+        ),
+        "Protocol version older than TLS 1.2 allowed",
+        view="text",
+    ),
+    _Pat(
+        _GO,
+        re.compile(
+            r"\b(?:MinVersion|MaxVersion)\s*(?::|=)\s*tls\s*\.\s*Version(?:SSL30|TLS10|TLS11)\b"
+        ),
+        "Protocol version older than TLS 1.2 allowed",
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bSSLContext\s*\.\s*getInstance\s*\(\s*\"(?:SSL|SSLv2|SSLv3|TLSv1|TLSv1\.1)\"|\bsetEnabledProtocols\s*\([^;]{0,400}?\"(?:SSLv2|SSLv3|TLSv1|TLSv1\.1)\"|\bTlsVersion\s*\.\s*(?:SSL_3_0|TLS_1_0|TLS_1_1)\b"
+        ),
+        "Protocol version older than TLS 1.2 allowed",
+        view="text",
+        check=_not_import,
+    ),
+)
+
+
+@rule(
+    id="security/insecure-tls-version",
+    severity="warning",
+    title="SSL 3.0, TLS 1.0 or TLS 1.1 selected",
+    languages=_CODE,
+    rationale=(
+        "SSL 3.0, TLS 1.0 and TLS 1.1 are deprecated (RFC 8996) and open to downgrade and "
+        "padding attacks."
+    ),
+    hint="Require TLS 1.2 or newer (the default contexts of current libraries already do).",
+    tags={"security", "crypto", "cwe-326", "cwe-757"},
+)
+def insecure_tls_version(ctx: FileContext) -> Iterator[Hit]:
+    """Old protocol versions chosen explicitly.
+
+    Python: ``ssl.PROTOCOL_SSLv2``/``SSLv3``/``TLSv1``/``TLSv1_1``,
+    ``TLSVersion.SSLv3``/``TLSv1``/``TLSv1_1`` as a minimum or maximum
+    version, pyOpenSSL ``*_METHOD`` of those versions, ``ssl.wrap_socket``.
+    JS/TS: ``secureProtocol`` of an old method, ``minVersion``/
+    ``maxVersion`` of ``TLSv1``/``TLSv1.1``, ``tls.DEFAULT_MIN_VERSION``.
+    Go: ``MinVersion``/``MaxVersion`` of ``tls.VersionSSL30``/``TLS10``/
+    ``TLS11``. Java/Kotlin: ``SSLContext.getInstance("SSL"|"TLSv1"|...)``,
+    ``setEnabledProtocols`` with an old version, OkHttp ``TlsVersion``
+    ``TLS_1_0``/``TLS_1_1``.
+
+    Ignores: ``PROTOCOL_TLS_CLIENT``, ``create_default_context()``,
+    ``SSLContext.getInstance("TLS")``, minimums of TLS 1.2 or higher, and
+    ``import`` lines.
+    """
+    yield from _scan(_File(ctx), _OLD_TLS_PATS)
+
+
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------

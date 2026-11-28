@@ -797,6 +797,21 @@ EXAMPLES = {
             "}\n",
         ),
     ],
+    "security/insecure-tls-version": [
+        bad(
+            "app/tls.py",
+            "import ssl\n\nctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)  # expect\n",
+        ),
+        bad(
+            "internal/client/tls.go",
+            "package client\n\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS10}  // expect\n",
+        ),
+        good("app/tls.py", "import ssl\n\nctx = ssl.create_default_context()\n"),
+        good(
+            "internal/client/tls.go",
+            "package client\n\nvar cfg = &tls.Config{MinVersion: tls.VersionTLS12}\n",
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",
