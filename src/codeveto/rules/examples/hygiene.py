@@ -464,3 +464,533 @@ EXAMPLES = {
         ),
     ],
 }
+
+
+# --- The 0.2.0 languages -----------------------------------------------------------------
+
+_BLANKET = [
+    (
+        bad(
+            "src/main/java/shop/Legacy.java",
+            '@SuppressWarnings("all")  // expect\n'
+            "class Legacy {\n  List items = new ArrayList();\n}\n",
+        ),
+        good(
+            "src/main/java/shop/Legacy.java",
+            '@SuppressWarnings({"rawtypes", "unchecked"})\n'
+            "class Legacy {\n  List items = new ArrayList();\n}\n",
+        ),
+    ),
+    (
+        bad(
+            "src/main/kotlin/shop/Legacy.kt",
+            '@file:Suppress("warnings")  // expect\n\npackage shop\n\nval items = listOf(1)\n',
+        ),
+        good(
+            "src/main/kotlin/shop/Legacy.kt",
+            '@file:Suppress("UNCHECKED_CAST")\n\npackage shop\n\nval items = listOf(1)\n',
+        ),
+    ),
+    (
+        bad(
+            "src/ring.c",
+            "static int ring_next(int i) { return (i + 1) % SIZE; }  // NOLINT  // expect\n",
+            note="clang-tidy's NOLINT without checks silences every check on the line.",
+        ),
+        good(
+            "src/ring.c",
+            "static int ring_next(int i) { return (i + 1) % SIZE; }  "
+            "// NOLINT(readability-magic-numbers)\n",
+        ),
+    ),
+    (
+        bad(
+            "src/ring.cc",
+            "#pragma clang diagnostic push\n"
+            '#pragma clang diagnostic ignored "-Weverything"  // expect\n'
+            '#include "legacy.h"\n'
+            "#pragma clang diagnostic pop\n",
+        ),
+        good(
+            "src/ring.cc",
+            "#pragma clang diagnostic push\n"
+            '#pragma clang diagnostic ignored "-Wdeprecated-declarations"\n'
+            '#include "legacy.h"\n'
+            "#pragma clang diagnostic pop\n",
+        ),
+    ),
+    (
+        bad(
+            "Sources/Ring.m",
+            "// NOLINTNEXTLINE  // expect\n"
+            "static NSInteger RingNext(NSInteger i) { return (i + 1) % 8; }\n",
+        ),
+        good(
+            "Sources/Ring.m",
+            "// NOLINTNEXTLINE(readability-magic-numbers)\n"
+            "static NSInteger RingNext(NSInteger i) { return (i + 1) % 8; }\n",
+        ),
+    ),
+    (
+        bad(
+            "src/Shop/Legacy.cs",
+            "#pragma warning disable  // expect\n"
+            "public class Legacy { public int unused; }\n"
+            "#pragma warning restore\n",
+        ),
+        good(
+            "src/Shop/Legacy.cs",
+            "#pragma warning disable CS0649 // set by the serializer\n"
+            "public class Legacy { public int unused; }\n"
+            "#pragma warning restore CS0649\n",
+        ),
+    ),
+    (
+        bad(
+            "src/main/scala/shop/Legacy.scala",
+            "@nowarn  // expect\nobject Legacy {\n  val items = List(1)\n}\n",
+        ),
+        good(
+            "src/main/scala/shop/Legacy.scala",
+            '@nowarn("cat=deprecation")\nobject Legacy {\n  val items = List(1)\n}\n',
+        ),
+    ),
+    (
+        bad(
+            "src/main/groovy/shop/Legacy.groovy",
+            "// codenarc-disable  // expect\nclass Legacy {\n  def items = [1]\n}\n",
+        ),
+        good(
+            "src/main/groovy/shop/Legacy.groovy",
+            "// codenarc-disable UnusedVariable\nclass Legacy {\n  def items = [1]\n}\n",
+        ),
+    ),
+    (
+        bad(
+            "Sources/Shop/Legacy.swift",
+            "// swiftlint:disable all  // expect\nstruct Legacy {\n    let items = [1]\n}\n",
+        ),
+        good(
+            "Sources/Shop/Legacy.swift",
+            "// swiftlint:disable:next identifier_name\nstruct Legacy {\n    let x = [1]\n}\n",
+        ),
+    ),
+    (
+        bad(
+            "lib/legacy.dart",
+            "// ignore_for_file: type=lint  // expect\n\nvar items = [1];\n",
+        ),
+        good(
+            "lib/legacy.dart",
+            "// ignore_for_file: avoid_print\n\nvoid main() => print([1]);\n",
+        ),
+    ),
+    (
+        bad(
+            "src/Legacy.php",
+            "<?php\n\n// phpcs:ignoreFile  // expect\n\nfunction legacy() { return 1; }\n",
+        ),
+        good(
+            "src/Legacy.php",
+            "<?php\n\n"
+            "// phpcs:ignore Squiz.Functions.GlobalFunction -- kept for the old API\n"
+            "function legacy() { return 1; }\n",
+        ),
+    ),
+    (
+        bad(
+            "lib/legacy.rb",
+            "# rubocop:disable all  # expect\ndef legacy\n  1\nend\n",
+        ),
+        good(
+            "lib/legacy.rb",
+            "# rubocop:disable Naming/MethodName\ndef Legacy\n  1\nend\n"
+            "# rubocop:enable Naming/MethodName\n",
+        ),
+    ),
+    (
+        bad(
+            "lib/Legacy.pm",
+            "package Legacy;\n\nno strict 'refs';  ## no critic  # expect\n\n1;\n",
+            note="Perl::Critic's ## no critic without a policy list silences every policy.",
+        ),
+        good(
+            "lib/Legacy.pm",
+            "package Legacy;\n\nno strict 'refs';  ## no critic (ProhibitNoStrict)\n\n1;\n",
+        ),
+    ),
+    (
+        bad(
+            "src/legacy.lua",
+            "local unused = 1  -- luacheck: ignore  -- expect\nreturn {}\n",
+        ),
+        good(
+            "src/legacy.lua",
+            "local unused = 1  -- luacheck: ignore 211\nreturn {}\n",
+        ),
+    ),
+    (
+        bad(
+            "R/legacy.R",
+            "legacy_Value <- function() 1  # nolint  # expect\n",
+        ),
+        good(
+            "R/legacy.R",
+            "legacy_Value <- function() 1  # nolint: object_name_linter.\n",
+        ),
+    ),
+    (
+        bad(
+            "lib/legacy.ex",
+            "defmodule Legacy do\n"
+            "  # credo:disable-for-next-line  # expect\n"
+            "  def run, do: IO.inspect(1)\n"
+            "end\n",
+        ),
+        good(
+            "lib/legacy.ex",
+            "defmodule Legacy do\n"
+            "  # credo:disable-for-next-line Credo.Check.Warning.IoInspect\n"
+            "  def run, do: IO.inspect(1)\n"
+            "end\n",
+        ),
+    ),
+]
+
+_WEAKENED_GOOD_OLD_CSPROJ = (
+    '<Project Sdk="Microsoft.NET.Sdk">\n'
+    "  <PropertyGroup>\n"
+    "    <TargetFramework>net8.0</TargetFramework>\n"
+    "    <Nullable>enable</Nullable>\n"
+    "    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n"
+    "    <NoWarn>$(NoWarn);CS1591</NoWarn>\n"
+    "  </PropertyGroup>\n"
+    "</Project>\n"
+)
+_CMAKE_OLD = (
+    "cmake_minimum_required(VERSION 3.20)\n"
+    "project(shop C)\n"
+    "add_library(shop src/cart.c)\n"
+    "target_compile_options(shop PRIVATE -Wall -Wextra -Werror)\n"
+)
+_PHPSTAN_OLD = "parameters:\n    level: 8\n    paths:\n        - src\n"
+_RUBOCOP_OLD = (
+    "AllCops:\n  NewCops: enable\n\nStyle/StringLiterals:\n  EnforcedStyle: double_quotes\n"
+)
+_DART_OLD = (
+    "include: package:lints/recommended.yaml\n\n"
+    "analyzer:\n"
+    "  language:\n"
+    "    strict-casts: true\n\n"
+    "linter:\n"
+    "  rules:\n"
+    "    avoid_print: true\n"
+)
+
+_WEAKENED = [
+    bad(
+        "src/Shop/Shop.csproj",
+        _WEAKENED_GOOD_OLD_CSPROJ.replace(
+            "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n",
+            "<TreatWarningsAsErrors>false</TreatWarningsAsErrors>  <!-- expect -->\n",
+        ),
+        old=_WEAKENED_GOOD_OLD_CSPROJ,
+        note="Warnings no longer fail the build.",
+    ),
+    bad(
+        "src/Shop/Shop.csproj",
+        _WEAKENED_GOOD_OLD_CSPROJ.replace(
+            "<NoWarn>$(NoWarn);CS1591</NoWarn>\n",
+            "<NoWarn>$(NoWarn);CS1591;CS8618</NoWarn>  <!-- expect -->\n",
+        ),
+        old=_WEAKENED_GOOD_OLD_CSPROJ,
+        note="A new code in NoWarn silences it for the whole project.",
+    ),
+    bad(
+        "CMakeLists.txt",
+        _CMAKE_OLD.replace(" -Werror)", ")"),
+        old=_CMAKE_OLD.replace("-Werror)", "-Werror)  # expect"),
+        note="-Werror dropped from the compile options.",
+    ),
+    bad(
+        "build.gradle.kts",
+        "kotlin {\n  compilerOptions {\n    allWarningsAsErrors = false  // expect\n  }\n}\n",
+        old="kotlin {\n  compilerOptions {\n    allWarningsAsErrors = true\n  }\n}\n",
+    ),
+    bad(
+        "phpstan.neon.dist",
+        _PHPSTAN_OLD.replace("level: 8", "level: 5  # expect"),
+        old=_PHPSTAN_OLD,
+    ),
+    bad(
+        "psalm.xml",
+        '<?xml version="1.0"?>\n<psalm errorLevel="4">  <!-- expect -->\n</psalm>\n',
+        old='<?xml version="1.0"?>\n<psalm errorLevel="2">\n</psalm>\n',
+        note="A higher Psalm errorLevel reports less.",
+    ),
+    bad(
+        ".rubocop.yml",
+        _RUBOCOP_OLD + "\nMetrics/MethodLength:  # expect\n  Enabled: false\n",
+        old=_RUBOCOP_OLD,
+    ),
+    bad(
+        ".swiftlint.yml",
+        "disabled_rules:\n  - todo\n  - force_cast  # expect\n",
+        old="disabled_rules:\n  - todo\n",
+    ),
+    bad(
+        "analysis_options.yaml",
+        _DART_OLD.replace("strict-casts: true", "strict-casts: false  # expect"),
+        old=_DART_OLD,
+    ),
+    good(
+        "src/Shop/Shop.csproj",
+        _WEAKENED_GOOD_OLD_CSPROJ.replace(
+            "<NoWarn>$(NoWarn);CS1591</NoWarn>\n", "<NoWarn>$(NoWarn)</NoWarn>\n"
+        ),
+        old=_WEAKENED_GOOD_OLD_CSPROJ,
+        note="A NoWarn code removed tightens the build.",
+    ),
+    good(
+        "CMakeLists.txt",
+        _CMAKE_OLD.replace("-Wextra -Werror)", "-Wextra -Wpedantic -Werror)")
+        + "# -Wno-error was needed for the old compiler\n",
+        old=_CMAKE_OLD,
+        note="A flag added and a comment that mentions -Wno-error.",
+    ),
+    good(
+        "phpstan.neon",
+        _PHPSTAN_OLD.replace("level: 8", "level: max"),
+        old=_PHPSTAN_OLD,
+    ),
+    good(
+        ".rubocop.yml",
+        _RUBOCOP_OLD + "\nMetrics/MethodLength:\n  Max: 20\n",
+        old=_RUBOCOP_OLD,
+        note="Configuring a cop is not disabling it.",
+    ),
+    good(
+        "analysis_options.yaml",
+        _DART_OLD.replace("avoid_print: true", "avoid_print: true\n    prefer_const: true"),
+        old=_DART_OLD,
+    ),
+]
+
+_COMMENTED = [
+    (
+        bad(
+            "src/cart.c",
+            "int cart_total(const int *items, int n) {\n"
+            "    int total = 0;\n"
+            "    // for (int i = 0; i < n; i++) {  // expect\n"
+            "    //     total += items[i];\n"
+            "    // }\n"
+            "    return total;\n"
+            "}\n",
+        ),
+        good(
+            "src/cart.c",
+            "int cart_total(const int *items, int n) {\n"
+            "    // Sum the items; the caller has already\n"
+            "    // checked that n is not negative and that\n"
+            "    // the array holds at least n items.\n"
+            "    int total = 0;\n"
+            "    for (int i = 0; i < n; i++) total += items[i];\n"
+            "    return total;\n"
+            "}\n",
+        ),
+    ),
+    (
+        bad(
+            "src/Shop/Cart.cs",
+            "public class Cart\n{\n"
+            "    // public int Total()  // expect\n"
+            "    // {\n"
+            "    //     return items.Sum();\n"
+            "    // }\n"
+            "}\n",
+        ),
+        good(
+            "src/Shop/Cart.cs",
+            "public class Cart\n{\n"
+            "    /// <example>\n"
+            "    /// var total = cart.Total();\n"
+            "    /// </example>\n"
+            "    public int Total() => items.Sum();\n"
+            "}\n",
+        ),
+    ),
+    (
+        bad(
+            "src/Cart.php",
+            "<?php\n\n"
+            "function total(array $items): int\n{\n"
+            "    # foreach ($items as $item) {  // expect\n"
+            "    #     $total += $item;\n"
+            "    # }\n"
+            "    return array_sum($items);\n"
+            "}\n",
+        ),
+        good(
+            "src/Cart.php",
+            "<?php\n\n"
+            "// Totals are kept in cents: a float would lose\n"
+            "// precision on large orders, and the payment\n"
+            "// provider expects whole numbers anyway.\n"
+            "function total(array $items): int\n{\n    return array_sum($items);\n}\n",
+        ),
+    ),
+    (
+        bad(
+            "main.tf",
+            'resource "aws_s3_bucket" "logs" {\n  bucket = "shop-logs"\n}\n\n'
+            '# resource "aws_s3_bucket" "backup" {  # expect\n'
+            '#   bucket = "shop-backup"\n'
+            "# }\n",
+        ),
+        good(
+            "main.tf",
+            "# Logs are kept for 90 days; the lifecycle rule\n"
+            "# lives in the logging module so that every\n"
+            "# environment gets the same retention.\n"
+            'resource "aws_s3_bucket" "logs" {\n  bucket = "shop-logs"\n}\n',
+        ),
+    ),
+    (
+        bad(
+            "lib/cart.rb",
+            "class Cart\n  # def total  # expect\n  #   items.sum(&:price)\n  # end\nend\n",
+        ),
+        good(
+            "lib/cart.rb",
+            "class Cart\n"
+            "  # Sums the prices.\n"
+            "  #\n"
+            "  #   cart = Cart.new\n"
+            "  #   total = cart.total\n"
+            "  #   puts(total)\n"
+            "  def total = items.sum(&:price)\n"
+            "end\n",
+            note="An rdoc example indented under prose is documentation.",
+        ),
+    ),
+    (
+        bad(
+            "src/cart.lua",
+            "local M = {}\n"
+            "-- function M.total(items)  -- expect\n"
+            "--   local sum = 0\n"
+            "--   return sum\n"
+            "-- end\n"
+            "return M\n",
+        ),
+        good(
+            "src/cart.lua",
+            "local M = {}\n"
+            "--- Sum the prices.\n"
+            "--- @param items table\n"
+            "--- @return number\n"
+            "function M.total(items) return 0 end\n"
+            "return M\n",
+        ),
+    ),
+    (
+        bad(
+            "R/cart.R",
+            "# total <- function(items) {  # expect\n"
+            "#   sum(items)\n"
+            "# }\n"
+            "total <- function(items) sum(items, na.rm = TRUE)\n",
+        ),
+        good(
+            "R/cart.R",
+            "#' Sum the prices\n"
+            "#' @param items numeric vector\n"
+            "#' @examples total(c(1, 2))\n"
+            "total <- function(items) sum(items, na.rm = TRUE)\n",
+        ),
+    ),
+    (
+        bad(
+            "lib/cart.ex",
+            "defmodule Cart do\n"
+            "  # def total(items) do  # expect\n"
+            "  #   Enum.sum(items)\n"
+            "  # end\n"
+            "end\n",
+        ),
+        good(
+            "lib/cart.ex",
+            "defmodule Cart do\n"
+            "  # Totals are integers in cents, so that\n"
+            "  # rounding never drifts between the cart\n"
+            "  # and the invoice.\n"
+            "  def total(items), do: Enum.sum(items)\n"
+            "end\n",
+        ),
+    ),
+    (
+        bad(
+            "src/Cart.ps1",
+            "function Get-Total($Items) {\n"
+            "    # $total = 0  # expect\n"
+            "    # foreach ($item in $Items) { $total += $item }\n"
+            "    # Write-Output $total\n"
+            "    ($Items | Measure-Object -Sum).Sum\n"
+            "}\n",
+        ),
+        good(
+            "src/Cart.ps1",
+            "function Get-Total($Items) {\n"
+            "    # .SYNOPSIS\n"
+            "    # Sums the prices.\n"
+            "    # .EXAMPLE\n"
+            "    ($Items | Measure-Object -Sum).Sum\n"
+            "}\n",
+        ),
+    ),
+    (
+        bad(
+            "lib/Cart.pm",
+            "package Cart;\n\n"
+            "# sub total {  # expect\n"
+            "#   my ($self) = @_;\n"
+            "#   return sum @{ $self->{items} };\n"
+            "# }\n\n1;\n",
+        ),
+        good(
+            "lib/Cart.pm",
+            "package Cart;\n\n"
+            "## Totals are kept in cents.\n"
+            "## my $total = 0;\n"
+            "## return $total;\n\n1;\n",
+            note="A ## comment block is a Perl banner, not code.",
+        ),
+    ),
+    (
+        bad(
+            "lib/cart.dart",
+            "int total(List<int> items) {\n"
+            "  // var sum = 0;  // expect\n"
+            "  // for (final item in items) sum += item;\n"
+            "  // return sum;\n"
+            "  return items.fold(0, (a, b) => a + b);\n"
+            "}\n",
+        ),
+        good(
+            "lib/cart.dart",
+            "/// Sums the items.\n"
+            "///\n"
+            "/// ```dart\n"
+            "/// total([1, 2]);\n"
+            "/// ```\n"
+            "int total(List<int> items) => items.fold(0, (a, b) => a + b);\n",
+        ),
+    ),
+]
+
+for _bad, _good in _BLANKET:
+    EXAMPLES["hygiene/blanket-suppression"].extend((_bad, _good))
+EXAMPLES["hygiene/quality-gate-weakened"].extend(_WEAKENED)
+for _bad, _good in _COMMENTED:
+    EXAMPLES["hygiene/commented-out-code"].extend((_bad, _good))

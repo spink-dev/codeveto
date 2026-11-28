@@ -1,0 +1,20 @@
+require "rails_helper"
+
+RSpec.describe Checkout do
+  let(:cart) { Cart.new(items: [Item.new(price: 500)]) }
+
+  it "charges the cart total" do
+    payment = Checkout.new(cart).call
+    expect(payment.amount).to eq(500)
+  end
+
+  it "sends a receipt" do
+    Checkout.new(cart).call
+    expect(ReceiptMailer.deliveries.size).to eq(1)
+  end
+
+  it "refunds a cancelled order" do
+    order = Checkout.new(cart).call.order
+    expect(Refund.new(order).call).to be_success
+  end
+end

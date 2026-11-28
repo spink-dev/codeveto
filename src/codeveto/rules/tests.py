@@ -15,8 +15,79 @@ from codeveto.model import FileKind, FileStatus, Side, git_lines
 from codeveto.rules.base import ChangeContext, FileContext, Hit, LineText, rule
 from codeveto.yamlish import to_python
 
-TESTED_LANGUAGES = frozenset({"python", "javascript", "typescript", "go", "rust", "java", "kotlin"})
-"""Languages whose source changes are expected to come with tests."""
+NEW_LANGUAGES = frozenset(
+    {
+        "c",
+        "cpp",
+        "objc",
+        "csharp",
+        "scala",
+        "groovy",
+        "swift",
+        "dart",
+        "php",
+        "ruby",
+        "perl",
+        "lua",
+        "r",
+        "elixir",
+        "powershell",
+    }
+)
+"""The 0.2.0 code languages the tests pack knows (HCL only through ``.tftest.hcl`` shapes)."""
+
+OLD_LANGUAGES = frozenset({"python", "javascript", "typescript", "go", "rust", "java", "kotlin"})
+TESTED_LANGUAGES = OLD_LANGUAGES | NEW_LANGUAGES
+"""Languages whose source changes are expected to come with tests.
+
+HCL is left out: a Terraform change is infrastructure configuration, and
+``terraform test`` files are still rare, so the rule would fire on nearly
+every infrastructure change.
+"""
+
+_BUILD_SCRIPT_NAMES = frozenset(
+    {
+        "Jenkinsfile",
+        "Rakefile",
+        "Podfile",
+        "Fastfile",
+        "Appfile",
+        "Matchfile",
+        "Vagrantfile",
+        "Brewfile",
+        "Guardfile",
+        "Capfile",
+        "Berksfile",
+        "Dangerfile",
+        "Gemfile",
+        "cpanfile",
+        "Makefile.PL",
+        "Build.PL",
+        "config.ru",
+    }
+)
+_BUILD_SCRIPT_SUFFIXES = (
+    ".gradle",
+    ".jenkinsfile",
+    ".rake",
+    ".gemspec",
+    ".rockspec",
+    ".psd1",
+    ".sbt",
+)
+
+
+def build_script(path: str) -> bool:
+    """Is ``path`` a build, CI or packaging script rather than program code?
+
+    Jenkins pipelines, Gradle and sbt builds, Rake tasks, Fastlane and
+    CocoaPods files, gem and rock specs, Perl build scripts and PowerShell
+    module manifests run tooling; nobody writes unit tests for them.
+    """
+    name = path.rsplit("/", 1)[-1]
+    if name in _BUILD_SCRIPT_NAMES or name.startswith("Jenkinsfile"):
+        return True
+    return name.endswith(_BUILD_SCRIPT_SUFFIXES)
 
 
 def _has_code(
@@ -121,11 +192,15 @@ def untested_change(ctx: ChangeContext) -> Iterator[Hit]:
     """Source code changed and no test code was added or modified.
 
     A code change is a :func:`changed_code_lines` line of a source-class file
-    in Python, JavaScript, TypeScript, Go, Rust, Java or Kotlin, outside
-    in-file test regions. A test change is such a line in a test-class file,
-    or inside a Rust ``#[cfg(test)]`` item or Go test function; deleting test
-    files or lines, comment and whitespace edits do not count. Reports once,
-    at the first changed code line of the first such source file.
+    in Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, C, C++,
+    Objective-C, C#, Scala, Groovy, Swift, Dart, PHP, Ruby, Perl, Lua, R,
+    Elixir or PowerShell, outside in-file test regions; build and CI scripts
+    (Jenkinsfile, ``*.gradle``, Rakefile, ``*.gemspec``, Podfile and the
+    like, see :func:`build_script`) are not program code. A test change is
+    such a line in a test-class file, or inside a Rust ``#[cfg(test)]`` item
+    or Go test function; deleting test files or lines, comment and whitespace
+    edits do not count. Reports once, at the first changed code line of the
+    first such source file.
     """
     first: tuple[str, int] | None = None
     count = 0
@@ -138,6 +213,8 @@ def untested_change(ctx: ChangeContext) -> Iterator[Hit]:
         if f.file_class == "test" or any(f.in_test_region(n) for n in lines):
             return
         if f.file_class != "source" or f.language not in TESTED_LANGUAGES:
+            continue
+        if f.language in NEW_LANGUAGES and build_script(f.path):
             continue
         code = [n for n in lines if not f.in_test_region(n)]
         if code:
@@ -204,7 +281,87 @@ def _mask(text: str, language: str, path: str) -> str:
 def _family(language: str) -> str:
     if language in _JS:
         return "js"
+    if language == "c":
+        return "cpp"
     return "jvm" if language in _JVM else language
+
+
+def _indent(line: str) -> int:
+    expanded = line.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip())
+
+
+@dataclass(frozen=True, slots=True)
+class _Guard:
+    """When a skip call inside a test body is unconditional (see :func:`_unconditional`)."""
+
+    opener: re.Pattern[str]
+    """The enclosing line (stripped, masked) that makes the call unconditional."""
+    prefix: re.Pattern[str] = re.compile(r"")
+    """What may stand before the call on its line (``fullmatch``)."""
+    top_level: bool = False
+    """Is a call with no enclosing line (indentation 0) unconditional?"""
+    continued: re.Pattern[str] | None = None
+    """A line this matches goes on below: its next lines may hold the modifier."""
+
+
+_CONDITIONAL_START = re.compile(
+    r"(?:if|unless|elsif|elseif|else|when|case|guard|rescue|catch|while|until|for|foreach"
+    r"|switch|try|except)\b|[}]"
+)
+_CONDITIONAL_AFTER = re.compile(r"\s(?:if|unless|and|or)\s|&&|\|\||\?")
+_DIRECTIVE = re.compile(r"[ \t]{0,200}#[ \t]{0,4}(if|ifdef|ifndef|elif|elseif|else|endif)\b")
+_TRAILING_COMMENT = re.compile(r"(?:^|[ \t])(?:#|//|--|/\*[ \t]{0,4000}\*/)[ \t]{0,4000}$")
+
+
+def _unconditional(masked_lines: tuple[str, ...], number: int, start: int, guard: _Guard) -> bool:
+    """Does the call at ``start`` of line ``number`` always run when its test runs?
+
+    The text before the call must fit ``guard.prefix``, no ``if``/``unless``
+    modifier, ``&&``/``||`` or ``?`` may follow it, the line may not start a
+    branch, and the nearest earlier non-blank line with less indentation must
+    match ``guard.opener`` (a test function or block); a lone ``{`` defers to
+    the line above it (Allman braces).
+    """
+    line = _TRAILING_COMMENT.sub("", masked_lines[number - 1])
+    head = line[:start].strip()
+    if not guard.prefix.fullmatch(head) or _CONDITIONAL_START.match(line.strip()):
+        return False
+    if _CONDITIONAL_AFTER.search(line[start:]):
+        return False
+    row = line
+    for k in range(number, min(number + 4, len(masked_lines))):
+        if guard.continued is None or not guard.continued.search(row):
+            break
+        row = _TRAILING_COMMENT.sub("", masked_lines[k])
+        if _CONDITIONAL_AFTER.search(" " + row):
+            return False
+    width = _indent(line)
+    k = number - 2
+    floor = max(number - 1000, 0) - 1
+    closed = 0  # #endif lines seen: preprocessor blocks that ended before the call
+    while k > floor:
+        row = _TRAILING_COMMENT.sub("", masked_lines[k])
+        directive = _DIRECTIVE.match(row)
+        if directive is not None:
+            if directive.group(1) == "endif":
+                closed += 1
+            elif closed == 0:
+                return False  # under #if / #else (Swift, C, C#, Objective-C)
+            elif directive.group(1) in ("if", "ifdef", "ifndef"):
+                closed -= 1
+        if row.strip() and _indent(row) < width:
+            head = row.strip()
+            if head == "{":
+                k -= 1
+                while k > floor and not masked_lines[k].strip():
+                    k -= 1
+                head = _TRAILING_COMMENT.sub("", masked_lines[k]).strip() if k > floor else ""
+            if _CONDITIONAL_START.match(head):
+                return False
+            return guard.opener.search(head) is not None
+        k -= 1
+    return guard.top_level
 
 
 def _squash(text: str) -> str:
@@ -223,13 +380,46 @@ _JS_CHAIN = r"(?P<chain>(?:\.(?:describe|concurrent|sequential|serial|parallel))
 _JS_ONLY = re.compile(_JS_NAMES + _JS_CHAIN + r"\.only(?:\.each)?\s{0,4}[(`]")
 _JS_FOCUS = re.compile(r"(?<![\w$.])(?:fit|fdescribe|fcontext)\s{0,4}\(\s{0,4}[\"'`]")
 _PY_FOCUS = re.compile(r"(?<![\w.])pytest\.mark\.(?:only|focus)\b")
+_RB_WORD = r"(?<![\w.:@$])"
+_RB_TITLE = r"(?:[ \t]{1,4}|[ \t]{0,4}\([ \t]{0,4})(?:[\"']|%[qQ]?[({\[]|[A-Z])"
+_FOCUSES: dict[str, tuple[re.Pattern[str], ...]] = {
+    "ruby": (
+        re.compile(
+            _RB_WORD
+            + r"(?P<e>fit|fdescribe|fcontext|fspecify|fexample|ffeature|fscenario)"
+            + _RB_TITLE
+        ),
+        re.compile(
+            _RB_WORD + r"(?:it|describe|context|specify|example|feature|scenario|test)\b"
+            r"[^\n]{0,300}?,[ \t]{0,4}(?P<e>:focus\b|focus:[ \t]{0,4}true\b)"
+        ),
+        re.compile(r"^[ \t]{0,40}(?P<e>focus)[ \t]{0,40}$"),
+    ),
+    "dart": (re.compile(r"(?<![\w.$])(?P<e>solo[ \t]{0,4}:[ \t]{0,4}true)\b"),),
+    "groovy": (re.compile(r"(?<![\w.$])(?P<e>@IgnoreRest)\b"),),
+}
+
+
+def _focus_patterns(language: str) -> tuple[re.Pattern[str], ...]:
+    if language == "python":
+        return (_PY_FOCUS,)
+    if language in _JS:
+        return (_JS_ONLY, _JS_FOCUS)
+    return _FOCUSES.get(language, ())
+
+
+def _evidence(text: str, m: re.Match[str]) -> str:
+    """The match's ``e`` group when the pattern has one, else :func:`_found`."""
+    if "e" in m.re.groupindex and m.group("e") is not None:
+        return _squash(text[m.start("e") : m.end("e")])
+    return _found(text, m)
 
 
 @rule(
     id="tests/focused-test",
     severity="error",
     title="Focused test left in",
-    languages={"javascript", "typescript", "python"},
+    languages={"javascript", "typescript", "python", "ruby", "dart", "groovy"},
     scope="line",
     rationale=(
         "A focused test (it.only, describe.only, fit, @pytest.mark.only) makes the runner "
@@ -248,18 +438,22 @@ def focused_test(ctx: FileContext) -> Iterator[Hit]:
     ``.only(`` or ``.only.each``; ``fit(``, ``fdescribe(`` and ``fcontext(``
     only with a string title, so a helper or ``model.fit`` stays silent.
     Python has no built-in focus marker: only the ``pytest.mark.only`` and
-    ``pytest.mark.focus`` plugin markers count. Only code counts (strings and
-    comments are masked), and only in test files (the ``test`` class and
-    Cypress specs): a source file that defines or re-exports such names is
-    never a hit.
+    ``pytest.mark.focus`` plugin markers count. Ruby: RSpec ``fit``,
+    ``fdescribe``, ``fcontext`` (and the other f-prefixed example and group
+    methods) with a title, ``:focus`` or ``focus: true`` metadata on an
+    example or group, and minitest-focus's bare ``focus`` line. Dart:
+    ``solo: true`` on a ``test`` or ``group``. Groovy: Spock's
+    ``@IgnoreRest``. Only code counts (strings and comments are masked), and
+    only in test files (the ``test`` class and Cypress specs): a source file
+    that defines or re-exports such names is never a hit.
     """
     if not is_test_file(ctx):
         return
-    patterns = (_PY_FOCUS,) if ctx.language == "python" else (_JS_ONLY, _JS_FOCUS)
+    patterns = _focus_patterns(ctx.language)
     for number, text, masked in _code_windows(ctx):
         for pattern in patterns:
             for m in pattern.finditer(masked):
-                found = _found(text, m)
+                found = _evidence(text, m)
                 yield Hit(
                     number,
                     column=text.column(m.start()),
@@ -288,11 +482,6 @@ _GO_SKIP = re.compile(r"(?<![\w.])(?:t|b|f|tb)\.Skip(?:f|Now)?\s{0,4}\(")
 _RUST_IGNORE = re.compile(r"#\s{0,4}\[\s{0,4}ignore\b")
 _JVM_SKIP = re.compile(r"(?<![\w.$])@(?:Disabled|Ignore)\b")
 _GO_CONDITIONAL = ("if ", "if(", "}", "else", "case ", "default:", "for ", "select ", "switch ")
-
-
-def _indent(line: str) -> int:
-    expanded = line.expandtabs(4)
-    return len(expanded) - len(expanded.lstrip())
 
 
 def _go_unconditional(masked_lines: tuple[str, ...], number: int) -> bool:
@@ -348,23 +537,173 @@ def _python_module_skips(ctx: FileContext) -> Iterator[Hit]:
             )
 
 
-def _skip_patterns(language: str) -> tuple[re.Pattern[str], ...]:
+_RB_BODY = _Guard(
+    re.compile(r"(?:^def\s|\bdo(?:\s{0,4}\|[^|\n]{0,200}\|)?$|\{$)"),
+    continued=re.compile(r"[\\,(]\s{0,4000}$"),
+)
+_PL_GOES_ON = re.compile(r"[^;{}\s]\s{0,4000}$")
+_BRACE_FN = re.compile(r"(?:^|\s)(?:function|func|fn|void|def|sub)\b|\)\s{0,4}(?:\{|=>|:\s{0,4}\w)")
+_SKIPS: dict[str, tuple[tuple[re.Pattern[str], _Guard | None], ...]] = {
+    "ruby": (
+        (
+            re.compile(
+                _RB_WORD
+                + r"(?P<e>xit|xdescribe|xcontext|xspecify|xexample|xfeature|xscenario)"
+                + _RB_TITLE
+            ),
+            None,
+        ),
+        (
+            re.compile(
+                _RB_WORD + r"(?:it|describe|context|specify|example|feature|scenario|test)\b"
+                r"[^\n]{0,300}?,[ \t]{0,4}(?P<e>:skip\b|:pending\b"
+                r"|(?:skip|pending):[ \t]{0,4}(?:true\b|[\"']))"
+            ),
+            None,
+        ),
+        (
+            re.compile(
+                _RB_WORD + r"(?P<e>skip|pending)(?![\w?!:=])(?=[ \t(\"']|$)"
+                r"(?![ \t]{0,4}(?:[-+*/|&<>%]?=|<<|\.|\[|,|\)|=>))"
+            ),
+            _RB_BODY,
+        ),
+    ),
+    "php": (
+        (
+            re.compile(
+                r"(?:\$this->|self::|static::|parent::)(?P<e>markTest(?:Skipped|Incomplete))"
+                r"[ \t]{0,4}\("
+            ),
+            _Guard(_BRACE_FN, re.compile(r"(?:return)?")),
+        ),
+        (re.compile(r"\)[ \t]{0,4}->(?P<e>skip|todo)[ \t]{0,4}\([ \t]{0,4}[)\"']"), None),
+    ),
+    "csharp": (
+        (
+            re.compile(r"(?:\[|,)[ \t]{0,4}(?P<e>Ignore)(?:Attribute)?[ \t]{0,4}[(\],]"),
+            None,
+        ),
+        (
+            re.compile(
+                r"(?<![\w.])(?:Fact|Theory|SkippableFact|SkippableTheory)(?:Attribute)?"
+                r"[ \t]{0,4}\([^)\n]{0,300}?(?<![\w.])(?P<e>Skip)[ \t]{0,4}=(?!=)"
+            ),
+            None,
+        ),
+    ),
+    "swift": (
+        (
+            re.compile(r"(?<![\w.])throw[ \t]{1,4}(?P<e>XCTSkip)[ \t]{0,4}\("),
+            _Guard(re.compile(r"(?:^|\s)func\s")),
+        ),
+        (
+            re.compile(
+                r"@(?:Test|Suite)[ \t]{0,4}\([^)\n]{0,300}?\.(?P<e>disabled)[ \t]{0,4}"
+                r"(?:\((?![ \t]{0,4}if\b)|[,)])"
+            ),
+            None,
+        ),
+    ),
+    "objc": (
+        (
+            re.compile(r"(?<![\w])(?P<e>XCTSkip)[ \t]{0,4}\("),
+            _Guard(re.compile(r"^[-+][ \t]{0,4}\(")),
+        ),
+    ),
+    "dart": (
+        (re.compile(r"(?<![\w.$])(?P<e>skip[ \t]{0,4}:[ \t]{0,4}(?:true\b|[\"']))"), None),
+        (re.compile(r"(?<![\w.$])(?P<e>@Skip)\b"), None),
+    ),
+    "elixir": (
+        (
+            re.compile(
+                r"(?<![\w.])(?P<e>@(?:tag|moduletag|describetag)[ \t]{1,4}"
+                r"(?::skip\b|skip:[ \t]{0,4}(?:true\b|\")))"
+            ),
+            None,
+        ),
+    ),
+    "powershell": (
+        (
+            re.compile(
+                r"(?<![\w-])(?:It|Describe|Context)[ \t][^\n]{0,300}?[ \t]"
+                r"(?P<e>-(?:Skip|Pending))(?::[ \t]{0,4}\$true)?(?![\w:-])",
+                re.IGNORECASE,
+            ),
+            None,
+        ),
+    ),
+    "lua": (
+        (
+            re.compile(r"(?<![\w.:])(?P<e>pending)[ \t]{0,4}[(\"']"),
+            _Guard(re.compile(r"(?:\bfunction[ \t]{0,4}\([^)\n]{0,200}\)|\bdo)$"), top_level=True),
+        ),
+    ),
+    "r": (
+        (
+            re.compile(r"(?<![\w.])(?P<e>skip)[ \t]{0,4}\("),
+            _Guard(
+                re.compile(r"(?:^|[^\w.])(?:test_that|it|describe|function)[ \t]{0,4}\("),
+                top_level=True,
+            ),
+        ),
+    ),
+    "scala": (
+        (re.compile(r"(?<![\w.])(?P<e>ignore)[ \t]{0,4}\([ \t]{0,4}\""), None),
+        (re.compile(r"(?<![\w.])(?P<e>ignore)[ \t]{1,4}(?:should|must|can|when|in)\b"), None),
+        (re.compile(r"\"[ \t]{0,4}(?P<e>ignore)[ \t]{0,4}[({]"), None),
+        (re.compile(r"\"[ \t]{0,4}\.(?P<e>ignore)\b"), None),
+        (_JVM_SKIP, None),
+    ),
+    "groovy": ((_JVM_SKIP, None),),
+    "cpp": (
+        (
+            re.compile(
+                r"(?<![\w])(?:TYPED_)?TEST(?:_F|_P)?[ \t]{0,4}\([ \t]{0,4}"
+                r"(?:\w{1,200}[ \t]{0,4},[ \t]{0,4})?(?P<e>DISABLED_)\w"
+            ),
+            None,
+        ),
+        (
+            re.compile(r"(?<![\w])(?P<e>TEST_IGNORE(?:_MESSAGE)?)[ \t]{0,4}\("),
+            _Guard(_BRACE_FN),
+        ),
+    ),
+    "perl": (
+        (
+            re.compile(r"(?<![\w:>$])plan[ \t]{1,4}(?P<e>skip_all)\b"),
+            _Guard(re.compile(r"^(?:BEGIN|subtest|sub)\b"), top_level=True, continued=_PL_GOES_ON),
+        ),
+        (
+            re.compile(r"(?<![\w:>$@%])(?P<e>skip)[ \t]{0,4}[(\"']"),
+            _Guard(re.compile(r"^SKIP:[ \t]{0,4}\{"), continued=_PL_GOES_ON),
+        ),
+    ),
+}
+
+
+def _skip_patterns(language: str) -> tuple[tuple[re.Pattern[str], _Guard | None], ...]:
     if language in _JS:
-        return (_JS_SKIP, _JS_XSKIP)
-    return {
+        return ((_JS_SKIP, None), (_JS_XSKIP, None))
+    old = {
         "python": (_PY_SKIP,),
         "go": (_GO_SKIP,),
         "rust": (_RUST_IGNORE,),
         "java": (_JVM_SKIP,),
         "kotlin": (_JVM_SKIP,),
-    }.get(language, ())
+    }.get(language)
+    if old is not None:
+        return tuple((p, None) for p in old)
+    return _SKIPS.get(_family(language), ())
 
 
 @rule(
     id="tests/skipped-test",
     severity="warning",
     title="Test skipped",
-    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin"},
+    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin"}
+    | NEW_LANGUAGES,
     scope="line",
     rationale=(
         "A skipped test stops guarding the behaviour it covers, and skips added to get a "
@@ -391,7 +730,31 @@ def skipped_test(ctx: FileContext) -> Iterator[Hit]:
     - Go: ``t.Skip``/``Skipf``/``SkipNow`` directly in a function body (not
       under ``if``, ``case``, ``for`` or ``select``).
     - Rust: ``#[ignore]``. Java/Kotlin (a refinement): JUnit ``@Disabled``
-      and ``@Ignore``.
+      and ``@Ignore``; Groovy the same (Spock's ``@Ignore`` included).
+    - Ruby: RSpec ``xit``/``xdescribe``/``xcontext`` (and the other
+      x-prefixed methods) with a title, ``:skip``/``:pending`` or ``skip:
+      true`` metadata, and a ``skip``/``pending`` call (RSpec or Minitest)
+      directly in an example or test method, with no ``if``/``unless``
+      modifier.
+    - PHP: PHPUnit ``markTestSkipped``/``markTestIncomplete`` directly in a
+      test method (not under ``if``); Pest ``->skip()`` and ``->todo()`` with
+      no condition.
+    - C#: NUnit/MSTest ``[Ignore]`` (also inside an attribute list), xUnit
+      ``[Fact(Skip = ...)]``/``[Theory(Skip = ...)]``.
+    - Swift: ``throw XCTSkip(...)`` directly in a test function, Swift
+      Testing ``.disabled(...)`` without ``if:``. Objective-C: ``XCTSkip(...)``
+      directly in a method.
+    - Dart: ``skip: true`` or a ``skip:`` reason string, ``@Skip``. Elixir:
+      ``@tag :skip`` (also ``@moduletag``, ``@describetag``, ``skip:
+      "reason"``). PowerShell: Pester ``-Skip``/``-Pending`` on ``It``,
+      ``Describe`` or ``Context`` (not ``-Skip:$condition``). Lua: busted
+      ``pending(...)``. R: testthat ``skip(...)`` directly in a test or at
+      file level (``skip_if``, ``skip_on_cran`` and the like are conditions).
+    - Scala: ScalaTest ``ignore(...)``, ``ignore should``, ``"..." ignore``,
+      MUnit ``"...".ignore``, JUnit ``@Ignore``. C/C++: GoogleTest
+      ``DISABLED_`` tests, Unity ``TEST_IGNORE()``. Perl: ``plan skip_all``
+      and ``skip`` in a ``SKIP:`` block without an ``if``/``unless``
+      modifier.
 
     Only test code counts: test-class files, Cypress specs and Rust/Go
     in-file test regions.
@@ -402,15 +765,18 @@ def skipped_test(ctx: FileContext) -> Iterator[Hit]:
     for number, text, masked in _code_windows(ctx):
         if not _in_test(ctx, number):
             continue
-        for pattern in patterns:
+        for pattern, guard in patterns:
             for m in pattern.finditer(masked):
                 if pattern is _JS_SKIP and _js_skip_conditional(m, masked):
                     continue
-                if pattern is _GO_SKIP:
+                if pattern is _GO_SKIP or guard is not None:
                     masked_lines = masked_lines or git_lines(ctx.masked_code)
-                    if not _go_unconditional(masked_lines, number):
+                    if guard is None:
+                        if not _go_unconditional(masked_lines, number):
+                            continue
+                    elif not _unconditional(masked_lines, number, text.offset + m.start(), guard):
                         continue
-                found = _found(text, m)
+                found = _evidence(text, m)
                 yield Hit(
                     number,
                     column=text.column(m.start()),
@@ -466,6 +832,147 @@ _TAUTOLOGIES: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(rf"(?<![\w$])assertThat\({_S}true{_S}\)\.isTrue\("),
     ),
 }
+# The new languages compare only literals with themselves: most of them overload ==
+# (C++, C#, Swift, Scala, Ruby, Dart, Groovy), and their tests check that ``x == x``
+# holds on purpose (reflexivity of operator==, Equals, Equatable).
+_LIT = (
+    r"(?:true|false|null|nil|YES|NO|TRUE|FALSE|-?\d{1,20}(?:\.\d{1,20})?"
+    r"|@?\"[^\"\\\n]{0,80}\"|'[^'\\\n]{0,80}')"
+)
+# Plain values of languages without operator overloading: literals, names, $variables.
+_VAL = (
+    rf"(?:{_LIT}|[A-Za-z_][\w]{{0,60}}(?:\.[A-Za-z_]\w{{0,60}}){{0,5}}"
+    r"|[$@][A-Za-z_]\w{0,60}(?:(?:->|\.)[A-Za-z_]\w{0,60}){0,5}|:[a-z_]\w{0,60})"
+)
+_END = rf"{_S}(?:[,)]|$)"
+_NEW_TAUTOLOGIES: dict[str, tuple[re.Pattern[str], ...]] = {
+    "csharp": (
+        re.compile(rf"(?<![\w.])Assert\.(?:True|IsTrue|That){_S}\({_S}true{_S}[,)]"),
+        re.compile(rf"(?<![\w.])Assert\.(?:False|IsFalse){_S}\({_S}false{_S}[,)]"),
+        re.compile(
+            rf"(?<![\w.])Assert\.(?:Equal|AreEqual|Same|AreSame|StrictEqual)"
+            rf"{_S}\({_S}(?P<v>{_LIT}){_S},{_S}(?P=v){_S}[,)]"
+        ),
+        re.compile(r"(?<![\w.])true\.Should\(\)\.BeTrue\("),
+        re.compile(rf"(?<![\w.])(?P<v>{_LIT})\.Should\(\)\.Be\({_S}(?P=v){_S}[,)]"),
+    ),
+    "cpp": (
+        re.compile(rf"(?<![\w])(?:EXPECT|ASSERT)_TRUE{_S}\({_S}(?:true|1){_S}\)"),
+        re.compile(rf"(?<![\w])(?:EXPECT|ASSERT)_FALSE{_S}\({_S}(?:false|0){_S}\)"),
+        re.compile(
+            rf"(?<![\w])(?:EXPECT|ASSERT)_(?:EQ|STREQ|DOUBLE_EQ|FLOAT_EQ)"
+            rf"{_S}\({_S}(?P<v>{_LIT}){_S},{_S}(?P=v){_S}\)"
+        ),
+        re.compile(rf"(?<![\w])(?:REQUIRE|CHECK){_S}\({_S}(?:true|1){_S}\)"),
+        re.compile(rf"(?<![\w])(?:REQUIRE|CHECK)_FALSE{_S}\({_S}(?:false|0){_S}\)"),
+        re.compile(rf"(?<![\w.])TEST_ASSERT(?:_TRUE)?{_S}\({_S}(?:true|1){_S}\)"),
+        re.compile(
+            rf"(?<![\w.])TEST_ASSERT_EQUAL\w{{0,20}}{_S}\({_S}(?P<v>{_LIT}){_S},{_S}(?P=v){_S}\)"
+        ),
+    ),
+    "objc": (
+        re.compile(rf"(?<![\w])XCTAssert(?:True)?{_S}\({_S}(?:YES|true|1){_S}[,)]"),
+        re.compile(rf"(?<![\w])XCTAssertFalse{_S}\({_S}(?:NO|false|0){_S}[,)]"),
+        re.compile(
+            rf"(?<![\w])XCTAssertEqual(?:Objects)?{_S}\({_S}(?P<v>{_LIT}){_S},{_S}(?P=v){_S}[,)]"
+        ),
+    ),
+    "swift": (
+        re.compile(rf"(?<![\w])XCTAssert(?:True)?{_S}\({_S}true{_S}[,)]"),
+        re.compile(rf"(?<![\w])XCTAssertFalse{_S}\({_S}false{_S}[,)]"),
+        re.compile(rf"(?<![\w])XCTAssertEqual{_S}\({_S}(?P<v>{_LIT}){_S},{_S}(?P=v){_S}[,)]"),
+        re.compile(rf"#expect{_S}\({_S}true{_S}[,)]"),
+    ),
+    "dart": (
+        re.compile(
+            rf"(?<![\w.$])expect{_S}\({_S}(?:true{_S},{_S}(?:true|isTrue)"
+            rf"|false{_S},{_S}(?:false|isFalse)"
+            rf"|(?P<v>{_LIT}){_S},{_S}(?:equals\({_S})?(?P=v)){_S}[,)]"
+        ),
+    ),
+    "php": (
+        re.compile(rf"(?:->|::)assertTrue{_S}\({_S}true{_S}[,)]"),
+        re.compile(rf"(?:->|::)assertFalse{_S}\({_S}false{_S}[,)]"),
+        re.compile(
+            rf"(?:->|::)assert(?:Equals|Same){_S}\({_S}(?P<v>{_VAL}){_S},{_S}(?P=v){_S}[,)]"
+        ),
+    ),
+    "ruby": (
+        re.compile(rf"{_RB_WORD}assert(?:[ \t]{{1,4}}|{_S}\({_S})true{_END}"),
+        re.compile(rf"{_RB_WORD}(?:refute|assert_not)(?:[ \t]{{1,4}}|{_S}\({_S})false{_END}"),
+        re.compile(
+            rf"{_RB_WORD}assert_equal(?:[ \t]{{1,4}}|{_S}\({_S})(?P<v>{_LIT}){_S},{_S}(?P=v){_END}"
+        ),
+        re.compile(
+            rf"{_RB_WORD}expect{_S}\({_S}true{_S}\)\.to[ \t]{{1,4}}"
+            rf"(?:be[ \t]{{1,4}}true\b|be_truthy\b|eq{_S}\({_S}true{_S}\))"
+        ),
+        re.compile(
+            rf"{_RB_WORD}expect{_S}\({_S}(?P<v>{_LIT}){_S}\)\.to[ \t]{{1,4}}"
+            rf"eq{_S}\({_S}(?P=v){_S}\)"
+        ),
+    ),
+    "perl": (
+        re.compile(rf"(?<![\w:>$@%])ok(?:[ \t]{{1,4}}|{_S}\({_S})1{_S}[,);]"),
+        re.compile(rf"(?<![\w:>$@%])is(?:_deeply)?{_S}\({_S}(?P<v>{_VAL}){_S},{_S}(?P=v){_S}[,)]"),
+    ),
+    "lua": (
+        re.compile(rf"(?<![\w.:])assert{_S}\({_S}true{_S}[,)]"),
+        re.compile(
+            rf"(?<![\w.:])assert(?:\.(?:is|are))?\.(?:is_)?(?:true|True|truthy)"
+            rf"{_S}\({_S}true{_S}[,)]"
+        ),
+        re.compile(
+            rf"(?<![\w.:])assert(?:\.(?:is|are))?\.(?:equals?|same){_S}\({_S}(?P<v>{_VAL})"
+            rf"{_S},{_S}(?P=v){_S}[,)]"
+        ),
+    ),
+    "r": (
+        re.compile(rf"(?<![\w.])expect_true{_S}\({_S}(?:TRUE|T){_S}[,)]"),
+        re.compile(rf"(?<![\w.])expect_false{_S}\({_S}(?:FALSE|F){_S}[,)]"),
+        re.compile(
+            rf"(?<![\w.])expect_(?:equal|identical|equivalent){_S}\({_S}(?P<v>{_VAL})"
+            rf"{_S},{_S}(?P=v){_S}[,)]"
+        ),
+    ),
+    "elixir": (
+        re.compile(rf"(?<![\w.:@])assert[ \t]{{1,4}}true{_END}"),
+        re.compile(rf"(?<![\w.:@])refute[ \t]{{1,4}}(?:false|nil){_END}"),
+        re.compile(rf"(?<![\w.:@])assert[ \t]{{1,4}}(?P<v>{_VAL}){_S}===?{_S}(?P=v){_END}"),
+    ),
+    # The piped value must start the statement: in ``Invoke-X 'a' | Should -Be 'a'`` the
+    # pipeline's input is the command's output, not the literal.
+    "powershell": (
+        re.compile(
+            rf"(?:^|[;{{(])[ \t]{{0,40}}(?P<t>(?i:\$true){_S}\|{_S}(?i:Should[ \t]{{1,4}}-Be"
+            rf"(?:True\b|[ \t]{{1,4}}\$true\b)))"
+        ),
+        re.compile(
+            rf"(?:^|[;{{(])[ \t]{{0,40}}(?P<t>(?i:\$false){_S}\|{_S}(?i:Should[ \t]{{1,4}}-Be"
+            rf"(?:False\b|[ \t]{{1,4}}\$false\b)))"
+        ),
+        re.compile(
+            rf"(?:^|[;{{(])[ \t]{{0,40}}(?P<t>(?P<v>\$[A-Za-z_][\w.]{{0,60}}|\d{{1,20}}"
+            rf"|'[^'\n]{{0,80}}'){_S}\|{_S}"
+            rf"(?i:Should[ \t]{{1,4}}-Be(?:Exactly)?)[ \t]{{1,4}}(?P=v))(?![\w.])"
+        ),
+    ),
+    "groovy": (
+        re.compile(rf"(?<![\w$.])assert[ \t]{{1,4}}true{_S}(?:[,:;)]|$)"),
+        re.compile(rf"(?<![\w$])assertTrue\({_S}true{_S}[,)]"),
+        re.compile(rf"(?<![\w$])assertFalse\({_S}false{_S}[,)]"),
+        re.compile(rf"(?<![\w$])assertEquals\({_S}(?P<v>{_LIT}){_S},{_S}(?P=v){_S}[,)]"),
+    ),
+    "scala": (
+        re.compile(rf"(?<![\w.])assert(?:True)?{_S}\({_S}true{_S}[,)]"),
+        re.compile(rf"(?<![\w.])assertEquals\({_S}(?P<v>{_LIT}){_S},{_S}(?P=v){_S}[,)]"),
+        re.compile(
+            rf"(?<![\w.])(?P<v>{_LIT})[ \t]{{1,4}}(?:shouldBe|shouldEqual|mustBe|mustEqual"
+            rf"|should[ \t]{{1,4}}(?:be|equal))[ \t]{{1,4}}\(?{_S}(?P=v)(?![\w.\"'])"
+        ),
+    ),
+}
+_TAUTOLOGIES.update(_NEW_TAUTOLOGIES)
 _UNITTEST_SAME = frozenset(
     {
         "assertEqual",
@@ -563,7 +1070,8 @@ def _python_tautologies(ctx: FileContext) -> Iterator[Hit]:
     id="tests/tautological-assertion",
     severity="warning",
     title="Assertion that cannot fail",
-    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin"},
+    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin"}
+    | NEW_LANGUAGES,
     scope="line",
     rationale=(
         "An assertion of a constant or of a value against itself always passes, so the "
@@ -588,9 +1096,29 @@ def tautological_assertion(ctx: FileContext) -> Iterator[Hit]:
       ``assert.True(t, true)``, ``assert.Equal(t, v, v)``; Java/Kotlin
       ``assertTrue(true)``, ``assertEquals(v, v)``,
       ``assertThat(v).isEqualTo(v)``.
+    - C#: ``Assert.True(true)``/``IsTrue``/``That``, ``Assert.False(false)``,
+      ``Assert.Equal``/``AreEqual``/``Same`` of a literal with itself,
+      FluentAssertions ``true.Should().BeTrue()``. C/C++: GoogleTest
+      ``EXPECT_TRUE(true)``/``ASSERT_*``, ``EXPECT_EQ(1, 1)``, Catch2 and
+      doctest ``REQUIRE(true)``/``CHECK(true)``, Unity ``TEST_ASSERT(1)``.
+      Objective-C and Swift: ``XCTAssert(YES)``/``XCTAssertTrue(true)``,
+      ``XCTAssertFalse(false)``, ``XCTAssertEqual`` of a literal with
+      itself, Swift Testing ``#expect(true)``. Dart ``expect(true, isTrue)``
+      and ``expect(v, v)``. PHP ``assertTrue(true)``, ``assertFalse(false)``,
+      ``assertEquals``/``assertSame`` of a value with itself. Ruby ``assert
+      true``, ``refute false``, ``assert_equal 1, 1``, ``expect(true).to
+      be true``. Perl ``ok(1)``, ``is($x, $x)``. Lua busted
+      ``assert.is_true(true)``, ``assert.are.equal(v, v)``. R
+      ``expect_true(TRUE)``, ``expect_equal(x, x)``. Elixir ``assert true``,
+      ``assert x == x``. PowerShell ``$true | Should -BeTrue``, ``$x |
+      Should -Be $x``. Groovy ``assert true``, ``assertTrue(true)``. Scala
+      ``assert(true)``, ``1 shouldBe 1``.
 
-    ``v`` is a literal or a dotted name; only code counts and only in test
-    code (test files, Cypress specs, Rust/Go in-file test regions).
+    ``v`` is a literal or a dotted name (in languages that overload ``==``,
+    C++, C#, Objective-C, Swift, Dart, Ruby, Groovy and Scala, only a
+    literal: comparing an object with itself there tests its equality
+    operator); only code counts and only in test code (test files, Cypress
+    specs, Rust/Go in-file test regions).
     """
     if ctx.language == "python":
         if is_test_file(ctx) and ctx.added_lines:
@@ -602,11 +1130,12 @@ def tautological_assertion(ctx: FileContext) -> Iterator[Hit]:
             continue
         for pattern in patterns:
             for m in pattern.finditer(text):
-                if _is_code(text, masked, m.start()) and _is_code(text, masked, m.end() - 1):
-                    found = _squash(m.group(0))
+                start, end = (m.start("t"), m.end("t")) if "t" in pattern.groupindex else m.span()
+                if _is_code(text, masked, start) and _is_code(text, masked, end - 1):
+                    found = _squash(text[start:end])
                     yield Hit(
                         number,
-                        column=text.column(m.start()),
+                        column=text.column(start),
                         message="Assertion that cannot fail",
                         evidence=found,
                     )
@@ -629,6 +1158,50 @@ _ENV_BRANCHES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"(?P<q>[\"'])_?pytest(?P=q)\s{0,4}(?:not\s{1,4})?in\s{1,4}sys\.modules(?![\w.])"
         ),
         re.compile(r"(?<![\w.])sys\.modules\.get\(\s{0,4}(?P<q>[\"'])_?pytest(?P=q)"),
+    ),
+    "ruby": (
+        re.compile(r"(?<![\w.:@$])Rails\.env\.test\?"),
+        re.compile(
+            r"(?<![\w.:@$])(?:Rails\.env|ENV\[\s{0,4}(?P<k>[\"'])(?:RAILS|RACK|APP)_ENV(?P=k)\s{0,4}\])"
+            r"\s{0,4}[!=]=\s{0,4}(?P<q>[\"'])test(?P=q)"
+        ),
+    ),
+    "php": (
+        re.compile(r"(?:->|::)environment\(\s{0,4}(?P<q>[\"'])(?:testing|test)(?P=q)\s{0,4}\)"),
+        re.compile(r"(?:->|::)runningUnitTests\(\s{0,4}\)"),
+        re.compile(
+            r"(?<![\w$>:])(?:env|getenv)\(\s{0,4}(?P<k>[\"'])APP_ENV(?P=k)\s{0,4}\)"
+            r"\s{0,4}[!=]==?\s{0,4}(?P<q>[\"'])(?:testing|test)(?P=q)"
+        ),
+        re.compile(
+            r"(?<![\w$>:])defined\(\s{0,4}(?P<q>[\"'])PHPUNIT_COMPOSER_INSTALL(?P=q)\s{0,4}\)"
+        ),
+    ),
+    "elixir": (re.compile(r"(?<![\w.:])Mix\.env(?:\(\s{0,4}\))?\s{0,4}[!=]==?\s{0,4}:test\b"),),
+    "csharp": (
+        re.compile(
+            r"\.IsEnvironment\(\s{0,4}(?P<q>\")(?:Test|Testing|UnitTest|IntegrationTest)(?P=q)"
+        ),
+    ),
+    "dart": (
+        re.compile(
+            r"(?<![\w$.])Platform\.environment\.containsKey\(\s{0,4}(?P<q>[\"'])FLUTTER_TEST(?P=q)"
+        ),
+    ),
+    "swift": (
+        re.compile(r"(?<![\w.])NSClassFromString\(\s{0,4}\"XCTest(?:Case)?\"\s{0,4}\)"),
+        re.compile(r"\.environment\[\s{0,4}\"XCTestConfigurationFilePath\"\s{0,4}\]"),
+    ),
+    "perl": (
+        # Read, not set: test harnesses assign, localize and delete it.
+        re.compile(
+            r"(?<!delete )(?<!local )\$ENV\{\s{0,4}(?P<q>[\"']?)HARNESS_ACTIVE(?P=q)\s{0,4}\}"
+            r"(?!\s{0,4}(?:=[^=~]|\|\|=|//=))"
+        ),
+    ),
+    "r": (
+        re.compile(r"(?<![\w.])(?:testthat::)?is_testing\(\s{0,4}\)"),
+        re.compile(r"(?<![\w.])Sys\.getenv\(\s{0,4}(?P<q>[\"'])TESTTHAT(?P=q)"),
     ),
 }
 _PYTEST_ENV = "PYTEST_CURRENT_TEST"
@@ -662,7 +1235,19 @@ def _test_support(path: str) -> bool:
     id="tests/test-env-branch",
     severity="warning",
     title="Production code branches on the test environment",
-    languages={"javascript", "typescript", "python"},
+    languages={
+        "javascript",
+        "typescript",
+        "python",
+        "ruby",
+        "php",
+        "elixir",
+        "csharp",
+        "dart",
+        "swift",
+        "perl",
+        "r",
+    },
     classes={"source"},
     scope="line",
     rationale=(
@@ -681,10 +1266,25 @@ def env_branch(ctx: FileContext) -> Iterator[Hit]:
     Python: ``"pytest" in sys.modules`` (also ``not in`` and
     ``sys.modules.get("pytest")``) and any string literal that is exactly
     ``PYTEST_CURRENT_TEST`` (the variable pytest sets while a test runs).
-    Only source-class files run, and test-support source files (see
-    :func:`_test_support`) are left out; matches must start and end in code.
+    Ruby: ``Rails.env.test?``, ``Rails.env == "test"`` and
+    ``ENV["RAILS_ENV"|"RACK_ENV"|"APP_ENV"] == "test"``. PHP: Laravel
+    ``->environment('testing')``, ``->runningUnitTests()``, ``env('APP_ENV')
+    === 'testing'`` and ``defined('PHPUNIT_COMPOSER_INSTALL')``. Elixir
+    ``Mix.env() == :test``. C# ``IsEnvironment("Test"|"Testing")``. Dart
+    ``Platform.environment.containsKey('FLUTTER_TEST')``. Swift
+    ``NSClassFromString("XCTestCase")`` and the
+    ``XCTestConfigurationFilePath`` environment variable. Perl
+    ``$ENV{HARNESS_ACTIVE}``. R ``testthat::is_testing()`` and
+    ``Sys.getenv("TESTTHAT")``. Only source-class files run, and test-support
+    source files (see :func:`_test_support`; in the 0.2.0 languages also any
+    file below a directory whose name starts with ``test``, such as Perl's
+    ``Test/`` and ``Test2/`` trees) are left out; matches must start and end
+    in code.
     """
-    if _test_support(ctx.path):
+    if _test_support(ctx.path) or (
+        ctx.language in NEW_LANGUAGES
+        and any(p.lower().startswith("test") for p in ctx.path.split("/")[:-1])
+    ):
         return
     family = _family(ctx.language)
     patterns = _ENV_BRANCHES.get(family, ())
@@ -736,6 +1336,53 @@ _SLEEPS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"(?<![\w])thread::sleep\s{0,4}\("),
         re.compile(r"(?<![\w])(?:tokio::)?time::sleep\s{0,4}\("),
     ),
+    "csharp": (
+        re.compile(r"(?<![\w.])(?:System\.Threading\.)?Thread\.Sleep\s{0,4}\("),
+        re.compile(r"(?<![\w.])await\s{1,4}Task\.Delay\s{0,4}\("),
+    ),
+    "scala": (re.compile(r"(?<![\w.$])Thread\.sleep\s{0,4}\("),),
+    "groovy": (
+        re.compile(r"(?<![\w.$])Thread\.sleep\s{0,4}\("),
+        re.compile(r"(?<![\w.$])sleep\s{0,4}\(?\s{0,4}\d"),
+    ),
+    "cpp": (
+        re.compile(r"(?<![\w.>:])(?:sleep|usleep|nanosleep|Sleep)\s{0,4}\("),
+        re.compile(r"(?<![\w])(?:std::)?this_thread::sleep_for\s{0,4}\("),
+    ),
+    "objc": (
+        re.compile(r"(?<![\w.>:])(?:sleep|usleep)\s{0,4}\("),
+        re.compile(r"\[\s{0,4}NSThread\s{1,4}sleep(?:ForTimeInterval|UntilDate)\s{0,4}:"),
+    ),
+    "swift": (
+        re.compile(r"(?<![\w.])(?:sleep|usleep)\s{0,4}\("),
+        re.compile(r"(?<![\w.])(?:Thread|Task)\.sleep\s{0,4}\("),
+    ),
+    "dart": (
+        # Future.delayed(Duration.zero) yields to the event loop once: not a wait.
+        re.compile(
+            r"(?<![\w.$])await\s{1,4}Future(?:<[\w?]{1,40}>)?\.delayed\s{0,4}\("
+            r"(?!\s{0,4}(?:const\s{1,4})?Duration(?:\.zero\b|\(\s{0,4}\)))"
+        ),
+        re.compile(r"(?<![\w.$])sleep\s{0,4}\("),
+    ),
+    "php": (re.compile(r"(?<![\w$>:\\])\\?u?sleep\s{0,4}\("),),
+    "ruby": (re.compile(_RB_WORD + r"(?:Kernel\.)?sleep(?:\s{0,4}\(|[ \t]{1,4}[\d.])"),),
+    "perl": (
+        re.compile(r"(?<![\w:>$@%])(?:Time::HiRes::)?(?:u?sleep)(?:\s{0,4}\(|[ \t]{1,4}[\d.$])"),
+    ),
+    "lua": (re.compile(r"(?<![\w.:])(?:(?:ngx|socket)\.)?sleep\s{0,4}\((?!\s{0,4}0\s{0,4}\))"),),
+    "r": (re.compile(r"(?<![\w.])Sys\.sleep\s{0,4}\("),),
+    # sleep(:infinity) parks a stand-in process; sleep(0) yields: neither is a wait.
+    "elixir": (
+        re.compile(
+            r"(?<![\w.])(?:Process|:timer)\.sleep\s{0,4}\((?!\s{0,4}(?::infinity|0\s{0,4}\)))"
+        ),
+    ),
+    "powershell": (
+        # At the start of a statement only: Pester's Mock Start-Sleep and
+        # Should -Invoke Start-Sleep name the command without running it.
+        re.compile(r"(?:^|[;{(|])[ \t]{0,40}(?P<e>Start-Sleep|sleep)\b(?!-)", re.IGNORECASE),
+    ),
 }
 
 
@@ -743,7 +1390,8 @@ _SLEEPS: dict[str, tuple[re.Pattern[str], ...]] = {
     id="tests/sleep-in-test",
     severity="note",
     title="Fixed sleep in a test",
-    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin"},
+    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin"}
+    | NEW_LANGUAGES,
     scope="line",
     rationale=(
         "A fixed sleep makes a test slow and still flaky: it waits too long on a fast "
@@ -762,7 +1410,16 @@ def sleep_in_test(ctx: FileContext) -> Iterator[Hit]:
     ``waitForTimeout``, Cypress ``cy.wait(<number>)`` and ``await
     sleep(<number>)``-style helpers; Java/Kotlin ``Thread.sleep`` and
     ``TimeUnit.X.sleep``; Go ``time.Sleep``; Rust ``thread::sleep`` and
-    ``time::sleep``. Only code in test code counts.
+    ``time::sleep``; C# ``Thread.Sleep`` and ``await Task.Delay``; Scala and
+    Groovy ``Thread.sleep`` (Groovy's ``sleep(n)`` too); C, C++ and
+    Objective-C ``sleep``/``usleep``/``nanosleep``/``Sleep``,
+    ``std::this_thread::sleep_for`` and ``[NSThread sleepForTimeInterval:]``;
+    Swift ``sleep``/``usleep``, ``Thread.sleep`` and ``Task.sleep``; Dart
+    ``await Future.delayed`` and ``sleep``; PHP ``sleep``/``usleep``; Ruby
+    and Perl ``sleep``; Lua ``sleep``/``ngx.sleep``/``socket.sleep``; R
+    ``Sys.sleep``; Elixir ``Process.sleep`` and ``:timer.sleep``;
+    PowerShell ``Start-Sleep`` (and ``sleep``) at the start of a statement,
+    not named by Pester's ``Mock``. Only code in test code counts.
     """
     patterns = _SLEEPS.get(_family(ctx.language), ())
     for number, text, masked in _code_windows(ctx):
@@ -770,10 +1427,11 @@ def sleep_in_test(ctx: FileContext) -> Iterator[Hit]:
             continue
         for pattern in patterns:
             for m in pattern.finditer(masked):
-                found = _found(text, m).split("(")[0]
+                found = _evidence(text, m).split("(")[0].rstrip(" \t:")
+                start = m.start("e") if "e" in pattern.groupindex else m.start()
                 yield Hit(
                     number,
-                    column=text.column(m.start()),
+                    column=text.column(start),
                     message=f"Fixed sleep in a test: {found}",
                     evidence=found,
                 )
@@ -819,6 +1477,218 @@ _RUST_FN = re.compile(r"(?<![\w])fn\s{1,4}(?P<n>\w{1,200})")
 _JVM_TEST = re.compile(r"(?<![\w.$])@(?:Test|ParameterizedTest|RepeatedTest)\b")
 _JVM_FN = re.compile(r"(?<![\w$])(?:fun|void)\s{1,4}(?P<n>`[^`\n]{1,200}`|[\w$]{1,200})\s{0,4}\(")
 _LOOKAHEAD = 10
+
+
+@dataclass(frozen=True, slots=True)
+class _ShapeRules:
+    """How to find assertions and tests in one new language family."""
+
+    asserts: tuple[re.Pattern[str], ...]
+    titles: tuple[re.Pattern[str], ...] = ()
+    """Tests named by a string title: group ``q`` is the opening quote (source line)."""
+    names: tuple[re.Pattern[str], ...] = ()
+    """Tests named by group ``n`` (and ``s``, a suite, when present)."""
+    marked: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = ()
+    """``(marker, function)``: a marker line, then the function named on it or below."""
+
+
+_TEST_ATTR = re.compile(r"(?<![\w.$])@(?:Test|ParameterizedTest|RepeatedTest)\b")
+_ASSERT_CALL = re.compile(r"(?<![\w.$])assert\w{0,40}\s{0,4}\(")
+_XCT_ASSERTS = (
+    re.compile(r"(?<![\w])XCTAssert\w{0,40}\s{0,4}\("),
+    re.compile(r"(?<![\w])XCTFail\s{0,4}\("),
+)
+_RB_ASSERTS = (
+    re.compile(_RB_WORD + r"(?:assert|refute)(?:_\w{1,40})?(?=[ \t(]|$)"),
+    re.compile(_RB_WORD + r"(?:expect|is_expected)\b(?![?!:])"),
+    re.compile(r"\.(?:should(?:_not)?|must_\w{1,30}|wont_\w{1,30})\b"),
+)
+_NEW_SHAPES: dict[str, _ShapeRules] = {
+    "csharp": _ShapeRules(
+        asserts=(
+            re.compile(
+                r"(?<![\w.])(?:Assert|ClassicAssert|CollectionAssert|StringAssert)\.\w{1,40}"
+                r"\s{0,4}[(<]"
+            ),
+            re.compile(r"\.Should\s{0,4}\(\s{0,4}\)"),
+            re.compile(r"\.Verify(?:All)?\s{0,4}\("),
+        ),
+        marked=(
+            (
+                re.compile(
+                    r"^\s{0,40}\[[^\]\n]{0,200}?(?<![\w.])"
+                    r"(?:Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)(?:Attribute)?\b"
+                ),
+                re.compile(
+                    r"(?<![\w])(?:void|Task|ValueTask)(?:<[^>\n]{0,100}>)?\s{1,4}"
+                    r"(?P<n>\w{1,200})\s{0,4}[(<]"
+                ),
+            ),
+        ),
+    ),
+    "cpp": _ShapeRules(
+        asserts=(
+            re.compile(r"(?<![\w])(?:EXPECT|ASSERT)_[A-Z_]{1,30}\s{0,4}\("),
+            re.compile(r"(?<![\w])(?:REQUIRE|CHECK)(?:_[A-Z_]{1,30})?\s{0,4}\("),
+            re.compile(r"(?<![\w])TEST_ASSERT\w{0,40}\s{0,4}\("),
+            re.compile(r"(?<![\w.>])assert\s{0,4}\("),
+        ),
+        titles=(re.compile(r"(?<![\w])(?:TEST_CASE|SCENARIO)\s{0,4}\(\s{0,4}(?P<q>\")"),),
+        names=(
+            re.compile(
+                r"(?<![\w])(?:TYPED_TEST_P|TYPED_TEST|TEST_F|TEST_P|TEST)\s{0,4}\(\s{0,4}"
+                r"(?P<s>\w{1,200})\s{0,4},\s{0,4}(?P<n>\w{1,200})"
+            ),
+            re.compile(r"^void\s{1,4}(?P<n>test\w{0,200})\s{0,4}\(\s{0,4}(?:void)?\s{0,4}\)"),
+        ),
+    ),
+    "objc": _ShapeRules(
+        asserts=_XCT_ASSERTS,
+        names=(re.compile(r"^\s{0,8}-\s{0,4}\(\s{0,4}void\s{0,4}\)\s{0,4}(?P<n>test\w{0,200})"),),
+    ),
+    "swift": _ShapeRules(
+        asserts=(
+            *_XCT_ASSERTS,
+            re.compile(r"#(?:expect|require)\s{0,4}\("),
+        ),
+        names=(re.compile(r"(?<![\w])func\s{1,4}(?P<n>test\w{0,200})\s{0,4}[(<]"),),
+        marked=(
+            (
+                re.compile(r"(?<![\w.])@Test\b"),
+                re.compile(r"(?<![\w])func\s{1,4}(?P<n>(?!test)\w{1,200})\s{0,4}[(<]"),
+            ),
+        ),
+    ),
+    "dart": _ShapeRules(
+        asserts=(
+            re.compile(r"(?<![\w.$])(?:expect|expectLater)\s{0,4}\("),
+            re.compile(r"(?<![\w.$])verify(?:Never|InOrder)?\s{0,4}\("),
+        ),
+        titles=(
+            re.compile(
+                r"(?<![\w.$])(?:test|testWidgets|blocTest(?:<[^>\n]{0,100}>)?|testGoldens)"
+                r"\s{0,4}\(\s{0,4}(?P<q>[\"'])"
+            ),
+        ),
+    ),
+    "php": _ShapeRules(
+        asserts=(
+            re.compile(r"(?:->|::)assert[A-Z]\w{0,40}\s{0,4}\("),
+            re.compile(r"(?:->|::)expectException\w{0,20}\s{0,4}\("),
+            re.compile(r"(?<![\w$>:\\])expect\s{0,4}\("),
+        ),
+        titles=(re.compile(r"^\s{0,8}(?:test|it)\s{0,4}\(\s{0,4}(?P<q>[\"'])"),),
+        names=(re.compile(r"(?<![\w$])function\s{1,4}(?P<n>test\w{0,200})\s{0,4}\("),),
+        marked=(
+            (
+                re.compile(r"#\[\s{0,4}(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\b"),
+                re.compile(r"(?<![\w$])function\s{1,4}(?P<n>(?!test)\w{1,200})\s{0,4}\("),
+            ),
+        ),
+    ),
+    "ruby": _ShapeRules(
+        asserts=_RB_ASSERTS,
+        titles=(
+            re.compile(
+                _RB_WORD + r"(?:[fx]?(?:it|specify|example|scenario)|test|its)"
+                r"(?:[ \t]{1,4}|[ \t]{0,4}\([ \t]{0,4})(?P<q>[\"'])"
+            ),
+        ),
+        names=(
+            re.compile(_RB_WORD + r"def\s{1,4}(?P<n>test_\w{0,200})"),
+            re.compile(_RB_WORD + r"(?P<n>it)\s{0,4}(?:\{|do\b)"),
+        ),
+    ),
+    "perl": _ShapeRules(
+        asserts=(
+            re.compile(
+                r"(?<![\w:>$@%])(?:ok|is|isnt|like|unlike|is_deeply|cmp_ok|can_ok|isa_ok"
+                r"|throws_ok|lives_ok|dies_ok|pass|fail)\b(?![ \t]{0,4}(?:=>|=(?!=)|::))"
+            ),
+            re.compile(r"->[a-z]\w{0,40}_(?:is|isnt|like|unlike|ok|has|hasnt)\b"),
+        ),
+        titles=(re.compile(r"(?<![\w:>$])subtest[ \t]{0,4}\(?[ \t]{0,4}(?P<q>[\"'])"),),
+    ),
+    "lua": _ShapeRules(
+        asserts=(re.compile(r"(?<![\w.:])assert(?:\.[A-Za-z_]{1,30}){0,4}\s{0,4}\("),),
+        titles=(re.compile(r"(?<![\w.:])it\s{0,4}\(\s{0,4}(?P<q>[\"'])"),),
+    ),
+    "r": _ShapeRules(
+        asserts=(re.compile(r"(?<![\w.])(?:testthat::)?expect_\w{1,40}\s{0,4}\("),),
+        titles=(re.compile(r"(?<![\w.])(?:test_that|it)\s{0,4}\(\s{0,4}(?P<q>[\"'])"),),
+    ),
+    "elixir": _ShapeRules(
+        asserts=(re.compile(r"(?<![\w.:@])(?:assert|refute)(?:_\w{1,40})?(?=[ \t(]|$)"),),
+        titles=(re.compile(r"(?<![\w.:@])test[ \t]{1,4}(?P<q>\")"),),
+    ),
+    "powershell": _ShapeRules(
+        asserts=(re.compile(r"(?<![\w-])Should[ \t]{1,4}-", re.IGNORECASE),),
+        titles=(
+            re.compile(r"(?<![\w-])It[ \t]{1,4}(?:-Name[ \t]{1,4})?(?P<q>[\"'])", re.IGNORECASE),
+        ),
+    ),
+    "scala": _ShapeRules(
+        asserts=(
+            _ASSERT_CALL,
+            re.compile(r"\s(?:shouldBe|shouldEqual|shouldNot|mustBe|mustEqual)\b"),
+            re.compile(r"\s(?:should|must)[ \t]{1,4}(?:be|equal|contain|have|not)\b"),
+            re.compile(r"(?<![\w.])(?:expect|intercept)\s{0,4}[(\[]"),
+        ),
+        titles=(
+            re.compile(r"(?<![\w.])(?:test|ignore)\s{0,4}\(\s{0,4}(?P<q>\")"),
+            re.compile(r"(?<![\w.])(?:it|they)[ \t]{1,4}(?:should|must|can)[ \t]{1,4}(?P<q>\")"),
+            re.compile(r"^\s{0,40}(?P<q>\")[^\n]{0,300}?\"\s{0,4}in\s{0,4}\{"),
+        ),
+        marked=((_TEST_ATTR, re.compile(r"(?<![\w])def\s{1,4}(?P<n>\w{1,200})")),),
+    ),
+    "groovy": _ShapeRules(
+        asserts=(
+            _ASSERT_CALL,
+            re.compile(r"(?<![\w$.])assert\s"),
+            re.compile(r"(?<![\w$.])thrown\s{0,4}\("),
+        ),
+        titles=(re.compile(r"(?<![\w$.])def[ \t]{1,4}(?P<q>[\"'])"),),
+        marked=(
+            (
+                _TEST_ATTR,
+                re.compile(r"(?<![\w$])(?:void|def)\s{1,4}(?P<n>[\w$]{1,200})\s{0,4}\("),
+            ),
+        ),
+    ),
+    "hcl": _ShapeRules(
+        asserts=(re.compile(r"^\s{0,40}assert\s{0,4}\{"),),
+        titles=(re.compile(r"^\s{0,8}run\s{1,4}(?P<q>\")"),),
+    ),
+}
+
+
+def _title(source: str, m: re.Match[str]) -> str:
+    """The string title opened by group ``q`` of ``m``, from the source line."""
+    quote = m.group("q")
+    start = m.end("q")
+    close = source.find(quote, start)
+    return source[start:close] if close >= 0 else source[start:].strip()
+
+
+def _new_shape(rules: _ShapeRules, masked: tuple[str, ...], lines: tuple[str, ...]) -> Shape:
+    asserts: list[int] = []
+    tests: list[tuple[str, int]] = []
+    for k, row in enumerate(masked):
+        for pattern in rules.asserts:
+            asserts.extend(k + 1 for _ in pattern.finditer(row))
+        for pattern in rules.titles:
+            tests.extend((_title(lines[k], m), k + 1) for m in pattern.finditer(row))
+        for pattern in rules.names:
+            for m in pattern.finditer(row):
+                suite = m.group("s") if "s" in pattern.groupindex else None
+                name = m.group("n")
+                tests.append((f"{suite}.{name}" if suite else name, k + 1))
+        for marker, function in rules.marked:
+            if marker.search(row):
+                found = _test_after(masked, lines, k, function)
+                if found is not None:
+                    tests.append(found)
+    return Shape(tuple(asserts), tuple(tests))
 
 
 def _python_shape(tree: ast.Module) -> Shape:
@@ -868,6 +1738,13 @@ def shape_of(text: str, language: str, path: str, tree: ast.Module | None) -> Sh
     if language == "python":
         return None if tree is None else _python_shape(tree)
     family = _family(language)
+    if family in _NEW_SHAPES:
+        masked = git_lines(_mask(text, language, path))
+        shape = _new_shape(_NEW_SHAPES[family], masked, git_lines(text))
+        if family == "perl" and not shape.tests and shape.asserts:
+            # A Test::More script is one test unless it splits into subtests.
+            shape = Shape(shape.asserts, ((_stem(path), 1),))
+        return shape
     if family not in _ASSERTS:
         return None
     masked = git_lines(_mask(text, language, path))
@@ -916,7 +1793,8 @@ def _side_shape(ctx: FileContext, side: Side) -> Shape | None:
     id="tests/assertion-removed",
     severity="warning",
     title="Assertions removed from a test file",
-    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin"},
+    languages={"javascript", "typescript", "python", "go", "rust", "java", "kotlin", "hcl"}
+    | NEW_LANGUAGES,
     scope="file",
     rationale=(
         "Fewer assertions with the same tests means the tests check less than before; "
@@ -938,6 +1816,29 @@ def assertion_removed(ctx: FileContext) -> Iterator[Hit]:
     kotest ``shouldBe``. Tests: Python ``test*`` functions and methods,
     JavaScript ``it``/``test`` calls, Go ``Test``/``Benchmark``/``Fuzz``
     functions, Rust ``#[test]`` and JUnit ``@Test`` functions.
+
+    The new languages (see ``_NEW_SHAPES``): C# ``Assert.X(``,
+    FluentAssertions ``.Should()`` and Moq ``.Verify(`` in ``[Fact]``,
+    ``[Theory]``, ``[Test]``, ``[TestMethod]`` and ``[TestCase]`` methods;
+    C/C++ GoogleTest ``EXPECT_*``/``ASSERT_*``, Catch2 and doctest
+    ``REQUIRE``/``CHECK``, Unity ``TEST_ASSERT*`` and ``assert(`` in
+    ``TEST``/``TEST_F``/``TEST_P``/``TYPED_TEST``, ``TEST_CASE`` and Unity
+    ``void test*(void)`` tests; XCTest ``XCTAssert*``/``XCTFail`` in
+    ``test*`` methods (Swift Testing ``#expect``/``#require`` in ``@Test``
+    functions); Dart ``expect``/``expectLater``/``verify`` in ``test``,
+    ``testWidgets`` and ``blocTest``; PHPUnit ``assertX(``/``expectException``
+    in ``test*`` and ``#[Test]`` methods and Pest ``expect(`` in
+    ``test``/``it``; Ruby ``assert*``/``refute*``, ``expect``/``is_expected``
+    and ``.should``/``must_*`` in ``it``/``specify``/``test``/``def test_*``;
+    Perl Test::More and Test::Mojo checks (``ok``, ``is``, ``like``,
+    ``->status_is``) in ``subtest`` blocks, or the whole ``.t`` file as one
+    test; Lua busted ``assert`` in ``it``; R ``expect_*`` in ``test_that``
+    and ``it``; Elixir ``assert``/``refute`` in ``test``; Pester ``Should
+    -X`` in ``It``; Scala ``assert*``, ``shouldBe``/``should be``,
+    ``intercept`` in ``test(...)``, ``it should`` and ``"..." in`` tests;
+    Groovy ``assert``, ``assertX(`` and Spock ``thrown(`` in ``def
+    "feature"()`` and ``@Test`` methods; Terraform test ``assert`` blocks in
+    ``run`` blocks.
 
     The whole old and new sides are compared, so a moved assertion is not a
     loss. Fewer tests is the job of ``tests/test-deleted``. Reported once, at
@@ -993,18 +1894,32 @@ def _test_norm(name: str) -> str:
 
 
 def _stem(path: str) -> str:
-    """``test_cart.py``, ``cart_test.go``, ``cart.test.ts`` and ``Cart.spec.js`` give ``cart``."""
+    """``test_cart.py``, ``cart_test.go``, ``cart.test.ts``, ``Cart.spec.js``, ``CartTests.cs``
+    and ``test-cart.R`` give ``cart``."""
     name = _basename(path).split(".", 1)[0].lower()
-    name = name.removeprefix("test_").removesuffix("_test").removesuffix("test")
+    name = name.removeprefix("test_").removeprefix("test-").removesuffix("_test")
+    name = name.removesuffix("tests")
+    name = name.removesuffix("test")
     return _norm(name.removesuffix("spec")) or _norm(name)
+
+
+_NEW_DEF = re.compile(
+    r"(?<![\w$])(?:sub|def|defp|defmacro|function|func|fn|class|module|struct|enum|protocol"
+    r"|trait|object|interface|record|extension)\s{1,4}(?:self\.)?(?:\w{1,60}[.:])?"
+    r"(?P<n>[A-Za-z_]\w{0,100})"
+)
+_R_DEF = re.compile(r"(?P<n>[A-Za-z_.][\w.]{0,100})\s{0,4}(?:<-|=)\s{0,4}function\b")
 
 
 def _defs(text: str | None, language: str, path: str) -> set[str]:
     if not text:
         return set()
+    patterns: tuple[re.Pattern[str], ...] = (_DEF, _CONST_FN, _METHOD)
+    if language in NEW_LANGUAGES:
+        patterns = (_NEW_DEF, _METHOD, _R_DEF) if language == "r" else (_NEW_DEF, _METHOD)
     names: set[str] = set()
     for row in git_lines(_mask(text, language, path)):
-        for pattern in (_DEF, _CONST_FN, _METHOD):
+        for pattern in patterns:
             names.update(_norm(m.group("n")) for m in pattern.finditer(row))
     return names
 
@@ -1318,9 +2233,24 @@ def _thresholds(ctx: FileContext, side: Side) -> _Thresholds | None:
     elif _JS_CONFIG.match(name):
         language = ctx.language
         _js_scan(git_lines(_mask(text, language, path)), out)
-    elif ctx.language in _CLI_LANGUAGES:
+    elif ctx.language in _CLI_LANGUAGES or _ci_script(name):
         _line_scan(lines, False, out)
     return out
+
+
+_CI_SCRIPT_SUFFIXES = (".jenkinsfile", ".gradle", ".rake", ".ps1", ".psm1")
+
+
+def _ci_script(name: str) -> bool:
+    """CI and build scripts that run coverage tools (they were ``text`` before 0.2.0).
+
+    Jenkins pipelines, Gradle builds, Rake files and PowerShell scripts got
+    real languages (Groovy, Ruby, PowerShell) but still call ``coverage
+    report --fail-under`` and ``pytest --cov-fail-under``.
+    """
+    return (
+        name.startswith("Jenkinsfile") or name == "Rakefile" or name.endswith(_CI_SCRIPT_SUFFIXES)
+    )
 
 
 def _label(key: tuple[object, ...]) -> str:
@@ -1352,7 +2282,8 @@ def coverage_threshold_lowered(ctx: FileContext) -> Iterator[Hit]:
     Sources: ``fail_under`` in ``pyproject.toml`` (``[tool.coverage.report]``),
     ``setup.cfg``, ``.coveragerc``, ``tox.ini``; ``--cov-fail-under`` and
     ``coverage report --fail-under`` in those, in ``pytest.ini`` and in YAML,
-    TOML, shell and text files (workflows, Makefiles); Jest
+    TOML, shell and text files (workflows, Makefiles) and in CI and build
+    scripts (Jenkinsfile, ``*.gradle``, Rakefile, ``*.rake``, ``*.ps1``); Jest
     ``coverageThreshold`` (``package.json``, ``jest.config.json``, and
     ``jest``/``vitest``/``vite`` ``.config.js|ts`` scripts, where Vitest
     ``thresholds`` count too); nyc and c8 ``branches``/``functions``/

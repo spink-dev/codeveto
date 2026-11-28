@@ -1,0 +1,15 @@
+description = "A PHPUnit test loses an assertion and a failing test is skipped instead of fixed"
+
+[[files]]
+path = "tests/Billing/InvoiceTest.php"
+old = "InvoiceTest.old.php.txt"
+new = "InvoiceTest.new.php.txt"
+
+[[hits]]
+rule = "tests/assertion-removed"
+line = 18
+side = "old"
+
+[[hits]]
+rule = "tests/skipped-test"
+line = 27

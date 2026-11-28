@@ -268,3 +268,102 @@ def test_go_commented_out_code() -> None:
 def test_todo_in_block_comment_line() -> None:
     text = "/*\n * Parser.\n * TODO: handle tabs\n */\nexport {};\n"
     assert _hits(_text("web/a.ts", text), "hygiene/todo-added") == [("web/a.ts", 3)]
+
+
+# --- The 0.2.0 languages --------------------------------------------------------------
+
+_CSPROJ = (
+    "<Project>\n  <PropertyGroup>\n"
+    "    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n"
+    "    <Nullable>enable</Nullable>\n"
+    "  </PropertyGroup>\n</Project>\n"
+)
+
+
+def test_msbuild_gate_removed_is_reported_on_the_old_side() -> None:
+    new = _CSPROJ.replace("    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n", "")
+    new = new.replace("enable</Nullable>", "disable</Nullable>")
+    result = _text("Directory.Build.props", new, _CSPROJ)
+    assert _hits(result, "hygiene/quality-gate-weakened") == [
+        ("Directory.Build.props", 3),
+        ("Directory.Build.props", 3),
+    ]
+    sides = sorted(str(f.side) for f in result.findings if f.rule.endswith("gate-weakened"))
+    assert sides == ["new", "old"]
+
+
+def test_msbuild_gate_in_a_comment_does_not_count() -> None:
+    old = _CSPROJ.replace(
+        "    <Nullable>",
+        "    <!-- <TreatWarningsAsErrors>true</TreatWarningsAsErrors> -->\n    <Nullable>",
+    )
+    new = old.replace("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n    <Null", "<Null")
+    assert _hits(_text("Shop.csproj", new, old), "hygiene/quality-gate-weakened") == []
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new", "line"),
+    [
+        ("Makefile", "CFLAGS = -Werror\n", "CFLAGS = -Werror -Wno-error=unused\n", None),
+        ("Makefile", "CFLAGS = -Wall -Werror\n", "CFLAGS = -Wall -Wno-error\n", 1),
+        ("Makefile", "CFLAGS = -Wall  # -Werror later\n", "CFLAGS = -Wall\n", None),
+        ("Config/Shared.xcconfig", "SWIFT_TREAT_WARNINGS_AS_ERRORS = YES\n",
+         "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO\n", 1),
+        ("build.sbt", 'scalacOptions += "-Xfatal-warnings"\n', 'scalacOptions += "-feature"\n', 1),
+        ("build.gradle", "// options.compilerArgs << '-Werror'\n", "\n", None),
+    ],
+)  # fmt: skip
+def test_werror_variants(path: str, old: str, new: str, line: int | None) -> None:
+    hits = _hits(_text(path, new, old), "hygiene/quality-gate-weakened")
+    assert hits == ([] if line is None else [(path, line)])
+
+
+def test_swiftlint_and_dart_rules_turned_off() -> None:
+    result = _review(
+        FileChange.from_texts(".swiftlint.yml", "disabled_rules: []\n", "disabled_rules: [todo]\n"),
+        FileChange.from_texts(
+            "analysis_options.yaml",
+            "analyzer:\n  errors:\n    dead_code: warning\n",
+            "analyzer:\n  errors:\n    dead_code: ignore\n",
+        ),
+    )
+    assert _hits(result, "hygiene/quality-gate-weakened") == [
+        (".swiftlint.yml", 1),
+        ("analysis_options.yaml", 3),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "hit"),
+    [
+        ("src/a.cc", "int x;  // NOLINT(bugprone-*)\n", False),
+        ("src/a.cc", 'const char *s = "// NOLINT";\n', False),
+        ("src/a.cs", "#pragma warning disable CS0168\n", False),
+        ("src/a.cs", 'var s = "#pragma warning disable";\n', False),
+        ("src/a.php", "<?php\n/** @phpstan-ignore argument.type */\nf(1);\n", False),
+        ("src/a.php", "<?php\n// phpcs:disable -- generated block\nf(1);\n", True),
+        ("lib/a.rb", "# Use `# rubocop:disable all` sparingly.\nx = 1\n", False),
+        ("src/A.java", 'String s = "@SuppressWarnings(\\"all\\")";\n', False),
+        ("src/a.scala", '@nowarn("msg=deprecated")\nobject A\n', False),
+        ("src/a.scala", "@nowarn()\nobject A\n", True),
+    ],
+)
+def test_blanket_suppression_new_languages(path: str, text: str, hit: bool) -> None:
+    assert bool(_hits(_text(path, text), "hygiene/blanket-suppression")) is hit
+
+
+def test_commented_out_code_script_languages_and_doc_examples() -> None:
+    ruby = (
+        "# Configures the cart.\n"
+        "#\n"
+        "#   Cart.configure do |c|\n"
+        "#     c.currency = :eur\n"
+        "#   end\n"
+        "x = 1\n"
+    )
+    lua = "-- for i = 1, 10 do\n--   total = total + i\n-- end\nreturn total\n"
+    result = _review(
+        FileChange.from_texts("lib/cart.rb", None, ruby),
+        FileChange.from_texts("src/total.lua", None, lua),
+    )
+    assert _hits(result, "hygiene/commented-out-code") == [("src/total.lua", 1)]

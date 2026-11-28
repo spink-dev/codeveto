@@ -1,0 +1,22 @@
+description = "A debugging session in an RSpec file leaves a focus, a sleep, a skip and a placeholder"
+
+[[files]]
+path = "spec/services/checkout_spec.rb"
+old = "checkout.old.rb.txt"
+new = "checkout.new.rb.txt"
+
+[[hits]]
+rule = "tests/focused-test"
+line = 6
+
+[[hits]]
+rule = "tests/sleep-in-test"
+line = 13
+
+[[hits]]
+rule = "tests/skipped-test"
+line = 17
+
+[[hits]]
+rule = "tests/tautological-assertion"
+line = 19

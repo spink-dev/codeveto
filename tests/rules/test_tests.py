@@ -334,3 +334,113 @@ def test_coverage_jest_negative_threshold_and_lines_metric_elsewhere() -> None:
     old, new = js.format(10, -10), js.format(5, -20)
     result = _review(F("jest.config.ts", old, new))
     assert _hits(result, "tests/coverage-threshold-lowered") == [("jest.config.ts", 3, "new")]
+
+
+# --- The 0.2.0 languages --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["Jenkinsfile", "ci/release.jenkinsfile", "build.gradle", "lib/tasks/ci.rake", "Rakefile",
+     "build/ci.ps1", "build/Ci.psm1"],
+)  # fmt: skip
+def test_coverage_in_ci_scripts_with_real_languages(path: str) -> None:
+    old = "run('pytest --cov=shop --cov-fail-under=90')\n"
+    new = "run('pytest --cov=shop --cov-fail-under=80')\n"
+    result = _review(F(path, old, new))
+    assert _hits(result, "tests/coverage-threshold-lowered") == [(path, 1, "new")]
+
+
+def test_coverage_ignores_program_code_in_new_languages() -> None:
+    old = "ARGS = '--cov-fail-under=90'\n"
+    result = _review(F("lib/shop/cli.rb", old, old.replace("90", "80")))
+    assert _hits(result, "tests/coverage-threshold-lowered") == []
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "tests", "asserts"),
+    [
+        ("tests/Shop.Tests/CartTests.cs",
+         "[Theory]\n[InlineData(1)]\npublic async Task Adds(int n)\n{\n"
+         "    Assert.Equal(n, Add(n));\n    result.Should().Be(n);\n}\n", ["Adds"], 2),
+        ("test/cart_test.cc",
+         'TEST_F(CartTest, Adds) {\n  EXPECT_EQ(1, Add(1));\n  ASSERT_TRUE(ok);\n}\n'
+         'TEST_CASE("cart refunds") {\n  REQUIRE(Refund(1) == 1);\n}\n',
+         ["CartTest.Adds", "cart refunds"], 3),
+        ("Tests/ShopTests/CartTests.swift",
+         "@Test func adds() {\n    #expect(add(1) == 1)\n}\n"
+         "func testRefunds() {\n    XCTAssertEqual(refund(1), 1)\n}\n",
+         ["adds", "testRefunds"], 2),
+        ("t/cart.t", "use Test::More;\nok 1;\nis $x, 1;\n$t->get_ok('/')->status_is(200);\n",
+         ["cart"], 4),
+        ("tests/Cart.Tests.ps1",
+         "Describe 'cart' {\n  it 'adds' {\n    Add 1 | should -be 1\n  }\n}\n", ["adds"], 1),
+        ("src/test/scala/shop/CartSpec.scala",
+         'class CartSpec extends AnyFlatSpec {\n  "A cart" should "add" in {\n'
+         "    cart.add(1) shouldBe 1\n  }\n}\n", ["A cart"], 1),
+    ],
+)  # fmt: skip
+def test_shape_of_new_languages(path: str, text: str, tests: list[str], asserts: int) -> None:
+    from codeveto.languages import classify
+
+    shape = shape_of(text, classify(path).language, path, None)
+    assert shape is not None
+    assert [name for name, _ in shape.tests] == tests
+    assert len(shape.asserts) == asserts
+
+
+def test_skipped_test_ruby_continuation_and_nesting() -> None:
+    text = (
+        "class CartTest < Minitest::Test\n"
+        "  def test_refund\n"
+        "    skip 'needs the sandbox ' \\\n"
+        "      'for refunds' unless sandbox?\n"
+        "    if windows?\n"
+        "      skip 'no fork'\n"
+        "    end\n"
+        "    pending\n"
+        "  end\nend\n"
+    )
+    result = _review(F("test/cart_test.rb", None, text))
+    assert _hits(result, "tests/skipped-test") == [("test/cart_test.rb", 8, "new")]
+
+
+def test_skipped_test_csharp_allman_and_php_one_liner() -> None:
+    php = (
+        "<?php\nclass ATest extends TestCase\n{\n    public function testA(): void\n    {\n"
+        "        if (PHP_OS_FAMILY === 'Windows') $this->markTestSkipped('posix only');\n"
+        "        self::markTestIncomplete('later');\n    }\n}\n"
+    )
+    result = _review(F("tests/ATest.php", None, php))
+    assert _hits(result, "tests/skipped-test") == [("tests/ATest.php", 7, "new")]
+
+
+def test_tautology_powershell_needs_the_value_to_start_the_pipeline() -> None:
+    text = (
+        "Describe 'x' {\n  It 'y' {\n"
+        "    Format-It 'a' | Should -Be 'a'\n"
+        "    'a' | Should -BeExactly 'a'\n"
+        "    $x | Should -Be $X\n"
+        "  }\n}\n"
+    )
+    result = _review(F("tests/X.Tests.ps1", None, text))
+    assert _hits(result, "tests/tautological-assertion") == [("tests/X.Tests.ps1", 4, "new")]
+
+
+def test_test_env_branch_skips_test_support_trees_in_new_languages() -> None:
+    text = "return 1 if $ENV{HARNESS_ACTIVE};\n"
+    result = _review(
+        F("lib/Test/Shop.pm", None, text),
+        F("lib/Shop.pm", None, text),
+    )
+    assert _hits(result, "tests/test-env-branch") == [("lib/Shop.pm", 1, "new")]
+
+
+def test_untested_change_skips_hcl_and_build_scripts() -> None:
+    result = _review(
+        F("main.tf", 'variable "a" {}\n', 'variable "b" {}\n'),
+        F("app/build.gradle", "apply plugin: 'java'\n", "apply plugin: 'groovy'\n"),
+        F("shop.gemspec", "s.version = '1'\n", "s.version = '2'\n"),
+        F("Podfile", "pod 'A'\n", "pod 'B'\n"),
+    )
+    assert _hits(result, "tests/untested-change") == []
