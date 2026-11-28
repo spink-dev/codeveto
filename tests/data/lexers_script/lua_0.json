@@ -1,0 +1,113 @@
+{
+ "input": "#!/usr/bin/env lua\n--[==[ it's\n]] ]==]\nlocal t = { [ [[k]] ] = 'v', \"x\\\"y\" }\nlocal s = [=[\na]]b]=] -- c\nprint(t[1], 'a\\z\n  b')\n",
+ "issues": [],
+ "language": "lua",
+ "masked": "#                 \n--[==[     \n   ]==]\nlocal t = { [ [[ ]] ] = ' ', \"    \" }\nlocal s = [=[\n    ]=] --  \nprint(t[1], '   \n   ')\n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    0,
+    18
+   ],
+   "content": [
+    1,
+    18
+   ],
+   "kind": "line",
+   "text": "#!/usr/bin/env lua",
+   "type": "comment"
+  },
+  {
+   "at": [
+    19,
+    38
+   ],
+   "content": [
+    25,
+    34
+   ],
+   "kind": "block",
+   "text": "--[==[ it's\n]] ]==]",
+   "type": "comment"
+  },
+  {
+   "at": [
+    53,
+    58
+   ],
+   "content": [
+    55,
+    56
+   ],
+   "kind": "raw",
+   "text": "[[k]]",
+   "type": "string"
+  },
+  {
+   "at": [
+    63,
+    66
+   ],
+   "content": [
+    64,
+    65
+   ],
+   "kind": "plain",
+   "text": "'v'",
+   "type": "string"
+  },
+  {
+   "at": [
+    68,
+    74
+   ],
+   "content": [
+    69,
+    73
+   ],
+   "kind": "plain",
+   "text": "\"x\\\"y\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    87,
+    98
+   ],
+   "content": [
+    90,
+    95
+   ],
+   "kind": "raw",
+   "text": "[=[\na]]b]=]",
+   "type": "string"
+  },
+  {
+   "at": [
+    99,
+    103
+   ],
+   "content": [
+    101,
+    103
+   ],
+   "kind": "line",
+   "text": "-- c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    116,
+    125
+   ],
+   "content": [
+    117,
+    124
+   ],
+   "kind": "plain",
+   "text": "'a\\z\n  b'",
+   "type": "string"
+  }
+ ]
+}

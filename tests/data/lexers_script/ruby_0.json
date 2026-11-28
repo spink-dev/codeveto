@@ -1,0 +1,131 @@
+{
+ "input": "# frozen_string_literal: true\nclass A < B\n  X = %w[a b].freeze\n  def f(x) = \"v #{x.map { |y| \"#{y}\" }}\" # c\n  def g = foo(<<~SQL, <<-'RAW')\n    SELECT #{t}\n  SQL\n    raw #{n}\n    RAW\nend\n",
+ "issues": [],
+ "language": "ruby",
+ "masked": "#                            \nclass A < B\n  X = %w[   ].freeze\n  def f(x) = \"    x.map { |y| \"  y \" } \" #  \n  def g = foo(<<~SQL, <<-'RAW')\n             t \n  SQL\n            \n    RAW\nend\n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    0,
+    29
+   ],
+   "content": [
+    1,
+    29
+   ],
+   "kind": "line",
+   "text": "# frozen_string_literal: true",
+   "type": "comment"
+  },
+  {
+   "at": [
+    48,
+    55
+   ],
+   "content": [
+    51,
+    54
+   ],
+   "kind": "raw",
+   "text": "%w[a b]",
+   "type": "string"
+  },
+  {
+   "at": [
+    76,
+    103
+   ],
+   "content": [
+    77,
+    102
+   ],
+   "interpolations": [
+    {
+     "at": [
+      81,
+      101
+     ],
+     "spans": [
+      {
+       "at": [
+        93,
+        99
+       ],
+       "content": [
+        94,
+        98
+       ],
+       "interpolations": [
+        {
+         "at": [
+          96,
+          97
+         ],
+         "spans": [],
+         "text": "y"
+        }
+       ],
+       "kind": "plain",
+       "text": "\"#{y}\"",
+       "type": "string"
+      }
+     ],
+     "text": "x.map { |y| \"#{y}\" }"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"v #{x.map { |y| \"#{y}\" }}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    104,
+    107
+   ],
+   "content": [
+    105,
+    107
+   ],
+   "kind": "line",
+   "text": "# c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    140,
+    161
+   ],
+   "content": [
+    140,
+    156
+   ],
+   "interpolations": [
+    {
+     "at": [
+      153,
+      154
+     ],
+     "spans": [],
+     "text": "t"
+    }
+   ],
+   "kind": "heredoc",
+   "text": "    SELECT #{t}\n  SQL",
+   "type": "string"
+  },
+  {
+   "at": [
+    162,
+    182
+   ],
+   "content": [
+    162,
+    175
+   ],
+   "kind": "heredoc",
+   "text": "    raw #{n}\n    RAW",
+   "type": "string"
+  }
+ ]
+}

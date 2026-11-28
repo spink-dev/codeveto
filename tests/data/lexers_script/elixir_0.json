@@ -1,0 +1,156 @@
+{
+ "input": "defmodule A do\n  @moduledoc \"\"\"\n  It's #{x}\n  \"\"\"\n  def f(x), do: ~r/a#{x}\"/i <> ~S(raw #{y}) <> 'c #{z}' # c\n  def g?(x), do: [?a, ?\", ?#] ++ ~w[a b]a\nend\n",
+ "issues": [],
+ "language": "elixir",
+ "masked": "defmodule A do\n  @moduledoc \"\"\"\n         x \n  \"\"\"\n  def f(x), do: ~r/   x  /i <> ~S(        ) <> '    z ' #  \n  def g?(x), do: [? , ? , ? ] ++ ~w[   ]a\nend\n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    28,
+    49
+   ],
+   "content": [
+    32,
+    46
+   ],
+   "interpolations": [
+    {
+     "at": [
+      41,
+      42
+     ],
+     "spans": [],
+     "text": "x"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"\"\"\n  It's #{x}\n  \"\"\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    66,
+    77
+   ],
+   "content": [
+    69,
+    75
+   ],
+   "interpolations": [
+    {
+     "at": [
+      72,
+      73
+     ],
+     "spans": [],
+     "text": "x"
+    }
+   ],
+   "kind": "regex",
+   "text": "~r/a#{x}\"/i",
+   "type": "string"
+  },
+  {
+   "at": [
+    81,
+    93
+   ],
+   "content": [
+    84,
+    92
+   ],
+   "kind": "raw",
+   "text": "~S(raw #{y})",
+   "type": "string"
+  },
+  {
+   "at": [
+    97,
+    105
+   ],
+   "content": [
+    98,
+    104
+   ],
+   "interpolations": [
+    {
+     "at": [
+      102,
+      103
+     ],
+     "spans": [],
+     "text": "z"
+    }
+   ],
+   "kind": "plain",
+   "text": "'c #{z}'",
+   "type": "string"
+  },
+  {
+   "at": [
+    106,
+    109
+   ],
+   "content": [
+    107,
+    109
+   ],
+   "kind": "line",
+   "text": "# c",
+   "type": "comment"
+  },
+  {
+   "at": [
+    128,
+    130
+   ],
+   "content": [
+    129,
+    130
+   ],
+   "kind": "char",
+   "text": "?a",
+   "type": "string"
+  },
+  {
+   "at": [
+    132,
+    134
+   ],
+   "content": [
+    133,
+    134
+   ],
+   "kind": "char",
+   "text": "?\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    136,
+    138
+   ],
+   "content": [
+    137,
+    138
+   ],
+   "kind": "char",
+   "text": "?#",
+   "type": "string"
+  },
+  {
+   "at": [
+    143,
+    151
+   ],
+   "content": [
+    146,
+    149
+   ],
+   "kind": "plain",
+   "text": "~w[a b]a",
+   "type": "string"
+  }
+ ]
+}

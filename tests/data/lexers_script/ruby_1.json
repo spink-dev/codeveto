@@ -1,0 +1,87 @@
+{
+ "input": "x = y ? ?a : :\"s\" + $' + %r{a/b}i.source\nz = list.split /,/\nw = 4 / 2\n=begin\nit's\n=end\n__END__\ndata '\n",
+ "issues": [],
+ "language": "ruby",
+ "masked": "x = y ? ?  : :\" \" + $' + %r{   }i.source\nz = list.split / /\nw = 4 / 2\n=begin\n    \n=end\n__END__\n      \n",
+ "partial": false,
+ "spans": [
+  {
+   "at": [
+    8,
+    10
+   ],
+   "content": [
+    9,
+    10
+   ],
+   "kind": "char",
+   "text": "?a",
+   "type": "string"
+  },
+  {
+   "at": [
+    13,
+    17
+   ],
+   "content": [
+    15,
+    16
+   ],
+   "kind": "plain",
+   "text": ":\"s\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    25,
+    33
+   ],
+   "content": [
+    28,
+    31
+   ],
+   "kind": "regex",
+   "text": "%r{a/b}i",
+   "type": "string"
+  },
+  {
+   "at": [
+    56,
+    59
+   ],
+   "content": [
+    57,
+    58
+   ],
+   "kind": "regex",
+   "text": "/,/",
+   "type": "string"
+  },
+  {
+   "at": [
+    70,
+    86
+   ],
+   "content": [
+    76,
+    82
+   ],
+   "kind": "block",
+   "text": "=begin\nit's\n=end",
+   "type": "comment"
+  },
+  {
+   "at": [
+    87,
+    101
+   ],
+   "content": [
+    94,
+    101
+   ],
+   "kind": "block",
+   "text": "__END__\ndata '",
+   "type": "comment"
+  }
+ ]
+}

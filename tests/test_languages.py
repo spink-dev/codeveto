@@ -763,20 +763,14 @@ def test_new_shebang_scripts_are_source() -> None:
     assert language_of("tool.py", text="#!/usr/bin/env ruby\n") == "python"
 
 
-# F2a lexes these (tests/test_lexers_cfamily.py pins their families).
-_F2A_LEXED = frozenset({"c", "cpp", "objc", "csharp", "scala", "groovy", "swift", "dart", "php"})
-
-
-@pytest.mark.parametrize("language", [lang for lang in NEW_LANGUAGES if lang not in _F2A_LEXED])
-def test_new_languages_have_no_lexer_yet(language: str) -> None:
-    # Pinned until the F2 lexers land: F2 changes this deliberately.
+@pytest.mark.parametrize("language", NEW_LANGUAGES)
+def test_new_languages_are_lexed(language: str) -> None:
+    # Every 0.2.0 language has a lexer family (F2a: C family and PHP, F2b: script family);
+    # their behaviour is pinned in tests/test_lexers_cfamily.py and tests/test_lexers_script.py.
     from codeveto import lexers
 
-    assert lexers.family(language) == "none"
-    assert lexers.family(language, "src/file" + _TABLE_EXTENSIONS[language][0]) == "none"
-    result = lexers.lex("x = 1 # comment\n", language)
-    assert result.spans == ()
-    assert not result.partial
+    assert lexers.family(language) != "none"
+    assert lexers.family(language, "src/file" + _TABLE_EXTENSIONS[language][0]) != "none"
 
 
 @pytest.mark.parametrize(
