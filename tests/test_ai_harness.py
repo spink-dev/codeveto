@@ -16,6 +16,7 @@ from codeveto import report, schema
 from codeveto import rules as rules_pkg
 from codeveto.ai import harness, prompt
 from codeveto.cli import main
+from codeveto.config import user_config_path
 
 SCHEMA = report.load_schema()
 REAL_LOAD_RULES = rules_pkg.load_rules
@@ -281,7 +282,8 @@ def test_unusable_documents_make_the_review_incomplete(
 def test_blocking_config_applies_to_harness_findings(
     repo: GitRepo, capsys: pytest.CaptureFixture[str], tmp_path: Path, isolated: Path
 ) -> None:
-    config = isolated / ".config" / "codeveto" / "config.toml"
+    config = user_config_path()  # %APPDATA% on Windows, $XDG_CONFIG_HOME elsewhere
+    assert config is not None and config.is_relative_to(isolated)
     config.parent.mkdir(parents=True)
     config.write_text("[ai]\nblocking = true\n", encoding="utf-8")
     doc = packets(capsys, repo, "--base", "HEAD~1")
