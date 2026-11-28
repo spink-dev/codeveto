@@ -4752,6 +4752,12 @@ _RB_FLAGS = re.compile(r"[a-z]*")
 _RB_IDENT = re.compile(r"[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*")
 _RB_OPSYM = re.compile(r"\[\]=?|<=>|===?|=~|!=|!~|\*\*|<<|>>|<=|>=|[-+]@|[-+*/%<>!~^&|`]")
 _RB_GVAR_PUNCT = frozenset("'\"`/\\;,.<>~=*$?:!@&+")
+# "#@ivar", "#@@cvar" and "#$gvar" interpolate a variable without braces; a
+# punctuation global such as $" takes the quote that would end the string.
+_RB_DVAR = re.compile(
+    r"#(?:@@?|\$)[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*"
+    r"|#\$(?:[0-9]+|-[A-Za-z0-9_]|[~*$?!@/\\;,.=:<>\"&`'+])"
+)
 _RB_CHAR_ESC = re.compile(
     r"\\(?:u\{[0-9A-Fa-f \t]{1,64}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{1,2}|[0-7]{1,3}"
     r"|(?:(?:[CM]-|c)\\?)+.|.)",
@@ -4824,6 +4830,14 @@ _RB_LOWER_WORD = re.compile(r"[a-z_][A-Za-z0-9_]*")
 
 class _RubyLexer(_ScriptLexer):
     style = "ruby"
+
+    def interp_at(self, stack: list[_QFrame], s: _QStr, j: int) -> int:
+        if s.interp == "ruby":
+            m = _RB_DVAR.match(self.text, j, s.limit)
+            if m is not None:
+                s.interps.append(Interp(j + 1, m.end()))
+                return m.end()
+        return super().interp_at(stack, s, j)
 
     def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
         super().__init__(text, start, end, index)
