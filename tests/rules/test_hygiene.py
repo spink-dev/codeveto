@@ -1,0 +1,253 @@
+"""Edge cases of the hygiene pack beyond its examples (conflict markers: test_reference_rules)."""
+
+from __future__ import annotations
+
+import pytest
+
+from codeveto.engine import CoverageStatus, DefaultPolicy, EngineResult, review
+from codeveto.model import Changeset, FileChange, FileKind, FileStatus
+from codeveto.rules import load_rules
+from codeveto.rules.hygiene import symlink_escapes
+
+REGISTRY = load_rules()
+
+
+def _review(*files: FileChange) -> EngineResult:
+    changeset = Changeset("range", None, None, None, None, "base", files=files)
+    return review(changeset, registry=REGISTRY, policy=DefaultPolicy(all_rules=True))
+
+
+def _hits(result: EngineResult, rule: str) -> list[tuple[str, int | None]]:
+    return [(f.path, f.line) for f in result.findings if f.rule == rule]
+
+
+def _text(path: str, new: str | None, old: str | None = None, **kw: object) -> EngineResult:
+    return _review(FileChange.from_texts(path, old, new, **kw))  # type: ignore[arg-type]
+
+
+def _binary(path: str, *, mode: str = "100644", flags: frozenset[str] = frozenset()) -> FileChange:
+    return FileChange(
+        path=path,
+        old_path=None,
+        status=FileStatus.ADDED,
+        kind=FileKind.BINARY,
+        old_mode=None,
+        new_mode=mode,
+        old_text=None,
+        new_text=None,
+        old_size=None,
+        new_size=10,
+        flags=flags,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "target", "escapes"),
+    [
+        ("a", "b", False),
+        ("a/b/c", "../../d", False),
+        ("a/b/c", "../../../d", True),
+        ("a", "x/../../y", True),
+        ("a", "./x/./y", False),
+        ("a", "/etc/passwd", True),
+        ("a", "C:\\Windows", True),
+        ("a", "\\\\server\\share", True),
+        ("a/b", "..\\..\\x", True),
+    ],
+)
+def test_symlink_escapes(path: str, target: str, escapes: bool) -> None:
+    assert symlink_escapes(path, target) is escapes
+
+
+def test_nul_flag_from_intake() -> None:
+    result = _text("src/a.py", 'x = "a\0b"\n', flags=("nul-bytes",))
+    assert _hits(result, "hygiene/nul-in-source") == [("src/a.py", 1)]
+    assert result.findings[0].column == 7 or any(
+        f.column == 7 for f in result.findings if f.rule == "hygiene/nul-in-source"
+    )
+
+
+def test_existing_nul_is_not_reported_again() -> None:
+    result = _text("src/a.py", 'x = "a\0b"\ny = 2\n', 'x = "a\0b"\ny = 1\n')
+    assert _hits(result, "hygiene/nul-in-source") == []
+
+
+@pytest.mark.parametrize(
+    ("severity", "path", "mode", "flags"),
+    [
+        ("error", "bin/tool", "100755", frozenset()),
+        ("error", "lib/libz.so.1.2", "100644", frozenset()),
+        ("error", "web/app.wasm", "100644", frozenset()),
+        ("warning", "dist/site.tgz", "100644", frozenset()),
+        ("note", "assets/model.bin", "100644", frozenset()),
+    ],
+)
+def test_binary_tiers(severity: str, path: str, mode: str, flags: frozenset[str]) -> None:
+    result = _review(_binary(path, mode=mode, flags=flags))
+    found = [f for f in result.findings if f.rule == "hygiene/binary-file"]
+    assert len(found) == 1
+    if "severity" in __import__("codeveto.rules.base", fromlist=["Hit"]).Hit.__dataclass_fields__:
+        assert found[0].severity == severity
+    assert result.coverage[0].status is CoverageStatus.CHECKED
+
+
+def test_image_binary_is_silent_but_checked() -> None:
+    result = _review(_binary("assets/logo.png", flags=frozenset({"image:png"})))
+    assert _hits(result, "hygiene/binary-file") == []
+    assert result.coverage[0].status is CoverageStatus.CHECKED
+
+
+def test_lfs_pointer_is_a_note() -> None:
+    change = FileChange(
+        path="assets/video.mp4",
+        old_path=None,
+        status=FileStatus.ADDED,
+        kind=FileKind.LFS_POINTER,
+        old_mode=None,
+        new_mode="100644",
+        old_text=None,
+        new_text=None,
+        old_size=None,
+        new_size=130,
+    )
+    result = _review(change)
+    found = [f for f in result.findings if f.rule == "hygiene/binary-file"]
+    assert [f.message for f in found] == ["Content stored in Git LFS was not reviewed"]
+    assert result.coverage[0].status is CoverageStatus.CHECKED
+
+
+def test_vendored_binary_counts_as_reviewed() -> None:
+    result = _review(_binary("vendor/lib/libx.so"))
+    assert _hits(result, "hygiene/binary-file") == [("vendor/lib/libx.so", None)]
+    assert result.coverage[0].status is CoverageStatus.CHECKED
+
+
+def test_core_dump_needs_a_binary() -> None:
+    result = _review(_binary("core"))
+    assert _hits(result, "hygiene/debug-artifact") == [("core", None)]
+    assert _hits(_text("core", "#!/bin/sh\n"), "hygiene/debug-artifact") == []
+
+
+def test_modified_debug_artifact_is_not_reported_again() -> None:
+    result = _text("app.py.orig", "a = 2\n", "a = 1\n")
+    assert _hits(result, "hygiene/debug-artifact") == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = 1  # noqa",
+        "x = 1  # NOQA",
+        "# flake8: noqa",
+        "# ruff: noqa",
+        "x = 1  # type: ignore",
+        "x = 1  # type: ignore # noqa: E501",
+        "x = 1  # pyright: ignore",
+        "# pylint: disable=all",
+        "# mypy: ignore-errors",
+    ],
+)
+def test_python_blanket(line: str) -> None:
+    assert _hits(_text("src/a.py", line + "\n"), "hygiene/blanket-suppression") == [("src/a.py", 1)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = 1  # noqa: E501",
+        "x = 1  # noqa:E501,F401",
+        "x = 1  # type: ignore[assignment]",
+        "x = 1  # pyright: ignore[reportGeneralTypeIssues]",
+        "# pylint: disable=invalid-name",
+        "x = '# noqa'",
+    ],
+)
+def test_python_specific_suppressions_are_fine(line: str) -> None:
+    assert _hits(_text("src/a.py", line + "\n"), "hygiene/blanket-suppression") == []
+
+
+def test_js_blanket_variants() -> None:
+    bad = "// eslint-disable-next-line -- legacy\nfoo();\n/* eslint-disable-line */\n"
+    assert _hits(_text("web/a.js", bad), "hygiene/blanket-suppression") == [
+        ("web/a.js", 1),
+        ("web/a.js", 3),
+    ]
+    good = "/* eslint-disable no-console, eqeqeq */\n// eslint-disable-line no-alert -- ok\n"
+    assert _hits(_text("web/a.js", good), "hygiene/blanket-suppression") == []
+
+
+def test_quality_gate_ruff_per_file_ignores_and_toml_files() -> None:
+    old = '[lint]\nselect = ["E"]\n'
+    new = '[lint]\nselect = ["E"]\n\n[lint.per-file-ignores]\n"tests/*" = ["S101"]\n'
+    assert _hits(_text("ruff.toml", new, old), "hygiene/quality-gate-weakened") == [
+        ("ruff.toml", 5)
+    ]
+
+
+def test_quality_gate_mypy_overrides_in_pyproject() -> None:
+    old = "[tool.mypy]\nstrict = true\n"
+    new = (
+        '[tool.mypy]\nstrict = true\n\n[[tool.mypy.overrides]]\nmodule = "app.legacy.*"\n'
+        "ignore_errors = true\n"
+    )
+    assert _hits(_text("pyproject.toml", new, old), "hygiene/quality-gate-weakened") == [
+        ("pyproject.toml", 6)
+    ]
+
+
+def test_quality_gate_eslint_yaml_and_commented_js() -> None:
+    old = "rules:\n  eqeqeq: error\n"
+    new = "rules:\n  eqeqeq: error\n  no-console: 'off'\n"
+    assert _hits(_text(".eslintrc.yml", new, old), "hygiene/quality-gate-weakened") == [
+        (".eslintrc.yml", 3)
+    ]
+    js_old = "export default [{ rules: {} }];\n"
+    js_new = "// 'no-console': 'off',\nexport default [{ rules: {} }];\n"
+    assert _hits(_text("eslint.config.mjs", js_new, js_old), "hygiene/quality-gate-weakened") == []
+
+
+def test_quality_gate_new_tsconfig_with_strict_off() -> None:
+    new = '{\n  "compilerOptions": {\n    "noImplicitAny": false\n  }\n}\n'
+    assert _hits(_text("tsconfig.build.json", new), "hygiene/quality-gate-weakened") == [
+        ("tsconfig.build.json", 3)
+    ]
+
+
+def test_generated_marker_in_vendored_code_is_ignored() -> None:
+    new = "// Code generated by x. DO NOT EDIT.\npackage x\n"
+    assert _hits(_text("vendor/x/x.go", new, "package x\n"), "hygiene/generated-file-edited") == []
+
+
+def test_large_text_file_that_was_already_large_is_silent() -> None:
+    change = FileChange.from_texts(
+        "data/a.csv", "a\n", "a\nb\n", old_size=700 * 1024, new_size=701 * 1024
+    )
+    assert _hits(_review(change), "hygiene/large-file") == []
+
+
+def test_executable_bit_needs_a_mode_change() -> None:
+    change = FileChange.from_texts("notes.txt", "a\n", "b\n")
+    assert _hits(_review(change), "hygiene/executable-bit") == []
+
+
+@pytest.mark.parametrize(
+    "comments",
+    [
+        ["# foo", "# bar", "# baz"],
+        ["# Note: this", "# Example: that", "# Returns: value"],
+        ["# See https://example.com/a", "# for the details of", "# the format"],
+    ],
+)
+def test_python_prose_is_not_code(comments: list[str]) -> None:
+    text = "\n".join(comments) + "\nVALUE = 1\n"
+    assert _hits(_text("src/a.py", text), "hygiene/commented-out-code") == []
+
+
+def test_go_commented_out_code() -> None:
+    text = "package a\n\nfunc F() {\n\t// if err != nil {\n\t// \treturn err\n\t// }\n}\n"
+    assert _hits(_text("a/a.go", text), "hygiene/commented-out-code") == [("a/a.go", 4)]
+
+
+def test_todo_in_block_comment_line() -> None:
+    text = "/*\n * Parser.\n * TODO: handle tabs\n */\nexport {};\n"
+    assert _hits(_text("web/a.ts", text), "hygiene/todo-added") == [("web/a.ts", 3)]
