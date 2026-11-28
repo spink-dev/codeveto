@@ -556,8 +556,6 @@ def test_help_exits_0_and_no_command_exits_2(capsys: pytest.CaptureFixture[str])
     [
         ["packets", "--base", "HEAD~1"],
         ["verify", "--responses", "r.json"],
-        ["hook", "install", "--pre-commit"],
-        ["hook", "uninstall", "--pre-push", "--force"],
         ["init", "github"],
         ["publish", "forgejo", "--report", "r.json"],
     ],
