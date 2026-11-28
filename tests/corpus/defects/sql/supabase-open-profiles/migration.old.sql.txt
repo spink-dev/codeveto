@@ -1,0 +1,4 @@
+-- Admin tooling for profiles.
+
+create policy "Owners update their profile" on public.profiles
+  for update to authenticated using ((select auth.uid()) = id);

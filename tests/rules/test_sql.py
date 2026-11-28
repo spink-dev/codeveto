@@ -30,7 +30,7 @@ def _hits(path: str, new: str, old: str | None = None, prefix: str = "sql/") -> 
         "DELETE FROM t USING s WHERE t.id = s.id;",
         "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id;",
         "DELETE FROM t LIMIT 10;",
-        "WITH old AS (SELECT 1) DELETE FROM t;",
+        "WITH old AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT 1 FROM old);",
         "delete from t where x = 1;",
         "SELECT 'DELETE FROM t';",
         "-- DELETE FROM t;",
@@ -44,9 +44,12 @@ def test_delete_lower_case_in_a_sql_file_is_reported() -> None:
     assert _hits("db/q.sql", "delete from t;\n") == [("sql/delete-without-where", 1)]
 
 
-def test_delete_in_a_mixed_case_code_string_is_prose() -> None:
-    assert _hits("app/a.py", 'cur.execute("Delete from cart")\n') == []
-    assert _hits("app/a.py", 'cur.execute("delete from cart")\n') == []
+def test_delete_in_a_mixed_case_code_string_is_prose_outside_execute_calls() -> None:
+    assert _hits("app/a.py", 'log.info("Delete from cart")\n') == []
+    assert _hits("app/a.py", 'show(["delete from cart"])\n') == []
+    assert _hits("app/a.py", 'cur.execute("delete from cart")\n') == [
+        ("sql/delete-without-where", 1)
+    ]
 
 
 def test_interpolated_and_formatted_strings_are_skipped() -> None:
