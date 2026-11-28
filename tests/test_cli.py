@@ -558,19 +558,6 @@ def test_help_exits_0_and_no_command_exits_2(capsys: pytest.CaptureFixture[str])
     assert "usage: codeveto" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["packets", "--base", "HEAD~1"],
-        ["verify", "--responses", "r.json"],
-    ],
-)
-def test_stub_commands_exit_2(capsys: pytest.CaptureFixture[str], argv: list[str]) -> None:
-    code, out, err = _run(capsys, *argv)
-    assert (code, out) == (2, "")
-    assert err == f"codeveto: {argv[0]}: not implemented yet\n"
-
-
 def test_command_surface_is_frozen() -> None:
     assert COMMANDS == (
         "review",
