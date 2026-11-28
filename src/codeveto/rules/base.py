@@ -82,8 +82,16 @@ RULE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*")
 MAX_LINE_CHARS = 4000
 """Longest text handed to line regexes at once (SPEC 5.3); longer lines come as windows."""
 
-LINE_WINDOW_OVERLAP = 256
-"""Characters two consecutive windows of a long line share (SPEC 5.3)."""
+LINE_WINDOW_OVERLAP = MAX_LINE_CHARS // 2
+"""Characters two consecutive windows of a long line share (SPEC 5.3).
+
+Half a window, so every stretch shorter than this lies whole in some window
+and touches none of that window's cut edges (its edges inside the line): a
+match up to that length, lookarounds included, is found wherever a long line
+holds it, as it is on a short line. With a 256-character overlap a longer
+match that straddled a window edge (a URL with credentials, a JWT, a quoted
+secret) was seen by no window. Each character is scanned about twice.
+"""
 
 
 class LineText(str):
@@ -119,7 +127,11 @@ class LineText(str):
 
 
 def line_windows(text: str) -> Iterator[LineText]:
-    """``text`` whole, or as overlapping :data:`MAX_LINE_CHARS` windows when longer."""
+    """``text`` whole, or as overlapping :data:`MAX_LINE_CHARS` windows when longer.
+
+    Consecutive windows share :data:`LINE_WINDOW_OVERLAP` characters (see
+    there for what that guarantees).
+    """
     size = len(text)
     if size <= MAX_LINE_CHARS:
         yield LineText(text, 0, size)
