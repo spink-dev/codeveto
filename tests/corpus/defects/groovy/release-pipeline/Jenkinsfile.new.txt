@@ -1,0 +1,36 @@
+pipeline {
+    agent { label 'linux' }
+
+    parameters {
+        string(name: 'VERSION', defaultValue: '', description: 'Version to release')
+        booleanParam(name: 'PUBLISH', defaultValue: false, description: 'Publish to the registry')
+    }
+
+    stages {
+        stage('Build') {
+            steps {
+                sh "./gradlew --no-daemon clean build -Pversion=${params.VERSION} -PpublishEnabled=${params.PUBLISH}"
+            }
+        }
+
+        stage('Tag') {
+            steps {
+                sh """
+                    git tag -a v${VERSION} -m 'Release ${VERSION} from ${env.BRANCH_NAME}'
+                    git push origin v${VERSION}
+                """
+            }
+        }
+
+        stage('Publish') {
+            when { expression { params.PUBLISH } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'maven-central',
+                        usernameVariable: 'OSSRH_USER', passwordVariable: 'OSSRH_PASSWORD')]) {
+                    sh "./gradlew --no-daemon publish -PossrhUser=${OSSRH_USER} -PossrhPassword=${env.OSSRH_PASSWORD}"
+                    echo "Published ${params.VERSION} as ${OSSRH_USER}"
+                }
+            }
+        }
+    }
+}

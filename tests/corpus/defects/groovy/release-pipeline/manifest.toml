@@ -1,0 +1,22 @@
+description = "A release pipeline moves from single-quoted shell scripts to GStrings: the version parameter, the branch name and the publishing credentials are spliced into commands"
+
+[[files]]
+path = "Jenkinsfile"
+old = "Jenkinsfile.old.txt"
+new = "Jenkinsfile.new.txt"
+
+[[hits]]
+rule = "groovy/jenkins-shell-interpolation"
+line = 12
+
+[[hits]]
+rule = "groovy/jenkins-shell-interpolation"
+line = 19
+
+[[hits]]
+rule = "groovy/jenkins-shell-interpolation"
+line = 20
+
+[[hits]]
+rule = "groovy/jenkins-credential-interpolation"
+line = 30
