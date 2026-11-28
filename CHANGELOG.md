@@ -32,4 +32,5 @@ First release.
 - Inline ignores apply only when trusted config enables them and the ignore is unchanged from the anchor; new ignores are reported as `proposed_ignores` and flagged.
 - AI packets are redacted before sending and sensitive files are never sent; every AI finding must quote a changed line exactly or it is rejected.
 - Every repository- or model-derived string is sanitized before terminal, workflow-command or Markdown output.
+- JSON from the repository, the model, the forge or an MCP client is parsed strictly and refused past 512 levels of nesting, the same way on every Python version.
 - Anything that could not be checked makes the review `incomplete` (exit 2) instead of clear.
