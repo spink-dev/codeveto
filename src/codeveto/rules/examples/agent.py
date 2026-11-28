@@ -17,6 +17,7 @@ CANCEL_TAG = chr(0xE007F)
 BLACK_FLAG = chr(0x1F3F4)
 WOMAN, MAN, GIRL, LAPTOP = chr(0x1F469), chr(0x1F468), chr(0x1F467), chr(0x1F4BB)
 CYR_A, CYR_ES = chr(0x0430), chr(0x0441)
+CYR_I, CYR_O, CYR_ER = chr(0x0456), chr(0x043E), chr(0x0440)
 FULLWIDTH_E = chr(0xFF45)
 GREEK_ALPHA = chr(0x03B1)
 HEBREW_SHALOM = "".join(chr(c) for c in (0x05E9, 0x05DC, 0x05D5, 0x05DD))
@@ -454,6 +455,27 @@ EXAMPLES = {
             "lib/shop/brand.ex",
             f'@brand "p{CYR_A}ypal"\n',
             note="Look-alike letters inside a string are not identifiers.",
+        ),
+        bad(
+            "src/session.py",
+            f"id = current_user()\n{CYR_I}d = 'admin'  # expect\n",
+            note="Two letters are enough to shadow a name: a Cyrillic i in id.",
+        ),
+        bad(
+            "src/main/scala/Ops.scala",
+            f"val op = 1\nval {CYR_O}{CYR_ER} = 2  // expect\n",
+            note="A name spelled only with Cyrillic look-alikes of another name in the file.",
+        ),
+        good(
+            "src/main/scala/Functors.scala",
+            "def head[A](a: List[A]): A = a.head\n"
+            f"type F[{GREEK_ALPHA}] = List[{GREEK_ALPHA}]\n",
+            note="Single Greek letters as type parameters are idiomatic and shadow nothing.",
+        ),
+        good(
+            "src/physics_units.py",
+            f"a = 9.81\n{GREEK_ALPHA} = 0.5\n",
+            note="A one-letter Greek name next to a one-letter Latin one in maths code.",
         ),
     ],
     "agent/instructions-changed": [

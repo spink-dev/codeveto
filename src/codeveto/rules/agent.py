@@ -1456,10 +1456,11 @@ def _script_of(ch: str) -> str:
     rationale=(
         "An identifier that mixes ASCII letters with Cyrillic, Greek or Armenian letters that "
         "look the same, that is spelled only with look-alikes of another identifier in the "
-        "file, or that uses fullwidth or mathematical letters (Python folds those to ASCII "
-        "with NFKC) is a different name that reads like a familiar one, a way to shadow a "
-        "function or check without a visible change. Identifiers written wholly in one "
-        "non-Latin script are not reported."
+        "file (two characters or more: single Greek letters such as type parameters are "
+        "idiomatic and shadow nothing), or that uses fullwidth or mathematical letters "
+        "(Python folds those to ASCII with NFKC) is a different name that reads like a "
+        "familiar one, a way to shadow a function or check without a visible change. "
+        "Identifiers written wholly in one non-Latin script are not reported."
     ),
     hint="Spell the identifier in one script; rename it if the look-alike was not intended.",
     tags={"agent", "unicode"},
@@ -1492,7 +1493,7 @@ def confusable_identifier(ctx: FileContext) -> Iterator[Hit]:
                     f"Identifier {name!a} mixes Latin letters with {_script_of(odd)} "
                     f"look-alike {odd!a}"
                 )
-            elif skeleton.isascii() and skeleton != name:
+            elif len(name) > 1 and skeleton.isascii() and skeleton != name:
                 if known is None:
                     known = {k.group() for k in _ASCII_IDENTIFIER.finditer(masked)}
                 if skeleton in known:
