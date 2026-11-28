@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import functools
 import json
 import math
 import os
@@ -49,6 +50,8 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from codeveto import git as _git
+from codeveto import languages
+from codeveto._globoverlap import overlap
 from codeveto.globs import Glob, GlobError, compile_glob
 from codeveto.rules.base import NON_WAIVABLE_RULES, Registry, RuleMeta, Severity
 
@@ -155,6 +158,47 @@ PROTECTED_PROBES: tuple[str, ...] = tuple(
     for prefix in ("", "codeveto-probe/", "codeveto-probe/codeveto-probe/")
 )
 """Paths no repository ignore of a non-waivable rule may match (SPEC 6.3)."""
+
+_PROTECTED_FILES = (".codeveto.toml", "CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS")
+_PROTECTED_CLASSES = ("workflow", "agent-config")
+
+
+@functools.cache
+def _protected_globs() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(root-anchored, any-depth) protected patterns for non-waivable ignores (SPEC 6.3).
+
+    Root-anchored: the protected files and every workflow and agent-config
+    class glob as it applies at the top level (``**/CLAUDE.md`` as
+    ``CLAUDE.md``). Any depth: the class globs that start with ``**/``.
+    """
+    classes = [
+        glob.pattern
+        for name, globs in languages._CLASS_TABLE
+        if name in _PROTECTED_CLASSES
+        for glob in globs
+    ]
+    root = (*_PROTECTED_FILES, *(pattern.removeprefix("**/") for pattern in classes))
+    return root, tuple(pattern for pattern in classes if pattern.startswith("**/"))
+
+
+def _protected_match(pattern: str) -> str | None:
+    """A protected path ``pattern`` can match, or ``None`` (SPEC 6.3).
+
+    At the top level every path the pattern can match counts, wildcards
+    included. Deeper down only what the pattern spells out counts: its ``*``
+    and ``**`` are taken to match unrelated names, so a fixture directory such
+    as ``tests/fixtures/**`` stays allowed while ``docs/CLAUDE.md`` does not.
+    """
+    root, anywhere = _protected_globs()
+    for protected in root:
+        witness = overlap(pattern, protected)
+        if witness is not None:
+            return witness
+    for protected in anywhere:
+        witness = overlap(pattern, protected, fresh=True)
+        if witness is not None:
+            return witness
+    return None
 
 
 # --- errors --------------------------------------------------------------------
@@ -536,7 +580,12 @@ class _Parser:
     def non_waivable_paths(
         self, key: str, globs: tuple[Glob, ...], selectors: tuple[str, ...]
     ) -> None:
-        """SPEC 6.3: non-waivable rules may only be path-ignored on specific fixture paths."""
+        """SPEC 6.3: non-waivable rules may only be path-ignored on specific fixture paths.
+
+        Each pattern must start with a literal segment and must match no
+        protected path: neither a fixed probe nor, by glob intersection, any
+        path :func:`_protected_match` finds.
+        """
         covered = [r for r in self.non_waivable if any(_selects(s, r) for s in selectors)]
         if not covered:
             return
@@ -551,13 +600,16 @@ class _Parser:
                     "literal directory or file name (no glob character before the first '/')",
                     "non-waivable-path",
                 )
-            for probe in PROTECTED_PROBES:
-                if glob.match(probe):
-                    raise self.forbid(
-                        f"{key}.paths[{j}]",
-                        f"{what} on {_show(glob.pattern)}: it matches the protected path {probe!r}",
-                        "non-waivable-path",
-                    )
+            # The fixed probes first, then every protected path by glob intersection.
+            hit = next((probe for probe in PROTECTED_PROBES if glob.match(probe)), None)
+            if hit is None:
+                hit = _protected_match(glob.pattern)
+            if hit is not None:
+                raise self.forbid(
+                    f"{key}.paths[{j}]",
+                    f"{what} on {_show(glob.pattern)}: it matches the protected path {_show(hit)}",
+                    "non-waivable-path",
+                )
 
     def reason(self, value: object, key: str) -> str:
         raw = self.text(value, key)
