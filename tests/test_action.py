@@ -32,6 +32,7 @@ SPEC_INPUTS = [
     "comment",
     "sarif",
     "github-token",
+    "bot-login",
 ]
 CONFLICT = "<<<<<<< HEAD\na = 1\n=======\na = 2\n>>>>>>> other\n"
 BASH = pytest.mark.skipif(
@@ -100,23 +101,48 @@ def test_review_publish_and_result_steps() -> None:
     assert 'echo "exit-code=$code"' in review["run"]
     assert "::stop-commands::" in review["run"]
     publish, result = steps[-2], steps[-1]
-    assert publish["if"].startswith("always()")
+    # Publish also after a failed prepare (not after a skip), with prepare's outcome.
+    assert publish["if"] == "always() && steps.prepare.outputs.status != 'skip'"
+    assert publish["env"]["CODEVETO_PREPARE_STATUS"] == "${{ steps.prepare.outputs.status }}"
+    assert publish["env"]["CODEVETO_BOT_LOGIN"] == "${{ inputs.bot-login }}"
     assert "exit 0" in publish["run"]
     assert result["if"] == "always()"
     assert "CodeVeto did not complete" in result["run"]
+    assert result["env"]["CODEVETO_REPORT_STATUS"] == "${{ steps.publish.outputs.report-status }}"
+    assert review["env"]["CODEVETO_AI_API_KEY"] == "${{ inputs.openai-api-key }}"
+    assert review["env"]["OPENAI_API_KEY"] == "${{ inputs.openai-api-key }}"
     # Secrets reach only the review step.
     for step in steps:
         env = step.get("env") or {}
         if step.get("id") != "review":
-            assert "ANTHROPIC_API_KEY" not in env and "OPENAI_API_KEY" not in env
+            assert not {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEVETO_AI_API_KEY"} & set(env)
 
 
-def test_actionlint_if_available() -> None:
+def test_actionlint_if_available(tmp_path: Path) -> None:
+    """actionlint over this repository's workflows, the dogfood gate with action.yml
+    (``uses: ./`` makes actionlint check the inputs against it) and both templates."""
     tool = shutil.which("actionlint")
     if tool is None:
         pytest.skip("actionlint is not installed")
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-    done = subprocess.run([tool, *map(str, workflows)], capture_output=True, text=True)
+    from codeveto import cli_init
+
+    subprocess.run(  # actionlint finds the project by its Git repository
+        ["git", "init", "-q", str(tmp_path)], env=base_env(tmp_path), check=True
+    )
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    shutil.copy(ACTION, tmp_path / "action.yml")
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        shutil.copy(path, workflows / path.name)
+    (workflows / "init-github.yml").write_text(cli_init.github_workflow(action_sha="c" * 40))
+    (workflows / "init-forgejo.yml").write_text(cli_init.forgejo_workflow(["sha256:" + "a" * 64]))
+    # The Forgejo template's runner label is an instance label, not a GitHub one.
+    (tmp_path / ".github" / "actionlint.yaml").write_text(
+        "self-hosted-runner:\n  labels: [docker]\n"
+    )
+    done = subprocess.run(
+        [tool, "-no-color"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
     assert done.returncode == 0, done.stdout + done.stderr
 
 
@@ -304,7 +330,9 @@ def test_bootstrap_runs_the_cli_from_source(tmp_path: Path) -> None:
 # --- the whole action, step by step ---------------------------------------------------
 
 
-def _simulate(forge: Forge, event: dict[str, Any], name: str, **inputs: str):  # type: ignore[no-untyped-def]
+def _simulate(  # type: ignore[no-untyped-def]
+    forge: Forge, event: dict[str, Any], name: str, *, review_run: str | None = None, **inputs: str
+):
     temp = forge.tmp / "runner-temp"
     temp.mkdir(exist_ok=True)
     summary = forge.tmp / "step-summary.md"
@@ -315,8 +343,11 @@ def _simulate(forge: Forge, event: dict[str, Any], name: str, **inputs: str):  #
         "GITHUB_STEP_SUMMARY": str(summary),
         "GITHUB_API_URL": "http://127.0.0.1:9",  # nothing listens: publishing fails
     }
+    action_data = load(ACTION)
+    if review_run is not None:
+        next(s for s in action_data["runs"]["steps"] if s.get("id") == "review")["run"] = review_run
     result = run_composite(
-        load(ACTION),
+        action_data,
         inputs=inputs,
         variables={
             "github.action_path": str(ROOT),
@@ -346,7 +377,7 @@ def test_action_vetoes_a_merge_group_and_reports_it(forge: Forge) -> None:
     assert "ai" in result.skipped
     assert result.final == 1
     assert "### CodeVeto: VETOED" in summary
-    assert "::error file=notes.txt,line=1" in result.stdout["step4"]
+    assert "::error file=notes.txt,line=1" in result.stdout["publish"]
     report = json.loads(Path(result.outputs["review"]["report"]).read_text())
     assert report["target"]["head"] == forge.head
 
@@ -355,9 +386,9 @@ def test_action_vetoes_a_merge_group_and_reports_it(forge: Forge) -> None:
 def test_publishing_errors_never_change_the_exit_code(forge: Forge) -> None:
     _git(forge.workspace, "fetch", "-q", "origin", "topic", env=forge.server.env())
     result, summary = _simulate(forge, _merge_group(forge, forge.head), "merge_group", sarif="true")
-    assert result.exit_codes["step4"] == 0  # the publish step itself never fails the job
+    assert result.exit_codes["publish"] == 0  # the publish step itself never fails the job
     assert "SARIF not uploaded" in summary
-    assert "Publishing was incomplete" in result.stdout["step4"]
+    assert "Publishing was incomplete" in result.stdout["publish"]
     assert result.final == 1
 
 
@@ -421,3 +452,34 @@ def test_every_workflow_in_this_repository_is_pinned() -> None:
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
         uses = uses_lines(path)
         assert all(pinned(u) for u in uses), (path.name, uses)
+
+
+@BASH
+def test_rejected_report_fails_the_run_with_exit_2(forge: Forge) -> None:
+    # A review step that exits 0 with a report the publisher rejects must not
+    # turn the check green.
+    forged = json.dumps({"schema_version": 1, "verdict": "clear"})
+    review_run = (
+        f'printf \'%s\' \'{forged}\' > "$CODEVETO_REPORT"\necho "exit-code=0" >> "$GITHUB_OUTPUT"\n'
+    )
+    result, summary = _simulate(
+        forge, _merge_group(forge, forge.base), "merge_group", review_run=review_run
+    )
+    assert result.outputs["review"]["exit-code"] == "0"
+    assert result.outputs["publish"]["report-status"] == "rejected"
+    assert result.final == 2
+    assert "the report was rejected" in result.stdout["step5"]
+    assert "report rejected" in summary
+
+
+@BASH
+def test_failed_prepare_still_publishes_its_reason(
+    make_git_repo: Callable[..., GitRepo], tmp_path: Path
+) -> None:
+    shallow = Forge(make_git_repo, tmp_path, depth=1)  # prepare fails before any fetch
+    result, summary = _simulate(shallow, _merge_group(shallow, shallow.base), "merge_group")
+    assert result.outputs["prepare"]["status"] == "fail"
+    assert "review" in result.skipped and "publish" not in result.skipped
+    assert result.outputs["publish"]["report-status"] == "missing"
+    assert result.final == 2
+    assert "CodeVeto did not complete" in summary

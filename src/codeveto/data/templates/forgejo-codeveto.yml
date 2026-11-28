@@ -59,13 +59,21 @@ jobs:
           temp="${RUNNER_TEMP:-/tmp}"
           cd "$temp"
           rm -f "$temp/codeveto-report.json"
+          # Nothing the review prints can act as a workflow command.
+          stop="codeveto-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$stop"
           "$temp/codeveto-venv/bin/python" -I -m codeveto review --repo "$GITHUB_WORKSPACE" --base "$CODEVETO_BASE" --head "$CODEVETO_HEAD" --comparison "$CODEVETO_COMPARISON" --format json --output "$temp/codeveto-report.json" --fail-on error --ai none --color never
-          echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+          code=$?
+          echo "::$stop::"
+          echo "exit-code=$code" >> "$GITHUB_OUTPUT"
           exit 0
 
       - name: Publish
+        id: publish
         if: always()
         env:
+          CODEVETO_PREPARE_STATUS: ${{ steps.prepare.outputs.status }}
+          CODEVETO_PREPARE_MESSAGE: ${{ steps.prepare.outputs.message }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set +e
@@ -80,8 +88,13 @@ jobs:
           CODEVETO_STATUS: ${{ steps.prepare.outputs.status }}
           CODEVETO_MESSAGE: ${{ steps.prepare.outputs.message }}
           CODEVETO_CODE: ${{ steps.review.outputs.exit-code }}
+          CODEVETO_REPORT_STATUS: ${{ steps.publish.outputs.report-status }}
         run: |
           report="${RUNNER_TEMP:-/tmp}/codeveto-report.json"
+          if [ "$CODEVETO_REPORT_STATUS" = rejected ]; then
+            echo "CodeVeto did not complete: the report was rejected"
+            exit 2
+          fi
           if [ "$CODEVETO_STATUS" = review ] && [ -s "$report" ]; then
             case "$CODEVETO_CODE" in
               0 | 1 | 2) exit "$CODEVETO_CODE" ;;

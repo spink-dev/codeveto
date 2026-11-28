@@ -48,6 +48,12 @@ inputs:
     description: Token for fetching the pull request head and publishing.
     required: false
     default: ${{ github.token }}
+  bot-login:
+    description: >-
+      Login the token comments as when it cannot read its own user (a GitHub App or
+      fine-grained token), such as my-app[bot]; empty for github-actions[bot].
+    required: false
+    default: ""
 
 outputs:
   exit-code:
@@ -115,6 +121,7 @@ runs:
         CODEVETO_AI_BASE_URL: ${{ inputs.ai-base-url }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+        CODEVETO_AI_API_KEY: ${{ inputs.openai-api-key }}
       run: |
         set +e
         rm -f "$CODEVETO_REPORT"
@@ -132,8 +139,10 @@ runs:
         { echo "exit-code=$code"; echo "report=$CODEVETO_REPORT"; } >> "$GITHUB_OUTPUT"
         exit 0
 
+    # Also after a failed prepare step, so the summary comment never keeps an older verdict.
     - name: Publish
-      if: always() && steps.prepare.outputs.status == 'review'
+      id: publish
+      if: always() && steps.prepare.outputs.status != 'skip'
       shell: bash
       working-directory: ${{ runner.temp }}
       env:
@@ -142,6 +151,9 @@ runs:
         CODEVETO_REPORT: ${{ runner.temp }}/codeveto-report.json
         CODEVETO_COMMENT: ${{ inputs.comment }}
         CODEVETO_SARIF: ${{ inputs.sarif }}
+        CODEVETO_BOT_LOGIN: ${{ inputs.bot-login }}
+        CODEVETO_PREPARE_STATUS: ${{ steps.prepare.outputs.status }}
+        CODEVETO_PREPARE_MESSAGE: ${{ steps.prepare.outputs.message }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         set +e
@@ -160,6 +172,7 @@ runs:
         CODEVETO_MESSAGE: ${{ steps.prepare.outputs.message }}
         CODEVETO_CODE: ${{ steps.review.outputs.exit-code }}
         CODEVETO_REPORT: ${{ runner.temp }}/codeveto-report.json
+        CODEVETO_REPORT_STATUS: ${{ steps.publish.outputs.report-status }}
       run: |
         case "$CODEVETO_STATUS" in
           skip)
@@ -167,6 +180,10 @@ runs:
             exit 0
             ;;
           review)
+            if [ "$CODEVETO_REPORT_STATUS" = rejected ]; then
+              echo "::error title=codeveto::CodeVeto did not complete: the report was rejected (see the job summary)"
+              exit 2
+            fi
             if [ -s "$CODEVETO_REPORT" ]; then
               case "$CODEVETO_CODE" in
                 0 | 1 | 2) exit "$CODEVETO_CODE" ;;
