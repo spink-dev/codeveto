@@ -7,8 +7,12 @@ Checks, in order:
   1. the tag matches ``^v\\d+\\.\\d+\\.\\d+$``;
   2. the tag equals ``v`` + ``__version__`` parsed (not imported) from
      ``src/codeveto/__init__.py``;
-  3. if ``action.yml`` exists, its ``inputs.version.default`` equals ``__version__``;
+  3. ``action.yml`` exists and every ``uses:`` in it is pinned to a full commit SHA
+     (``owner/repo@<40 hex>``; local ``./`` actions are allowed);
   4. ``CHANGELOG.md`` has a non-empty ``## [X.Y.Z] - YYYY-MM-DD`` section.
+
+The action runs from its own source at the commit a workflow pins, so it has no
+version input to keep in step with ``__version__``.
 
 The notes (the section body) are written to ``--output`` or stdout, unless
 ``--check-only`` is given. Exit status is 0 on success and 1 on any failure.
@@ -59,45 +63,28 @@ def read_package_version(init_file: Path) -> str:
     raise ReleaseError(f"no __version__ = '<string>' assignment in {init_file}")
 
 
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip(" "))
+USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<value>[^#]*?)\s*(?:#.*)?$")
+PINNED_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 
 
-def _unquote(value: str) -> str:
-    value = value.split(" #", 1)[0].strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        return value[1:-1]
-    return value
-
-
-def read_action_version_default(action_file: Path) -> str:
-    """Return ``inputs.version.default`` from a block-style action.yml."""
-    lines = action_file.read_text(encoding="utf-8").splitlines()
-    i = 0
-    n = len(lines)
-    while i < n and not re.fullmatch(r"inputs:\s*(#.*)?", lines[i]):
-        i += 1
-    if i == n:
-        raise ReleaseError(f"{action_file}: no top-level 'inputs:' block")
-    i += 1
-    version_indent = -1
-    while i < n:
-        line = lines[i]
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#"):
-            indent = _indent(line)
-            if indent == 0:
-                break
-            if version_indent < 0 and re.fullmatch(r"version:\s*(#.*)?", stripped):
-                version_indent = indent
-            elif version_indent >= 0:
-                if indent <= version_indent:
-                    break
-                match = re.fullmatch(r"default:\s*(.*)", stripped)
-                if match:
-                    return _unquote(match.group(1))
-        i += 1
-    raise ReleaseError(f"{action_file}: no inputs.version.default found")
+def check_action_pins(action_file: Path) -> list[str]:
+    """Every ``uses:`` value of ``action_file``; raises if one is not pinned by full SHA."""
+    try:
+        lines = action_file.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ReleaseError(f"cannot read {action_file.name}: {exc}") from exc
+    uses: list[str] = []
+    for number, line in enumerate(lines, 1):
+        match = USES_RE.match(line)
+        if match is None:
+            continue
+        value = match.group("value").strip("'\"")
+        if not (value.startswith("./") or PINNED_RE.fullmatch(value)):
+            raise ReleaseError(
+                f"{action_file.name}:{number}: {value!r} is not pinned to a full commit SHA"
+            )
+        uses.append(value)
+    return uses
 
 
 def extract_section(changelog: Path, version: str) -> str:
@@ -143,16 +130,10 @@ def run(tag: str, root: Path) -> tuple[str, list[str]]:
             f"(expected tag v{package_version})"
         )
     action_file = root / "action.yml"
-    if action_file.is_file():
-        action_default = read_action_version_default(action_file)
-        if action_default != package_version:
-            raise ReleaseError(
-                f"action.yml inputs.version.default {action_default!r} "
-                f"does not match __version__ {package_version!r}"
-            )
-        messages.append(f"action.yml version default is {action_default}")
-    else:
-        messages.append("note: action.yml not found; skipped the action version check")
+    if not action_file.is_file():
+        raise ReleaseError("action.yml not found")
+    uses = check_action_pins(action_file)
+    messages.append(f"action.yml pins {len(uses)} action(s) by full commit SHA")
     notes = extract_section(root / "CHANGELOG.md", version)
     return notes, messages
 

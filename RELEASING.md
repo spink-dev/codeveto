@@ -6,8 +6,9 @@ minor tag and redeploys the website. Nothing is built or uploaded by hand.
 
 ## Cutting a release
 
-1. On a branch, set `__version__ = "X.Y.Z"` in `src/codeveto/__init__.py`. If
-   `action.yml` exists, set its `inputs.version.default` to `X.Y.Z` as well.
+1. On a branch, set `__version__ = "X.Y.Z"` in `src/codeveto/__init__.py`.
+   (The Action runs from its own source at the commit a workflow pins, so
+   `action.yml` has no version to bump.)
 2. In `CHANGELOG.md`, move the `## [Unreleased]` entries into a new section
    `## [X.Y.Z] - YYYY-MM-DD` (today's date, UTC) and leave `## [Unreleased]`
    empty above it.
@@ -31,9 +32,9 @@ minor tag and redeploys the website. Nothing is built or uploaded by hand.
    and `test` are green. `github-release`, `move-tag` and `site` follow.
 
 The `build` job fails, and nothing is published, if the tag is not
-`v<major>.<minor>.<patch>`, does not equal `v` + `__version__` (and the
-`action.yml` default, when present), is not on `main`, or has no non-empty
-CHANGELOG section.
+`v<major>.<minor>.<patch>`, does not equal `v` + `__version__`, is not on
+`main`, has no non-empty CHANGELOG section, or `action.yml` is missing or uses
+an action not pinned to a full commit SHA.
 
 If a run fails after PyPI accepted the upload, do not retag: PyPI never
 accepts the same version twice. Re-run the failed jobs of the same run;
