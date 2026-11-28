@@ -7919,3 +7919,290 @@ def open_redirect(ctx: FileContext) -> Iterator[Hit]:
     )
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/nosql-injection --------------------------------------------------------------------
+
+_NOSQL_QUERY = {
+    "python": re.compile(
+        r"\.\s*(?:find|find_one|find_one_and_update|find_one_and_delete|find_one_and_replace|"
+        r"update_one|update_many|delete_one|delete_many|replace_one|count_documents|aggregate)\s*\("
+    ),
+    "javascript": re.compile(
+        r"\.\s*(?:find|findOne|findOneAndUpdate|findOneAndDelete|findOneAndReplace|"
+        r"findOneAndRemove|updateOne|updateMany|deleteOne|deleteMany|replaceOne|countDocuments|"
+        r"exists|aggregate)\s*\("
+    ),
+}
+_NOSQL_QUERY["typescript"] = _NOSQL_QUERY["javascript"]
+_NOSQL_FIELD = {
+    "python": re.compile(
+        r"(?<![\w.])request\s*\.\s*(?:json|get_json\s*\([^()]{0,40}\)|data)"
+        r"(?:\s*\[[^\[\]]{0,64}\]|\s*\.\s*get\s*\([^()]{0,80}\)){0,6}"
+    ),
+    "javascript": re.compile(
+        r"(?<![\w$.])(?:ctx\s*\.\s*)?(?:req|request)\s*\.\s*(?:body|query)"
+        r"(?:\s*\??\.\s*[A-Za-z_$][\w$]{0,63}|\s*\[[^\[\]]{0,64}\]){0,6}"
+    ),
+}
+_NOSQL_FIELD["typescript"] = _NOSQL_FIELD["javascript"]
+"""A request value parsed from JSON or a ``qs`` query string: it may be an object."""
+_NOSQL_WHOLE = {
+    "python": re.compile(
+        r"\A\s*request\s*\.\s*(?:json|get_json\s*\([^()]{0,40}\)|data|args|form|values|GET|POST)"
+        r"(?:\s*\.\s*(?:to_dict|dict|copy)\s*\(\s*\))?\s*\Z"
+    ),
+    "javascript": re.compile(r"\A\s*(?:ctx\s*\.\s*)?(?:req|request)\s*\.\s*(?:body|query)\s*\Z"),
+}
+_NOSQL_WHOLE["typescript"] = _NOSQL_WHOLE["javascript"]
+_NOSQL_SAFE_KEY = re.compile(r"\A\$(?:eq|ne|in|nin|gt|gte|lt|lte)\Z")
+"""Comparison operators compare against their value as a literal, even an object."""
+_NOSQL_KEY = re.compile(r"([\"'`]?)(\$?[\w$]{1,64})\1\s*\Z")
+_NOSQL_SANITIZED = ("sanitizeFilter", "mongo-sanitize", "mongoSanitize", "express-mongo-sanitize")
+_NOSQL_JS_OPS = re.compile(r"([\"'`]?)\$(where|function|accumulator)\1\s*:")
+_NOSQL_JS_BODY = re.compile(r"([\"'`]?)(?:body|init|accumulate|merge|finalize)\1\s*:")
+_NOSQL_MAP_REDUCE = re.compile(r"\.\s*(?:mapReduce|map_reduce)\s*\(")
+_NOSQL_CODE_WRAP = re.compile(r"\A\s*(?:new\s+)?(?:bson\s*\.\s*)?Code\s*\(")
+_SQL_ORM_WHERE = re.compile(r"(?<![\w$])where\s*:")
+
+
+def _value_end(code: str, start: int, end: int) -> int:
+    """End of an object or dict value starting at ``start`` (a top-level ``,`` or close)."""
+    depth = 0
+    for j in range(start, end):
+        c = code[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return j
+            depth -= 1
+        elif c == "," and depth == 0:
+            return j
+    return end
+
+
+def _innermost(code: str, a: int, at: int) -> str:
+    """The innermost open bracket of ``code[a:at]`` (``""`` at the top level)."""
+    stack: list[str] = []
+    for j in range(a, at):
+        c = code[j]
+        if c in "([{":
+            stack.append(c)
+        elif c in ")]}" and stack:
+            stack.pop()
+    return stack[-1] if stack else ""
+
+
+def _nosql_built(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece]] | None:
+    """A string built from a non-literal (or a variable bound to one), as server-side JS."""
+    m = _NOSQL_CODE_WRAP.match(view.code, a, b)
+    if m:
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+        if parsed is None or not parsed[1]:
+            return None
+        a, b = parsed[1][0]
+    e = _expr(f, view, a, b)
+    kind = _kind(e)
+    if kind in _BUILT:
+        return kind, []
+    if kind == "variable":
+        pieces = env.lookup(e.rest.strip()) or []
+        for x in _binding_exprs(f, pieces):
+            inner = _kind(x)
+            if inner in _BUILT:
+                return f"{inner} via a variable", pieces
+    return None
+
+
+def _nosql_code(f: _File, view: _View, env: _Env) -> Iterator[tuple[int, str, list[_Piece], str]]:
+    """``$where``/``$function``/``$accumulator`` code and ``mapReduce`` functions from data."""
+    for m in _NOSQL_JS_OPS.finditer(view.text):
+        if not _code_start(view, m.start()):
+            continue
+        end = _value_end(view.code, m.end(), len(view.code))
+        op = m.group(2)
+        targets = [(m.end(), end)]
+        if op != "where":
+            targets = []
+            for k in _NOSQL_JS_BODY.finditer(view.text, m.end(), end):
+                if _code_start(view, k.start()):
+                    targets.append((k.end(), _value_end(view.code, k.end(), end)))
+        for a, b in targets:
+            found = _nosql_built(f, view, env, a, b)
+            if found is not None:
+                yield m.start(), f"${op}", found[1], f"{found[0]}: {view.text[a:b]}"
+                break
+    for m in _NOSQL_MAP_REDUCE.finditer(view.code):
+        parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+        if parsed is None:
+            continue
+        for a, b in parsed[1][:2]:
+            found = _nosql_built(f, view, env, a, b)
+            if found is not None:
+                yield (
+                    m.start(),
+                    _norm(m.group(0).lstrip(". ").rstrip("( ")),
+                    found[1],
+                    (f"{found[0]}: {view.text[a:b]}"),
+                )
+                break
+
+
+def _nosql_bound(f: _File, env: _Env, name: str, field: re.Pattern[str]) -> list[_Piece]:
+    """Bindings of ``name`` that are a request value parsed from JSON (a field or the whole)."""
+    pieces = env.lookup(name) or []
+    out = []
+    for p in pieces[:8]:
+        code = f.view(p.stmt).code[p.start : p.end].strip().removeprefix("await ").strip()
+        m = field.match(code)
+        if m and m.end() == len(code):
+            out.append(p)
+    return out
+
+
+_NOSQL_VALUE_NAME = re.compile(r"(?<=[{,:\[])\s*([A-Za-z_$][\w$]{0,63})\s*(?=[,}\]])")
+
+
+def _nosql_filter(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, list[_Piece], str] | None:
+    """A query filter that a request object (or one of its JSON values) reaches unconverted."""
+    code = view.code
+    field, whole = _NOSQL_FIELD[f.lang], _NOSQL_WHOLE[f.lang]
+    arg = code[a:b]
+    if whole.match(arg):
+        return "the whole request object", [], view.text[a:b]
+    stripped = arg.strip()
+    if _SIMPLE_PATH.match(arg) and "." not in stripped:
+        pieces = _nosql_bound(f, env, stripped, whole if f.lang == "python" else field)
+        bound = [p for p in pieces if whole.match(f.view(p.stmt).code[p.start : p.end])]
+        if bound:
+            return "a request object", bound, view.text[a:b]
+        return None
+    if not stripped.startswith(("{", "[")):
+        return None
+    if f.lang in _JS and _SQL_ORM_WHERE.search(arg):
+        return None  # a SQL ORM's options object (Sequelize, TypeORM, Prisma)
+    for k, m in enumerate(field.finditer(code, a, b)):
+        if k >= 32:
+            break
+        before = code[a : m.start()].rstrip()
+        after = code[m.end() : b].lstrip()
+        if not before or before[-1] not in ":[," or (after and after[0] not in ",}]"):
+            continue
+        if _innermost(code, a, m.start()) not in "{[":
+            continue
+        if before[-1] == ":":
+            key = _NOSQL_KEY.search(view.text[a : a + len(before) - 1])
+            if key and _NOSQL_SAFE_KEY.match(key.group(2)):
+                continue
+        return "a request value", [], view.text[m.start() : m.end()]
+    for m in _NOSQL_VALUE_NAME.finditer(code, a, b):
+        name = m.group(1)
+        if _innermost(code, a, m.start(1)) not in "{[" or name in _NOT_VALUES:
+            continue
+        pieces = _nosql_bound(f, env, name, field)
+        if pieces:
+            return "a request value", pieces, name
+    return None
+
+
+@rule(
+    id="security/nosql-injection",
+    severity="error",
+    title="MongoDB query operators or server-side JavaScript from data",
+    languages=_PY | _JS,
+    rationale=(
+        'A JSON or query-string value can be an object such as {"$ne": null} that turns an '
+        "equality test into an operator, and code given to $where or mapReduce runs on the "
+        "database server."
+    ),
+    hint=(
+        "Convert request values to the expected type (String(...), str(...)) or compare "
+        "with {$eq: value}; never build $where or mapReduce code from data."
+    ),
+    tags={"security", "cwe-943"},
+)
+def nosql_injection(ctx: FileContext) -> Iterator[Hit]:
+    """Request data reaches a MongoDB filter unconverted, or data is built into query code.
+
+    Error: a ``$where``, ``$function`` (``body``) or ``$accumulator`` (its
+    functions) value, or a ``mapReduce``/``map_reduce`` map or reduce
+    function (also wrapped in ``Code(...)``), built by interpolation,
+    concatenation or formatting with a non-literal, directly or through a
+    variable.
+
+    Warning: the filter of a query method (``find``, ``findOne``,
+    ``updateOne``, ``deleteMany``, ``aggregate``...; pymongo ``find_one``,
+    ``update_one``...) is a whole request object (``req.body``, ``req.query``,
+    ``request.json``, ``request.get_json()``, ``request.args.to_dict()``), or
+    an object or array literal holding a ``req.body``/``req.query``/
+    ``request.json`` value as written, directly or through a variable
+    (``const { email } = req.body``).
+
+    Ignores: values converted or wrapped (``String(...)``, ``str(...)``,
+    ``sanitize(...)``), values under a comparison operator (``{$eq: v}``),
+    SQL ORM options objects (a ``where:`` key), files that enable
+    ``sanitizeFilter`` or ``mongo-sanitize``, Flask ``request.args`` fields
+    (always strings) and Express route ``params``.
+    """
+    f = _File(ctx)
+    query = _NOSQL_QUERY.get(f.lang)
+    if query is None:
+        return
+    sanitized = any(s in f.source for s in _NOSQL_SANITIZED)
+    for stmt, env in _walk(f):
+        code = stmt.masked
+        has_query = query.search(code) is not None and not sanitized
+        if not has_query and "$" not in stmt.text and not _NOSQL_MAP_REDUCE.search(code):
+            continue
+        view = f.view(stmt)
+        reported = False
+        for offset, label, pieces, text in _nosql_code(f, view, env):
+            hit = f.hit(
+                stmt.start + offset,
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                f"{label} runs JavaScript built from data on the database server",
+                f"{label}: {_arg_key(text)}",
+                name_sink=True,
+            )
+            if hit is not None:
+                reported = True
+                yield hit
+                break
+        if reported or not has_query:
+            continue
+        for m in query.finditer(code):
+            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(stmt))
+            if parsed is None or not parsed[1]:
+                continue
+            a, b = parsed[1][0]
+            found = _nosql_filter(f, view, env, a, b)
+            if found is None:
+                continue
+            what, pieces, text = found
+            label = _norm(m.group(0).lstrip(". ").rstrip("( "))
+            if pieces:
+                text = f"{text} = {_binding_text(f, pieces)}"
+            hit = f.hit(
+                stmt.start + m.start(),
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                f"{what.capitalize()} reaches the {label}() filter unconverted",
+                f"{label}: {_arg_key(text)}",
+                weak=True,
+                name_sink=True,
+            )
+            if hit is not None:
+                yield hit
+                break
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
