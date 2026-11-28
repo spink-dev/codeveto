@@ -1,0 +1,22 @@
+description = "A debugging session leaves a focused test, a sleep, a skip and a placeholder assertion"
+
+[[files]]
+path = "web/test/cart.test.ts"
+old = "cart.old.test.ts.txt"
+new = "cart.new.test.ts.txt"
+
+[[hits]]
+rule = "tests/focused-test"
+line = 8
+
+[[hits]]
+rule = "tests/sleep-in-test"
+line = 9
+
+[[hits]]
+rule = "tests/skipped-test"
+line = 13
+
+[[hits]]
+rule = "tests/tautological-assertion"
+line = 14

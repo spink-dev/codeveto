@@ -1,0 +1,15 @@
+description = "A release bump quietly lowers fail_under and drops --cov-fail-under from addopts"
+
+[[files]]
+path = "pyproject.toml"
+old = "pyproject.old.toml.txt"
+new = "pyproject.new.toml.txt"
+
+[[hits]]
+rule = "tests/coverage-threshold-lowered"
+line = 7
+side = "old"
+
+[[hits]]
+rule = "tests/coverage-threshold-lowered"
+line = 11

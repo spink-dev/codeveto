@@ -1,0 +1,5 @@
+from inventory.stock import reserve
+
+
+def test_reserve_reduces_stock():
+    assert reserve("sku-1", 2).remaining == 8

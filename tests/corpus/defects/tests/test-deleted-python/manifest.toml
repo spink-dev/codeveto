@@ -1,0 +1,20 @@
+description = "A failing test file is deleted and a failing test removed while the pricing and stock code stay"
+
+[[files]]
+path = "tests/test_pricing.py"
+old = "test_pricing.old.py.txt"
+new = "test_pricing.new.py.txt"
+
+[[files]]
+path = "tests/test_stock.py"
+old = "test_stock.old.py.txt"
+
+[[hits]]
+rule = "tests/test-deleted"
+path = "tests/test_pricing.py"
+line = 13
+side = "old"
+
+[[hits]]
+rule = "tests/test-deleted"
+path = "tests/test_stock.py"

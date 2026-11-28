@@ -1,0 +1,16 @@
+import { add, total } from '../src/cart';
+
+describe('cart', () => {
+  it('adds items', () => {
+    expect(add([], 2)).toEqual([2]);
+  });
+
+  it.only('totals items', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(total([1, 2])).toBe(3);
+  });
+
+  it.skip('totals discounts', () => {
+    expect(true).toBe(true);
+  });
+});
