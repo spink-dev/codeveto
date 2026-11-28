@@ -1021,6 +1021,23 @@ def test_user_config_missing_is_fine_but_broken_is_not(tmp_path: Path) -> None:
         load_config(REG, environ={CONFIG_HOME: str(tmp_path / "bad")}, platform=NATIVE)
 
 
+def test_user_config_directory_that_cannot_be_opened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Windows refuses to open a directory (PermissionError); it is still no regular file."""
+    (tmp_path / "xdg" / "codeveto" / "config.toml").mkdir(parents=True)
+    real_open = os.open
+
+    def windows_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        if os.path.isdir(path):  # type: ignore[arg-type]
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, flags, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", windows_open)
+    with pytest.raises(ConfigError, match=r"^user config \(.*\): not a regular file$"):
+        load_config(REG, environ={CONFIG_HOME: str(tmp_path / "xdg")}, platform=NATIVE)
+
+
 @posix_only
 def test_user_config_fifo_is_not_read(tmp_path: Path) -> None:
     fifo = tmp_path / "xdg" / "codeveto" / "config.toml"

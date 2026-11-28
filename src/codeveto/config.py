@@ -907,6 +907,9 @@ def _read_file(path: Path, source: str, *, required: bool) -> bytes | None:
             raise ConfigError(source, None, "file not found") from None
         return None
     except OSError as exc:
+        # Windows does not open a directory as a file (PermissionError).
+        if os.path.isdir(path):
+            raise ConfigError(source, None, "not a regular file") from None
         raise ConfigError(source, None, f"cannot be read ({type(exc).__name__})") from None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
