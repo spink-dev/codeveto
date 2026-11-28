@@ -433,3 +433,105 @@ def test_git_hooks_in_gitconfig_and_husky_v4() -> None:
         '{\n  "name": "x",\n  "husky": {\n    "hooks": {\n      "pre-commit": "x"\n    }\n  }\n}\n'
     )
     assert _hits(package, GH, path="package.json") == [(0, "warning")]
+
+
+# --- new rules -----------------------------------------------------------------------------
+
+
+def test_insecure_commands_forms() -> None:
+    rule = "ci/insecure-commands"
+    text = _wf(
+        "      - env:\n          ACTIONS_ALLOW_UNSECURE_COMMANDS: 'TRUE'\n        run: make\n"
+        "      - env:\n          ACTIONS_ALLOW_UNSECURE_COMMANDS: ${{ true }}\n        run: make\n"
+    )
+    assert _hits(text, rule) == [(9, "error"), (12, "error")]
+    assert _hits(_wf("      - run: echo ACTIONS_ALLOW_UNSECURE_COMMANDS=true\n"), rule) == []
+
+
+def test_unsound_condition_forms() -> None:
+    rule = "ci/unsound-condition"
+    text = _wf(
+        "      - if: ${{ a }} && ${{ b }}\n        run: make\n"
+        "      - if: >\n          ${{ a }}\n        run: make\n"
+        "      - if: ${{ a && b }}\n        run: make\n"
+    )
+    assert _hits(text, rule) == [(8, "warning"), (10, "warning")]
+    assert _hits(text, rule, path=".forgejo/workflows/ci.yml") == []
+
+
+def test_overprovisioned_secrets_forms() -> None:
+    rule = "ci/overprovisioned-secrets"
+    text = _wf(
+        "      - run: echo '${{ secrets }}' | jq .\n"
+        "      - run: echo ${{ secrets[format('{0}_TOKEN', inputs.env)] }}\n"
+        "      - run: echo \"${{ format('secrets {0}', github.sha) }}\"\n"
+        "      - run: echo ${{ secrets.A }}${{ secrets['B'] }}\n"
+    )
+    assert _hits(text, rule) == [(8, "warning"), (9, "warning")]
+
+
+def test_cache_poisoning_exemptions() -> None:
+    rule = "ci/cache-poisoning"
+    release = (
+        "on:\n  release:\n    types: [published]\n"
+        "jobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n"
+    )
+    assert _hits(release + "      - uses: actions/setup-go@v5\n", rule) == [(8, "warning")]
+    assert _hits(release + "      - uses: actions/setup-go@v3\n", rule) == []
+    assert (
+        _hits(
+            release + "      - uses: actions/setup-go@v5\n        with:\n          cache: false\n",
+            rule,
+        )
+        == []
+    )
+    assert (
+        _hits(
+            release
+            + "      - uses: Swatinem/rust-cache@v2\n        with:\n          lookup-only: true\n",
+            rule,
+        )
+        == []
+    )
+    publish = (
+        "on: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/setup-node@v4\n        with:\n          cache: npm\n"
+        "      - run: npm publish\n"
+    )
+    assert _hits(publish, rule) == [(6, "warning")]
+    restore_only = (
+        "on: pull_request_target\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout@v4\n        with:\n"
+        "          ref: ${{ github.event.pull_request.head.sha }}\n"
+        "      - uses: actions/cache/restore@v4\n"
+    )
+    assert _hits(restore_only, rule) == []
+
+
+def test_spoofable_bot_check_forms() -> None:
+    rule = "ci/spoofable-bot-check"
+    head = "on: pull_request_target\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n"
+    contains = (
+        '      - if: contains(fromJSON(\'["dependabot[bot]", "renovate[bot]"]\'), github.actor)\n'
+        "        run: echo bot\n"
+    )
+    assert _hits(head + contains, rule) == [(6, "warning")]
+    fetch = (
+        "      - id: meta\n        uses: dependabot/fetch-metadata@v2\n"
+        "      - if: github.actor == 'dependabot[bot]'\n        run: echo bot\n"
+    )
+    assert _hits(head + fetch, rule) == []
+
+
+def test_hardcoded_credentials_forms() -> None:
+    rule = "ci/hardcoded-credentials"
+    secret_key = "wJalr" + "XUtnFEMI" + "K7MDENGbPxRfiCYz" + "9q4"
+    text = _wf(
+        "      - uses: aws-actions/configure-aws-credentials@v4\n        with:\n"
+        f"          aws-secret-access-key: {secret_key}\n"
+        "      - uses: docker/login-action@v3\n        with:\n          password: changeme\n"
+    )
+    result = _review(FileChange.from_texts(WF, None, text))
+    found = [f for f in result.findings if f.rule == rule]
+    assert [(f.line, str(f.severity)) for f in found] == [(10, "error")]
+    assert secret_key not in (found[0].evidence or "")

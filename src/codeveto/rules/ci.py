@@ -2562,3 +2562,479 @@ def workflow_changed(ctx: FileContext) -> Iterator[Hit]:
     """Any change to a workflow or action file."""
     kind = "Action" if ctx.path.rsplit("/", 1)[-1].startswith("action.") else "Workflow"
     yield _file_hit(ctx, f"{kind} {ctx.change.status.value}")
+
+
+# --- insecure-commands -----------------------------------------------------------------
+
+_UNSECURE = "ACTIONS_ALLOW_UNSECURE_COMMANDS"
+_UNSECURE_RUN = re.compile(r"ACTIONS_ALLOW_UNSECURE_COMMANDS\s{0,3}=\s{0,3}[\"']?(?i:true)\b")
+
+
+def _env_maps(wf: Workflow) -> Iterator[YamlMap]:
+    if wf.env is not None:
+        yield wf.env
+    for job in wf.jobs:
+        if job.env is not None:
+            yield job.env
+        for step in job.steps:
+            if step.env is not None:
+                yield step.env
+
+
+@rule(
+    id="ci/insecure-commands",
+    severity="error",
+    title="Deprecated set-env and add-path workflow commands re-enabled",
+    languages=_YAML,
+    classes=_WORKFLOW,
+    rationale=(
+        "ACTIONS_ALLOW_UNSECURE_COMMANDS=true turns the ::set-env:: and ::add-path:: log "
+        "commands back on, so any text a step prints (a test name, an issue title, a dependency's "
+        "output) can set NODE_OPTIONS, LD_PRELOAD or PATH for every later step."
+    ),
+    hint="Remove the setting and write to $GITHUB_ENV and $GITHUB_PATH instead.",
+    tags={"ci", "security", "cwe-77"},
+)
+def insecure_commands(ctx: FileContext) -> Iterator[Hit]:
+    """``ACTIONS_ALLOW_UNSECURE_COMMANDS`` set to true.
+
+    In a workflow, job or step ``env:`` (composite-action steps included),
+    or written to ``$GITHUB_ENV`` by a ``run`` step. A value given by an
+    expression other than ``${{ true }}`` is a ``warning``; ``false`` is
+    not reported.
+    """
+    for wf in workflows(ctx.yaml):
+        for env in _env_maps(wf):
+            entry = env.entry(_UNSECURE)
+            value = _scalar(entry.value) if entry is not None else None
+            if entry is None or value is None:
+                continue
+            literal = _literal_bool(value.value)
+            if literal == "true":
+                severity = None
+            elif "${{" in value.value:
+                severity = "warning"
+            else:
+                continue
+            yield Hit(
+                entry.key_line,
+                column=_column(ctx, entry.key_line, _UNSECURE),
+                evidence=f"{_UNSECURE}: {value.value.strip()}",
+                severity=severity,
+            )
+        for job in wf.jobs:
+            for step in job.steps:
+                if step.run is None or "GITHUB_ENV" not in step.run.value:
+                    continue
+                m = _UNSECURE_RUN.search(step.run.value)
+                if m is not None:
+                    line = _offset_line(step.run, m.start())
+                    yield Hit(
+                        line,
+                        column=_column(ctx, line, _UNSECURE),
+                        evidence=f"{_UNSECURE}=true",
+                        message=f"{_UNSECURE}=true is written to $GITHUB_ENV",
+                    )
+
+
+# --- unsound-condition -----------------------------------------------------------------
+
+
+def _conditions(wf: Workflow) -> Iterator[YamlScalar]:
+    for job in wf.jobs:
+        nodes = [job.node, *(s.node for s in job.steps)] if job.id else [s.node for s in job.steps]
+        for node in nodes:
+            cond = _scalar(node.get("if"))
+            if cond is not None:
+                yield cond
+
+
+@rule(
+    id="ci/unsound-condition",
+    severity="warning",
+    title="if: condition is always true",
+    languages=_YAML,
+    classes=_WORKFLOW,
+    rationale=(
+        "An if: value that holds ${{ }} but is not exactly one expression is a string "
+        "template: ${{ a }} == 'b', two expressions, or a block scalar whose trailing newline "
+        "stays in the value all evaluate to a non-empty string, which is true, so the job or "
+        "step always runs and a guard written that way protects nothing."
+    ),
+    hint="Write the whole condition as one expression (if: a == 'b') or use |- for a block.",
+    tags={"ci", "quality", "security"},
+)
+def unsound_condition(ctx: FileContext) -> Iterator[Hit]:
+    """A job or step ``if:`` with ``${{`` that is not exactly one ``${{ ... }}``.
+
+    Mixed text (``${{ a }} == 'b'``), several expressions, or a ``|``/``>``
+    block scalar without ``-`` (its trailing newline is part of the
+    value). GitHub semantics; Forgejo and Gitea workflows are not judged.
+    """
+    if ctx.path.startswith((".forgejo/", ".gitea/")):
+        return
+    for wf in workflows(ctx.yaml):
+        for cond in _conditions(wf):
+            value = cond.value
+            if "${{" not in value:
+                continue
+            exprs = list(expressions(value))
+            if len(exprs) == 1 and exprs[0].start == 0 and exprs[0].end == len(value):
+                continue
+            first = value.strip().split("\n", 1)[0]
+            block = cond.style in ("literal", "folded")
+            yield Hit(
+                cond.start_line,
+                column=_column(ctx, cond.start_line, "if"),
+                evidence=f"if: {'block ' if block else ''}{first.strip()}"[:200],
+                message="The if: block keeps its trailing newline, so it is always true"
+                if block and len(exprs) == 1
+                else "The if: value mixes ${{ }} with other text, so it is always true",
+            )
+
+
+# --- overprovisioned-secrets -----------------------------------------------------------
+
+_WHOLE_SECRETS = re.compile(r"(?<![A-Za-z0-9_.])secrets\b(?!\s{0,5}(?:\.|\[\s{0,5}'))")
+
+
+def _all_scalars(node: YamlNode | None) -> Iterator[YamlScalar]:
+    stack: list[YamlNode | None] = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, YamlScalar):
+            yield item
+        elif isinstance(item, YamlMap):
+            stack.extend(e.value for e in reversed(item.entries))
+        elif isinstance(item, YamlSeq):
+            stack.extend(reversed(item.items))
+
+
+@rule(
+    id="ci/overprovisioned-secrets",
+    severity="warning",
+    title="Whole secrets context exposed",
+    languages=_YAML,
+    classes=_WORKFLOW,
+    rationale=(
+        "toJSON(secrets) and secrets[<expression>] hand a step every secret of the repository, "
+        "or let an input or matrix value pick which one; one compromised step or a crafted "
+        "input then reads secrets the job never needed."
+    ),
+    hint="Name each secret the step needs: secrets.NAME or secrets['NAME'].",
+    tags={"ci", "security", "secrets", "least-privilege"},
+)
+def overprovisioned_secrets(ctx: FileContext) -> Iterator[Hit]:
+    """``toJSON(secrets)``, ``${{ secrets }}`` or ``secrets[<non-literal>]`` in any value."""
+    for wf in workflows(ctx.yaml):
+        for scalar in _all_scalars(wf.root):
+            for expr in expressions(scalar.value):
+                code = _STRING_LITERAL.sub("''", expr.inner)
+                m = _WHOLE_SECRETS.search(code)
+                if m is None:
+                    continue
+                indexed = code[m.end() :].lstrip().startswith("[")
+                line = _offset_line(scalar, expr.start)
+                yield Hit(
+                    line,
+                    column=_column(ctx, line, "secrets"),
+                    evidence="secrets[<expression>]" if indexed else "whole secrets context",
+                    message="A computed index picks which secret the step gets"
+                    if indexed
+                    else "Every secret is passed in one value",
+                )
+                break
+
+
+# --- cache-poisoning -------------------------------------------------------------------
+
+_SETUP_CACHE = frozenset(
+    {"actions/setup-node", "actions/setup-python", "actions/setup-java", "actions/setup-dotnet"}
+)
+_OLD_MAJOR = re.compile(r"v[1-3](?:\.[0-9.]{1,10})?")
+_PUBLISH_ACTIONS = frozenset(
+    {"pypa/gh-action-pypi-publish", "goreleaser/goreleaser-action", "rubygems/release-gem"}
+)
+_PUBLISH_RUN = re.compile(
+    r"\b(?:npm|pnpm|yarn)\s{1,10}publish\b|\bcargo\s{1,10}publish\b|\btwine\s{1,10}upload\b"
+    r"|\b(?:uv|poetry|hatch|flit|pdm)\s{1,10}publish\b|\bgem\s{1,10}push\b"
+)
+
+
+def _flag(with_: YamlMap, key: str) -> str:
+    value = _scalar(with_.get(key))
+    return _literal_bool(value.value) if value is not None else ""
+
+
+def cache_step(step: Step) -> tuple[str, bool, bool] | None:
+    """``(name, restores, saves)`` when the step uses a build cache."""
+    if step.uses is None:
+        return None
+    name = _action_name(step.uses.value)
+    with_ = step.with_ or YamlMap((), step.line, step.line)
+    ref = step.uses.value.rsplit("@", 1)[-1].strip() if "@" in step.uses.value else ""
+    if name in ("actions/cache", "actions/cache/restore", "actions/cache/save"):
+        if _flag(with_, "lookup-only") == "true":
+            return None
+        return name, not name.endswith("/save"), not name.endswith("/restore")
+    if name in _SETUP_CACHE:
+        cache = _text(with_.get("cache")).strip()
+        if not cache or _literal_bool(cache) == "false":
+            return None
+        if _flag(with_, "package-manager-cache") == "false":
+            return None
+        return f"{name} cache", True, True
+    if name == "actions/setup-go":
+        if _flag(with_, "cache") == "false" or _OLD_MAJOR.fullmatch(ref):
+            return None
+        return name, True, True
+    if name == "astral-sh/setup-uv":
+        return (name, True, True) if _flag(with_, "enable-cache") == "true" else None
+    if name == "swatinem/rust-cache":
+        return None if _flag(with_, "lookup-only") == "true" else (name, True, True)
+    if name == "ruby/setup-ruby":
+        return (name, True, True) if _flag(with_, "bundler-cache") == "true" else None
+    return None
+
+
+def _release_workflow(wf: Workflow) -> bool:
+    """Does the workflow run only for releases (``release``, tag pushes, manual runs)?
+
+    A workflow that also runs for pull requests or branch pushes is a CI
+    workflow: there only jobs that publish count.
+    """
+    on = _map(wf.root.get("on"))
+    push = _map(on.get("push")) if on is not None else None
+    tag_push = push is not None and push.entry("tags") is not None
+    branch_push = push is None or push.entry("branches") is not None
+    release = wf.has_trigger("release") or tag_push
+    others = {name for name, _ in wf.triggers} - {"release", "workflow_dispatch", "push"}
+    return release and not others and not (wf.has_trigger("push") and branch_push)
+
+
+def _publishes(job: Job) -> bool:
+    for step in job.steps:
+        if step.run is not None and _PUBLISH_RUN.search(step.run.value):
+            return True
+        if step.uses is None:
+            continue
+        name = _action_name(step.uses.value)
+        if name in _PUBLISH_ACTIONS:
+            return True
+        if (
+            name == "docker/build-push-action"
+            and step.with_ is not None
+            and _flag(step.with_, "push") == "true"
+        ):
+            return True
+    return False
+
+
+@rule(
+    id="ci/cache-poisoning",
+    severity="warning",
+    title="Build cache shared with untrusted code",
+    languages=_YAML,
+    classes=_WORKFLOW,
+    rationale=(
+        "GitHub Actions caches are shared across workflows of the default branch: a privileged "
+        "job that runs pull request code can write cache entries that later jobs restore, and "
+        "a release job that restores a cache builds with whatever the last writer put there "
+        "(the Ultralytics release was built from a poisoned cache)."
+    ),
+    hint=(
+        "Do not cache in privileged jobs that run pull request code, and build releases "
+        "without a cache (cache: false, lookup-only, or no cache step)."
+    ),
+    tags={"ci", "security", "supply-chain"},
+)
+def cache_poisoning(ctx: FileContext) -> Iterator[Hit]:
+    """A cache step in a job that runs pull request code with privileges, or in a release.
+
+    Cache steps: ``actions/cache`` (``/restore``, ``/save``), ``actions/setup-node``,
+    ``setup-python``, ``setup-java`` and ``setup-dotnet`` with ``cache:``,
+    ``actions/setup-go`` (caches by default since v4), ``astral-sh/setup-uv``
+    with ``enable-cache: true``, ``Swatinem/rust-cache`` and
+    ``ruby/setup-ruby`` with ``bundler-cache: true``; ``lookup-only: true``,
+    ``cache: false`` and ``package-manager-cache: false`` turn them off.
+    Reported (a) in a ``pull_request_target``, ``workflow_run`` or
+    ``issue_comment`` job that checks out the pull request head (see
+    ``ci/untrusted-checkout``) and saves a cache, and (b) in a release
+    workflow (only ``on: release``, ``push: tags`` or manual runs) or a job that publishes
+    (``pypa/gh-action-pypi-publish``, goreleaser, ``docker/build-push-action``
+    with ``push: true``, ``npm|cargo|uv|poetry publish``, ``twine upload``)
+    when the step restores a cache.
+    """
+    for wf in workflows(ctx.yaml):
+        privileged = wf.has_trigger(*_PRIVILEGED)
+        release = _release_workflow(wf)
+        for job in wf.jobs:
+            head = privileged and not same_repo_guarded(job.cond) and any(head_checkouts(wf, job))
+            publish = release or _publishes(job)
+            if not head and not publish:
+                continue
+            for step in job.steps:
+                found = cache_step(step)
+                if found is None or step.uses is None:
+                    continue
+                name, restores, saves = found
+                if head and saves:
+                    evidence = f"{name} with the pull request head"
+                    message = (
+                        f"{name} saves a cache in a privileged job that runs pull request code"
+                    )
+                elif publish and restores:
+                    evidence = f"{name} in a release"
+                    message = f"{name} restores a shared cache into a release build"
+                else:
+                    continue
+                line = step.uses.start_line
+                yield Hit(
+                    line,
+                    column=_column(ctx, line, step.uses.value.strip()),
+                    evidence=evidence,
+                    message=message,
+                )
+
+
+# --- spoofable-bot-check ---------------------------------------------------------------
+
+_ACTOR = r"(?:github|gitea|forgejo)\.(?:triggering_)?actor\b"
+_BOT = r"'[^'\n]{0,100}\[bot\]'"
+_BOT_CHECK = re.compile(
+    rf"{_ACTOR}\s{{0,5}}==\s{{0,5}}{_BOT}|{_BOT}\s{{0,5}}==\s{{0,5}}{_ACTOR}"
+    rf"|(?:contains|startsWith|endsWith)\(\s{{0,5}}{_ACTOR}\s{{0,5}},\s{{0,5}}'[^'\n]{{0,100}}bot\]?'"
+    rf"|contains\(\s{{0,5}}fromJSON\(\s{{0,5}}'[^'\n]{{0,500}}\[bot\][^'\n]{{0,500}}'\s{{0,5}}\)"
+    rf"\s{{0,5}},\s{{0,5}}{_ACTOR}",
+    re.IGNORECASE,
+)
+
+
+@rule(
+    id="ci/spoofable-bot-check",
+    severity="warning",
+    title="Privileged job trusts the actor's bot name",
+    languages=_YAML,
+    classes=_WORKFLOW,
+    rationale=(
+        "github.actor is whoever caused the latest event, not the author of the pull request: "
+        "an attacker can get Dependabot or another bot to update their pull request and then "
+        "trigger the privileged job as that bot."
+    ),
+    hint=(
+        "Check github.event.pull_request.user.login (the author), or use "
+        "dependabot/fetch-metadata, instead of github.actor."
+    ),
+    tags={"ci", "security"},
+)
+def spoofable_bot_check(ctx: FileContext) -> Iterator[Hit]:
+    """An ``if:`` that compares ``github.actor`` or ``github.triggering_actor`` with a bot.
+
+    Only in ``pull_request_target``, ``workflow_run`` and ``issue_comment``
+    workflows; jobs that use ``dependabot/fetch-metadata`` are not
+    reported, and neither are checks of ``github.event.pull_request.user.login``.
+    """
+    for wf in workflows(ctx.yaml):
+        if not wf.has_trigger(*_PRIVILEGED):
+            continue
+        for job in wf.jobs:
+            if any(_is_action(s, "dependabot/fetch-metadata") for s in job.steps):
+                continue
+            nodes = [job.node, *(s.node for s in job.steps)] if job.id else []
+            for node in nodes:
+                cond = _scalar(node.get("if"))
+                if cond is None:
+                    continue
+                m = _BOT_CHECK.search(cond.value)
+                if m is None:
+                    continue
+                actor = "triggering_actor" if "triggering_actor" in m.group().lower() else "actor"
+                line = cond.line_of(m.start())
+                yield Hit(
+                    line,
+                    column=_column(ctx, line, "actor"),
+                    evidence=f"github.{actor} bot check",
+                    message=f"github.{actor} is compared with a bot login in a privileged job",
+                )
+
+
+# --- hardcoded-credentials -------------------------------------------------------------
+
+# Action -> inputs that hold a credential.
+_CREDENTIAL_INPUTS: dict[str, tuple[str, ...]] = {
+    "docker/login-action": ("password",),
+    "azure/docker-login": ("password",),
+    "aws-actions/configure-aws-credentials": ("aws-secret-access-key",),
+}
+
+
+def _credential_nodes(wf: Workflow) -> Iterator[tuple[str, str, YamlScalar]]:
+    """``(where, key, value)`` of each credential value in container, services and steps."""
+    for job in wf.jobs:
+        if job.id:
+            owners: list[tuple[str, YamlMap | None]] = [
+                ("container", _map(job.node.get("container")))
+            ]
+            services = _map(job.node.get("services"))
+            for entry in services.entries if services is not None else ():
+                owners.append((f"service {entry.key_text}", _map(entry.value)))
+            for where, owner in owners:
+                creds = _map(owner.get("credentials")) if owner is not None else None
+                value = _scalar(creds.get("password")) if creds is not None else None
+                if value is not None:
+                    yield where, "password", value
+        for step in job.steps:
+            if step.uses is None or step.with_ is None:
+                continue
+            name = _action_name(step.uses.value)
+            for key in _CREDENTIAL_INPUTS.get(name, ()):
+                value = _scalar(step.with_.get(key))
+                if value is not None:
+                    yield name, key, value
+
+
+@rule(
+    id="ci/hardcoded-credentials",
+    severity="error",
+    title="Credential written into the workflow",
+    languages=_YAML,
+    classes=_WORKFLOW,
+    rationale=(
+        "A password or secret key written into a workflow is readable by everyone who can read "
+        "the repository and stays in its history after it is removed."
+    ),
+    hint="Store the value as an encrypted secret and reference it: ${{ secrets.NAME }}.",
+    tags={"ci", "security", "secrets", "cwe-798"},
+)
+def hardcoded_credentials(ctx: FileContext) -> Iterator[Hit]:
+    """A literal ``credentials.password`` of a job container or service, or a literal
+    ``password`` of ``docker/login-action``/``azure/docker-login`` or
+    ``aws-secret-access-key`` of ``aws-actions/configure-aws-credentials``.
+
+    Expressions and placeholders (the secrets pack's list: ``changeme``,
+    ``<password>``, ``$VAR``, default words) are not reported.
+    """
+    # Imported here: importing a pack at load time would register its rules under ci.
+    from codeveto.rules.secrets import is_placeholder
+
+    for wf in workflows(ctx.yaml):
+        for where, key, value in _credential_nodes(wf):
+            text = value.value.strip()
+            if not text or "${{" in text or is_placeholder(text):
+                continue
+            line = value.start_line if value.style in ("plain", "single", "double") else None
+            if line is None:
+                line = value.content_line or value.start_line
+                redact: tuple[tuple[int, int, int | None], ...] = ((line, 1, None),)
+                column = None
+            else:
+                column = _column(ctx, line, text)
+                start = column or 1
+                redact = ((line, start, start + len(text) if column else None),)
+            yield Hit(
+                line,
+                column=column,
+                evidence=f"{key}: {text}",
+                message=f"Literal {key} for {where}",
+                redact=redact,
+            )
