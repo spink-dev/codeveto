@@ -3853,12 +3853,17 @@ def archive_extraction(ctx: FileContext) -> Iterator[Hit]:
 _REQUEST_SOURCES = {
     "python": re.compile(
         r"\brequest\s*\.\s*(?:args|form|values|GET|POST|query_params|path_params|files|json|cookies|data|match_info)\b"
+        r"|\brequest\s*\.\s*get_json\s*\("
     ),
     "javascript": re.compile(
         r"\breq(?:uest)?\s*\.\s*(?:params|query|body|files?|cookies)\b|\bctx\s*\.\s*(?:params|query|request\s*\.\s*body)\b"
+        r"|\breq(?:uest)?\s*\.\s*(?:param|json|formData|parseBody)\s*\("
+        r"|\bsearchParams\s*\.\s*(?:get|getAll)\s*\("
     ),
     "go": re.compile(
         r"\br\s*\.\s*(?:URL\s*\.\s*Query\s*\(\s*\)\s*\.\s*Get|FormValue|PostFormValue|PathValue)\s*\(|\bmux\s*\.\s*Vars\s*\(|\bc\s*\.\s*(?:Param|Query|PostForm|DefaultQuery|Params\s*\.\s*ByName)\s*\(|\bchi\s*\.\s*URLParam\s*\("
+        r"|\bc\s*\.\s*(?:QueryParam|QueryParams|FormValue|GetQuery|GetPostForm|QueryArray|PostFormArray)\s*\("
+        r"|\br\s*\.\s*(?:Form|PostForm)\s*\.\s*Get\s*\("
     ),
     "java": re.compile(
         r"\b\w{1,32}\s*\.\s*(?:getParameter|getHeader|getPathInfo|getQueryString)\s*\(|\bcall\s*\.\s*(?:parameters|request\s*\.\s*queryParameters)\s*\["
@@ -3866,7 +3871,10 @@ _REQUEST_SOURCES = {
 }
 _REQUEST_SOURCES["typescript"] = _REQUEST_SOURCES["javascript"]
 _REQUEST_SOURCES["kotlin"] = _REQUEST_SOURCES["java"]
-"""Request values (shared with ``request-path-traversal``)."""
+"""Request values (shared with ``request-path-traversal`` and the request-flow rules):
+Flask/Django/Starlette, Express/Koa/Fastify, Next.js route handlers (``searchParams``,
+``request.json()``), Hono (``c.req.param``/``query``/``json``), Go net/http, gin, Echo,
+chi and gorilla, servlets and Ktor."""
 _SANITIZED = re.compile(
     r"\b(?:DOMPurify|sanitize\w{0,20}|escape\w{0,20}|purify|xss|filterXSS|encodeHTML|htmlEscape)"
     r"\s*[.(]|\b(?:textContent|innerText)\b",
@@ -5042,6 +5050,362 @@ _PATH_SAFE = re.compile(
 )
 
 
+
+# --- Request-value flow (shared by the request-flow rules) ---------------------------------------
+
+_SinkArg = tuple[int, int, int, str]
+"""A sink in a statement view: ``(sink offset, argument start, argument end, sink label)``."""
+_Finder = Callable[[_File, _View], Iterator[_SinkArg]]
+_Pick = Callable[[_View, int, int, list[tuple[int, int]]], "tuple[int, int] | None"]
+"""Chooses the sink argument from ``(view, after the open bracket, close, arguments)``."""
+
+
+@dataclass(slots=True)
+class _Flow:
+    """A request value reaching a sink argument, directly or through a binding in scope."""
+
+    view: _View
+    offset: int
+    a: int
+    b: int
+    label: str
+    name: str | None = None
+    pieces: tuple[_Piece, ...] = ()
+
+    def ranges(self) -> list[tuple[int, int]]:
+        stmt = self.view.stmt
+        return [
+            (stmt.start_line, stmt.end_line),
+            *((p.stmt.start_line, p.stmt.end_line) for p in self.pieces),
+        ]
+
+    def text(self, f: _File) -> str:
+        """The argument as written, followed by the binding it came through."""
+        text = self.view.text[self.a : self.b]
+        if self.pieces:
+            text = f"{text} ({self.name} = {_binding_text(f, list(self.pieces))})"
+        return text
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"\s+", "", text)[:2000]
+
+
+class _Checked:
+    """What validator calls have checked so far, per binding scope (names and value texts)."""
+
+    def __init__(self) -> None:
+        self._scopes: dict[int, tuple[dict[str, list[_Piece]], set[str], list[str]]] = {}
+
+    def add(self, env: _Env, view: _View) -> None:
+        scope = env.scopes[-1]
+        entry = self._scopes.setdefault(id(scope), (scope, set(), []))
+        entry[1].update(_WORD.findall(view.code))
+        if len(entry[2]) < 64:
+            entry[2].append(_compact(view.text))
+
+    def _entries(
+        self, env: _Env
+    ) -> Iterator[tuple[dict[str, list[_Piece]], set[str], list[str]]]:
+        for scope in env.scopes:
+            entry = self._scopes.get(id(scope))
+            if entry is not None and entry[0] is scope:
+                yield entry
+
+    def name(self, env: _Env, name: str) -> bool:
+        return any(name in entry[1] for entry in self._entries(env))
+
+    def value(self, env: _Env, text: str) -> bool:
+        key = _compact(text)
+        return bool(key) and any(key in t for entry in self._entries(env) for t in entry[2])
+
+
+_MEMBER_BEFORE = re.compile(r"(?:\?\.|\.|->|::)\s{0,4}\Z")
+
+
+def _names(code: str, *, heads: bool) -> list[str]:
+    """Identifiers of ``code`` to look up; with ``heads``, not the members after a dot."""
+    if not heads:
+        return sorted(set(_WORD.findall(code)))
+    return sorted(
+        {
+            m.group(0)
+            for m in _WORD.finditer(code)
+            if not _MEMBER_BEFORE.search(code, max(0, m.start() - 8), m.start())
+        }
+    )
+
+
+def _flow_into(
+    f: _File,
+    view: _View,
+    env: _Env,
+    a: int,
+    b: int,
+    source: re.Pattern[str],
+    *,
+    safe: re.Pattern[str] | None,
+    exempt: Callable[[_File, _View, int, int], bool] | None,
+    checked: _Checked,
+    heads: bool,
+) -> tuple[str | None, tuple[_Piece, ...]] | None:
+    """``(binding name, bindings)`` when a request value reaches ``view.code[a:b]``."""
+    inside = view.code[a:b]
+    if a >= b or (safe is not None and safe.search(inside)):
+        return None
+    if exempt is not None and exempt(f, view, a, b):
+        return None
+    if source.search(inside):
+        return None if checked.value(env, view.text[a:b]) else (None, ())
+    for name in _names(inside, heads=heads):
+        if checked.name(env, name):
+            continue
+        pieces = env.lookup(name)
+        if not pieces:
+            continue
+        flowing = False
+        for p in pieces:
+            pview = f.view(p.stmt)
+            code = pview.code[p.start : p.end]
+            if safe is not None and safe.search(code):
+                flowing = False
+                break
+            if source.search(code) and not (
+                exempt is not None and exempt(f, pview, p.start, p.end)
+            ):
+                flowing = True
+        if flowing:
+            return name, tuple(pieces)
+    return None
+
+
+def _request_flow(
+    f: _File,
+    find: _Finder,
+    prefilter: re.Pattern[str],
+    *,
+    source: re.Pattern[str] | None = None,
+    safe: re.Pattern[str] | None = None,
+    exempt: Callable[[_File, _View, int, int], bool] | None = None,
+    validator: re.Pattern[str] | None = None,
+    heads: bool = True,
+) -> Iterator[_Flow]:
+    """Sink arguments a request value reaches, directly or through a binding in scope.
+
+    ``find`` lists the sink arguments of a statement whose masked code matches
+    ``prefilter``. The value is the argument itself when it holds a request
+    source (``source``, default ``_REQUEST_SOURCES``), else a name in it whose
+    binding in scope holds one. ``safe`` (a sanitizer or validator) in the
+    argument or in any of the name's bindings clears it; ``exempt`` clears an
+    argument or a binding by its shape (a URL whose host is fixed). A
+    statement matching ``validator`` marks every name it mentions, and its
+    text, as checked for later sinks in the same scope (``if not
+    is_safe_url(nxt): ...``). With ``heads`` only names that are not members
+    (``x`` in ``x.y``, not ``y``) are looked up.
+    """
+    source = source or _REQUEST_SOURCES.get(f.lang)
+    if source is None:
+        return
+    checked = _Checked()
+    for stmt, env in _walk(f):
+        if prefilter.search(stmt.masked):
+            view = f.view(stmt)
+            for offset, a, b, label in find(f, view):
+                found = _flow_into(
+                    f,
+                    view,
+                    env,
+                    a,
+                    b,
+                    source,
+                    safe=safe,
+                    exempt=exempt,
+                    checked=checked,
+                    heads=heads,
+                )
+                if found is not None:
+                    yield _Flow(view, offset, a, b, label, found[0], found[1])
+        if validator is not None and validator.search(stmt.masked):
+            checked.add(env, f.view(stmt))
+
+
+def _flow_hits(
+    f: _File, flows: Iterator[_Flow], message: Callable[[_Flow], str]
+) -> Iterator[Hit]:
+    """One hit per statement: the first flow that lands on a changed line."""
+    last: Statement | None = None
+    for flow in flows:
+        stmt = flow.view.stmt
+        if stmt is last:
+            continue
+        hit = f.hit(
+            stmt.start + flow.offset,
+            flow.ranges(),
+            message(flow),
+            f"{flow.label}: {_arg_key(flow.text(f))}",
+            name_sink=True,
+        )
+        if hit is not None:
+            last = stmt
+            yield hit
+
+
+def _call_sinks(sinks: tuple[tuple[re.Pattern[str], _Pick], ...]) -> _Finder:
+    """A finder for calls: each regex ends at the call's ``(``; its pick chooses the argument."""
+
+    def find(f: _File, view: _View) -> Iterator[_SinkArg]:
+        for regex, pick in sinks:
+            for m in regex.finditer(view.code):
+                parsed = _call_args(f, view, m.end() - 1, strict=f.touched(view.stmt))
+                if parsed is None:
+                    continue
+                close, args = parsed
+                chosen = pick(view, m.end(), close, args)
+                if chosen is not None:
+                    yield m.start(), chosen[0], chosen[1], _norm(m.group(0).rstrip("( "))
+
+    return find
+
+
+def _prefilter(sinks: tuple[tuple[re.Pattern[str], _Pick], ...]) -> re.Pattern[str]:
+    return re.compile("|".join(f"(?:{regex.pattern})" for regex, _ in sinks) or r"(?!)")
+
+
+def _all_args(_view: _View, lo: int, hi: int, _args: list[tuple[int, int]]) -> tuple[int, int]:
+    return lo, hi
+
+
+_KW_ARG = re.compile(r"\s*([A-Za-z_]\w{0,63})\s*=(?!=)")
+
+
+def _pos(index: int, *names: str) -> _Pick:
+    """Positional argument ``index`` (keyword arguments skipped), or keyword ``names``."""
+
+    def pick(view: _View, _lo: int, _hi: int, args: list[tuple[int, int]]) -> tuple[int, int] | None:
+        positional: list[tuple[int, int]] = []
+        for a, b in args:
+            kw = _KW_ARG.match(view.code, a, b)
+            if kw is not None:
+                if kw.group(1) in names:
+                    return kw.end(), b
+                continue
+            positional.append((a, b))
+        if len(positional) <= index:
+            return None
+        if any(view.code[a:b].lstrip().startswith("*") for a, b in positional[: index + 1]):
+            return None
+        return positional[index]
+
+    return pick
+
+
+_STATUS_ARG = re.compile(
+    r"\A\s*(?:\d{3}|(?:http\s*\.\s*Status|HttpStatus\s*\.\s*|StatusCodes?\s*\.\s*)[\w.]{1,64})\s*\Z"
+)
+
+
+def _last_value(
+    view: _View, _lo: int, _hi: int, args: list[tuple[int, int]]
+) -> tuple[int, int] | None:
+    """The last argument that is not a status code (``res.redirect(301, url)``)."""
+    for a, b in reversed(args):
+        if not _STATUS_ARG.match(view.code[a:b]):
+            return a, b
+    return None
+
+
+_URL_KEY = re.compile(r"(?<![\w$])(?:url|uri|baseURL|baseUrl|href|host|hostname)\s*:")
+
+
+def _url_arg(index: int) -> _Pick:
+    """Argument ``index``; for an options object, its ``url``/``host`` value."""
+    plain = _pos(index)
+
+    def pick(view: _View, lo: int, hi: int, args: list[tuple[int, int]]) -> tuple[int, int] | None:
+        chosen = plain(view, lo, hi, args)
+        if chosen is None:
+            return None
+        a, b = chosen
+        stripped = view.code[a:b].lstrip()
+        if not stripped.startswith("{"):
+            return chosen
+        start = a + len(view.code[a:b]) - len(stripped)
+        close = _close(view.code, start)
+        if close is None:
+            return None
+        for key_a, key_b in _split(view.code, start + 1, close):
+            m = _URL_KEY.match(view.code[key_a:key_b].lstrip())
+            if m:
+                return key_b - len(view.code[key_a:key_b].lstrip()) + m.end(), key_b
+        return None
+
+    return pick
+
+
+_URL_FIXED = re.compile(
+    r"\A(?:[A-Za-z][\w+.-]{0,20}://[^/?#\s\\]{1,253}[/?#]|/(?![/\\])|\.{1,2}/|[?#])"
+)
+_URL_LEAD = re.compile(
+    r"\A\s*(?:fmt\s*\.\s*Sprintf\s*\(|String\s*\.\s*format\s*\(|new\s+URL\s*\(|URL\s*\(|\()?\s*\Z"
+)
+_URL_CONST_LEAD = re.compile(r"\A\s*([A-Za-z_$][\w$.]{0,127})\s*\+\s*\Z")
+_CONST_HOST = "https://constant.invalid"
+
+
+def _literal_lead(f: _File, span: StringSpan, prefix: str) -> str:
+    """A string's literal text up to its first non-constant value or format placeholder.
+
+    A constant interpolation (``${API_BASE}``) stands for a fixed host.
+    """
+    out = [prefix]
+    cursor = span.content_start
+    for interp in span.interpolations:
+        seg = _OPEN_INTERP.sub("", f.source[cursor : interp.start])
+        out.append(seg.removeprefix("}") if cursor != span.content_start else seg)
+        if not _const_path(f.source[interp.start : interp.end]):
+            break
+        out.append(_CONST_HOST if not "".join(out).strip() else "constant.invalid")
+        cursor = interp.end
+    else:
+        seg = f.source[cursor : span.content_end]
+        out.append(seg.removeprefix("}") if cursor != span.content_start else seg)
+    return re.split(r"[{%]", "".join(out), maxsplit=1)[0]
+
+
+def _fixed_host(f: _File, view: _View, a: int, b: int) -> bool:
+    """Does the URL at ``view.code[a:b]`` start with literal text that fixes scheme and host?
+
+    ``f"https://api.github.com/users/{u}"``, `` `${API_BASE}/items/${id}` `` and
+    ``"/next/" + id`` (a relative path) cannot be pointed at another host; a
+    literal that ends right after ``://`` or after the host without a ``/`` can.
+    """
+    base = view.stmt.start
+    for span in view.strings:
+        s = span.start - base
+        if s < a:
+            continue
+        if s >= b:
+            return False
+        head = view.code[a:s]
+        prefix = ""
+        if not _URL_LEAD.match(head):
+            m = _URL_CONST_LEAD.match(head)
+            if m is None or not _const_path(m.group(1)):
+                return False
+            prefix = _CONST_HOST
+        return bool(_URL_FIXED.match(_literal_lead(f, span, prefix)))
+    return False
+
+
+def _flow_sinks(
+    table: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]], f: _File
+) -> tuple[tuple[re.Pattern[str], _Pick], ...]:
+    return table.get(f.lang, ())
+
+
+# --- security/request-path-traversal -------------------------------------------------------------
+
+
 @rule(
     id="security/request-path-traversal",
     severity="warning",
@@ -5061,13 +5425,14 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
     """A request parameter reaches a file API, directly or through a variable.
 
     Sources: Flask/Django/Starlette ``request.args``/``form``/``GET``/
-    ``files``..., Express/Koa ``req.params``/``query``/``body``, Go
+    ``files``..., Express/Koa/Fastify ``req.params``/``query``/``body``,
+    Next.js ``searchParams.get``, Hono ``c.req.param``/``query``/``json``, Go
     ``r.URL.Query().Get``/``FormValue``/``PathValue``/``mux.Vars``/gin
-    ``c.Param``, servlet ``getParameter``/``getPathInfo`` and Ktor
-    ``call.parameters``, also through a variable or a destructured name
-    (``const { file } = req.query``). Sinks: ``open``/``send_file``/``Path``/
-    ``os.path.join``, ``res.sendFile``/``fs.*`` (also ``fs/promises`` and
-    functions imported by name)/``path.join``, ``os.Open``/``ReadFile``/
+    ``c.Param``/Echo ``c.QueryParam``, servlet ``getParameter``/``getPathInfo``
+    and Ktor ``call.parameters``, also through a variable or a destructured
+    name (``const { file } = req.query``). Sinks: ``open``/``send_file``/
+    ``Path``/``os.path.join``, ``res.sendFile``/``fs.*`` (also ``fs/promises``
+    and functions imported by name)/``path.join``, ``os.Open``/``ReadFile``/
     ``http.ServeFile``/``filepath.Join``, ``new File``/``Paths.get``/
     ``Files.*``. When only the binding changed, the finding is reported there
     and names the sink's line.
@@ -5079,47 +5444,10 @@ def request_path_traversal(ctx: FileContext) -> Iterator[Hit]:
     ``http.ServeFile`` with ``r.URL.Path`` (it rejects ``..``).
     """
     f = _File(ctx)
-    sink, source = _path_sink(f), _REQUEST_SOURCES[f.lang]
-    for stmt, env in _walk(f):
-        if not sink.search(stmt.masked):
-            continue
-        view = f.view(stmt)
-        for m in sink.finditer(view.code):
-            parsed = _call_args(f, view, m.end() - 1, strict=f.touched(stmt))
-            if parsed is None:
-                continue
-            close = parsed[0]
-            inside = view.code[m.end() : close]
-            if _PATH_SAFE.search(inside):
-                continue
-            extra: list[tuple[int, int]] = []
-            text = view.text[m.end() : parsed[0]]
-            found = source.search(inside) is not None
-            if not found:
-                for name in sorted(set(_WORD.findall(inside))):
-                    pieces = env.lookup(name)
-                    if not pieces:
-                        continue
-                    texts = [f.view(p.stmt).code[p.start : p.end] for p in pieces]
-                    if any(source.search(t) for t in texts) and not any(
-                        _PATH_SAFE.search(t) for t in texts
-                    ):
-                        found = True
-                        extra = [(p.stmt.start_line, p.stmt.end_line) for p in pieces]
-                        text = f"{text} ({name} = {_binding_text(f, pieces)})"
-                        break
-            if not found:
-                continue
-            ranges = [(stmt.start_line, stmt.end_line), *extra]
-            hit = f.hit(
-                stmt.start + m.start(),
-                ranges,
-                "Request value used as a file path",
-                f"{_norm(m.group(0).rstrip('( '))}: {_arg_key(text)}",
-                name_sink=True,
-            )
-            if hit is not None:
-                yield hit
-            break
+    sink = _path_sink(f)
+    flows = _request_flow(
+        f, _call_sinks(((sink, _all_args),)), sink, safe=_PATH_SAFE, heads=False
+    )
+    yield from _flow_hits(f, flows, lambda _flow: "Request value used as a file path")
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
