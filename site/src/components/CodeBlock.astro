@@ -1,0 +1,195 @@
+---
+/**
+ * One-line shell command with a copy button.
+ * Copy uses navigator.clipboard; when that is unavailable or refused, the command text
+ * is selected so the user can copy it by hand. The icon cross-fades copy -> check and a
+ * visually hidden role=status region announces the result. The button never changes size.
+ */
+interface Props {
+  /** The command, without the prompt. */
+  code: string;
+  /** Accessible name of the copy button. */
+  label?: string;
+  class?: string;
+}
+
+const { code, label = 'Copy command', class: className } = Astro.props;
+---
+
+<div class:list={['cmd', className]} data-copy-block>
+  <code class="cmd-code"><span class="p" aria-hidden="true">$</span><span data-copy-text>{code}</span></code>
+  <button type="button" class="copy" aria-label={label} data-copy-button>
+    <svg
+      class="icon icon-copy"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      ><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg
+    >
+    <svg
+      class="icon icon-check"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg
+    >
+  </button>
+  <span class="vh" role="status" data-copy-status></span>
+</div>
+
+<script>
+  const RESET_MS = 2000;
+  const timers = new WeakMap<HTMLElement, number>();
+
+  function selectText(el: Element) {
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  async function copy(block: HTMLElement) {
+    const textEl = block.querySelector('[data-copy-text]');
+    const button = block.querySelector<HTMLButtonElement>('[data-copy-button]');
+    const status = block.querySelector<HTMLElement>('[data-copy-status]');
+    if (!textEl || !button || !status) return;
+    const text = textEl.textContent ?? '';
+
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    window.clearTimeout(timers.get(block));
+    if (copied) {
+      button.dataset.copied = '';
+      status.textContent = 'Copied';
+    } else {
+      selectText(textEl);
+      status.textContent = 'Command selected, press Ctrl+C or Command+C to copy';
+    }
+    timers.set(
+      block,
+      window.setTimeout(() => {
+        delete button.dataset.copied;
+        status.textContent = '';
+      }, RESET_MS),
+    );
+  }
+
+  document.addEventListener('click', (event) => {
+    const button = (event.target as Element).closest('[data-copy-button]');
+    const block = button?.closest<HTMLElement>('[data-copy-block]');
+    if (block) void copy(block);
+  });
+</script>
+
+<style>
+  .cmd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 52px;
+    padding: 0 8px 0 18px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-lg);
+    font: 400 0.9375rem/1 var(--font-mono);
+    background: var(--bg);
+    min-width: 0;
+  }
+
+  .cmd-code {
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+
+  .p {
+    color: var(--ink-3);
+    user-select: none;
+    margin-right: 10px;
+  }
+
+  .copy {
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    background: none;
+    border-radius: var(--radius-md);
+    color: var(--ink-2);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--duration-hover) ease,
+      color var(--duration-hover) ease,
+      transform var(--duration-press) ease-out;
+  }
+
+  .copy:active {
+    transform: scale(0.97);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .copy:hover {
+      background: var(--bg-2);
+      color: var(--ink);
+    }
+  }
+
+  .icon {
+    grid-area: 1 / 1;
+    transition: opacity var(--duration-icon) var(--ease-icon);
+  }
+
+  .icon-check,
+  .copy[data-copied] .icon-copy {
+    opacity: 0;
+  }
+
+  .copy[data-copied] .icon-check {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .icon {
+      transition:
+        opacity var(--duration-icon) var(--ease-icon),
+        transform var(--duration-icon) var(--ease-icon),
+        filter var(--duration-icon) var(--ease-icon);
+    }
+
+    .icon-check,
+    .copy[data-copied] .icon-copy {
+      transform: scale(0.25);
+      filter: blur(4px);
+    }
+
+    .copy[data-copied] .icon-check {
+      transform: none;
+      filter: none;
+    }
+  }
+</style>

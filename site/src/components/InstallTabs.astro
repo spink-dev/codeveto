@@ -1,0 +1,88 @@
+---
+/**
+ * Installer tabs (pipx / uv / pip) over a copyable command.
+ * ARIA tabs with roving focus via src/scripts/tabs.ts; the last choice is remembered.
+ */
+import CodeBlock from './CodeBlock.astro';
+import type { Installer } from '../data/home';
+
+interface Props {
+  installers: Installer[];
+  /** Prefix for element ids, unique per page. */
+  idPrefix?: string;
+  id?: string;
+  class?: string;
+}
+
+const { installers, idPrefix = 'install', id, class: className } = Astro.props;
+const first = installers[0]?.value;
+---
+
+<div class:list={['install-tabs', className]} id={id} data-tabs data-storage-key="codeveto-installer">
+  <div class="tabs" role="tablist" aria-label="Installer">
+    {
+      installers.map((i) => (
+        <button
+          type="button"
+          role="tab"
+          id={`${idPrefix}-tab-${i.value}`}
+          aria-controls={`${idPrefix}-panel-${i.value}`}
+          aria-selected={i.value === first ? 'true' : 'false'}
+          tabindex={i.value === first ? 0 : -1}
+          data-value={i.value}
+        >
+          {i.label}
+        </button>
+      ))
+    }
+  </div>
+  {
+    installers.map((i) => (
+      <div
+        role="tabpanel"
+        id={`${idPrefix}-panel-${i.value}`}
+        aria-labelledby={`${idPrefix}-tab-${i.value}`}
+        hidden={i.value !== first}
+      >
+        <CodeBlock code={i.command} label="Copy install command" />
+      </div>
+    ))
+  }
+</div>
+
+<script>
+  import '../scripts/tabs';
+</script>
+
+<style>
+  .tabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  button {
+    font: 500 0.8125rem/1 var(--font-mono);
+    color: var(--ink-3);
+    background: none;
+    border: 0;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      color var(--duration-hover) ease,
+      background-color var(--duration-hover) ease;
+  }
+
+  button[aria-selected='true'] {
+    color: var(--ink);
+    background: var(--bg-2);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    button:hover {
+      color: var(--ink);
+    }
+  }
+</style>

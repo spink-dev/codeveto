@@ -1,0 +1,60 @@
+---
+/** Dark code figure with a title bar, used for integration and AI examples. */
+import type { SnippetLine } from '../lib/highlight';
+
+interface Props {
+  /** Left side of the bar (file name or command). */
+  title: string;
+  /** Right side of the bar: a label, or an exit code. */
+  meta?: string;
+  exitCode?: number;
+  lines: SnippetLine[];
+  /** Accessible name for the scrollable code region. */
+  label: string;
+}
+
+const { title, meta, exitCode, lines, label } = Astro.props;
+const last = lines.length - 1;
+---
+
+<figure class="snippet">
+  <div class="term-bar">
+    <span>{title}</span>
+    {
+      exitCode !== undefined ? (
+        <span>
+          exit <b class:list={[exitCode === 0 && 'ok']}>{exitCode}</b>
+        </span>
+      ) : (
+        <span>{meta}</span>
+      )
+    }
+  </div>
+  <pre tabindex="0" aria-label={label} data-lenis-prevent><code>{lines.map((line, i) => <>{line.map((seg) => seg.cls ? <span class={seg.cls}>{seg.text}</span> : seg.text)}{i < last ? '\n' : ''}</>)}</code></pre>
+</figure>
+
+<style>
+  .snippet {
+    margin: 0;
+    min-width: 0;
+    background: var(--term);
+    color: var(--term-ink);
+    border: 1px solid var(--term-line);
+    border-radius: var(--radius-lg);
+    font: 400 0.8125rem/1.7 var(--font-mono);
+    font-variant-ligatures: none;
+    overflow: hidden;
+  }
+
+  .term-bar b.ok {
+    color: var(--pass);
+  }
+
+  pre {
+    margin: 0;
+    padding: 18px 20px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    white-space: pre;
+  }
+</style>
