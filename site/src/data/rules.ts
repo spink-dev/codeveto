@@ -1,8 +1,10 @@
 /**
- * The rule catalogue, generated from the live registry by scripts/site_data.py (rules.json).
- * Build-time only: pages and the home page read counts and rules from here.
+ * The rule catalogue, generated from the live registry by scripts/site_data.py: rules.json holds
+ * the totals and the packs, and rules-<pack>.json each pack's rules (split so that every file
+ * stays small enough for CodeVeto to review). Build-time only: pages and the home page read
+ * counts and rules from here.
  */
-import raw from './rules.json';
+import index from './rules.json';
 
 export type Severity = 'error' | 'warning' | 'note';
 
@@ -52,7 +54,40 @@ export type Pack = { name: string; title: string; description: string; total: nu
 
 export type RulesData = { total: number; counts: SeverityCounts; packs: Pack[]; rules: Rule[] };
 
-export const rulesData = raw as unknown as RulesData;
+type RulesIndex = Omit<RulesData, 'rules'>;
+
+const indexData = index as unknown as RulesIndex;
+
+/** Each pack's rules by pack name, from the rules-<pack>.json files next to this module. */
+const packFiles = new Map(
+  Object.entries(import.meta.glob<Rule[]>('./rules-*.json', { eager: true, import: 'default' })).map(
+    ([path, rules]) => [path.slice('./rules-'.length, -'.json'.length), rules],
+  ),
+);
+
+const names = new Set(indexData.packs.map((p) => p.name));
+const missingFiles = [...names].filter((name) => !packFiles.has(name));
+const extraFiles = [...packFiles.keys()].filter((name) => !names.has(name));
+if (missingFiles.length || extraFiles.length) {
+  throw new Error(
+    'rule data out of sync with rules.json; run `uv run python scripts/site_data.py`: ' +
+      [
+        ...missingFiles.map((name) => `rules-${name}.json is missing`),
+        ...extraFiles.map((name) => `rules-${name}.json is not a pack in rules.json`),
+      ].join(', '),
+  );
+}
+
+export const rulesData: RulesData = {
+  ...indexData,
+  rules: indexData.packs.flatMap((pack) => {
+    const rules = packFiles.get(pack.name) ?? [];
+    if (rules.length !== pack.total || rules.some((r) => r.pack !== pack.name)) {
+      throw new Error(`rules-${pack.name}.json does not hold the ${pack.total} rules of pack ${pack.name}`);
+    }
+    return rules;
+  }),
+};
 
 const known = new Set(rulesData.rules.map((r) => r.id));
 
@@ -60,7 +95,7 @@ const known = new Set(rulesData.rules.map((r) => r.id));
 export function packTotal(names: string[]): number {
   return names.reduce((sum, name) => {
     const pack = rulesData.packs.find((p) => p.name === name);
-    if (!pack) throw new Error(`rules.json has no pack ${name}`);
+    if (!pack) throw new Error(`the rule data has no pack ${name}`);
     return sum + pack.total;
   }, 0);
 }
@@ -68,6 +103,6 @@ export function packTotal(names: string[]): number {
 /** `ids`, after checking that every one is a registered rule (the build fails otherwise). */
 export function ruleIds(ids: string[]): string[] {
   const missing = ids.filter((id) => !known.has(id));
-  if (missing.length) throw new Error(`rules.json has no rule ${missing.join(', ')}`);
+  if (missing.length) throw new Error(`the rule data has no rule ${missing.join(', ')}`);
   return ids;
 }

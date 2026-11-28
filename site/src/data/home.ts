@@ -1,6 +1,6 @@
 /**
  * Home page content from docs/design/home-mockup.html. The rule counts and the terminal demo
- * are generated from the real CLI by scripts/site_data.py (rules.json and demo.json).
+ * are generated from the real CLI by scripts/site_data.py (the rule data and demo.json).
  */
 import { highlightShell, highlightYaml, type SnippetLine } from '../lib/highlight';
 import demo from './demo.json';
@@ -83,7 +83,7 @@ export const terminal = demo as TerminalDemo;
 
 /* Rules section */
 
-/** A row of the home page's rule overview: `packs` are the rules.json packs it counts. */
+/** A row of the home page's rule overview: `packs` are the rule data's packs it counts. */
 export type RulePack = { title: string; description: string; packs: string[]; ids: string[]; href: string };
 
 export const rulesSection = {
