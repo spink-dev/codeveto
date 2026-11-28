@@ -371,6 +371,24 @@ def test_malformed_report_files_are_rejected(run: Run, raw: bytes, reason: str) 
     assert reason in run.summary
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r["target"].update(head=r["target"]["head"] + "\n"),
+        lambda r: r["findings"][0].update(fingerprint="0123456789abcdef\n"),
+        lambda r: r["tool"].update(version="0.1.0\n"),
+        lambda r: r["findings"][0].update(fingerprint="--> <img src=x>"),
+        lambda r: r["findings"][0].update(rule="a/b c"),
+    ],
+    ids=["oid-newline", "fingerprint-newline", "version-newline", "fingerprint-html", "rule"],
+)
+def test_patterns_must_match_the_whole_value(run: Run, change: Any) -> None:
+    # probe2: a trailing line break never slips past a ^...$ pattern.
+    change(run.report)
+    _rejected(run)
+    assert "schema" in run.summary
+
+
 def test_oversized_report_is_rejected(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
     from codeveto.publish import untrusted
 

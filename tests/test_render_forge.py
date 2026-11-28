@@ -216,6 +216,39 @@ def test_github_escapes_data_and_properties() -> None:
     assert last == "codeveto: vetoed, 1 blocking finding, 1 warning, exit 1"
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a\\|[x](https://evil.example)",
+        "x`y``z",
+        "a\nb::set-output name=x::y",
+        f"x{LS}::error::y",
+        f"{chr(0x85)}::warning::x",
+        "@org/team #1 https://evil.example/x.png",
+        "<!-- codeveto:fp=0123456789abcdef -->",
+    ],
+)
+def test_hostile_path_and_message_in_a_row_and_an_annotation(value: str) -> None:
+    # probe1: every hostile value stays one table row and one workflow command.
+    f = {**spec_example_report()["findings"][0], "path": value, "message": value}
+    row = markdown._row(f)
+    assert "\n" not in row and not _raw_unsafe(row)
+    assert len(re.findall(r"(?<!\\)\|", row)) == 5  # only the four cell separators
+    outside = row
+    for span in _spans(row):
+        outside = outside.replace(span, "")
+    assert "](" not in outside and "@" not in outside and "<" not in outside
+    assert "@org" not in row and "#1" not in row and "<!--" not in row
+    line = github.annotation(f)
+    assert "\n" not in line and "\r" not in line and not _raw_unsafe(line)
+    command, props_and_data = line[2:].split(" ", 1)
+    assert command == "error"
+    props, _ = props_and_data.split("::", 1)
+    # The runner splits properties on "," and each at its first "=": nothing injected.
+    assert [p.split("=", 1)[0] for p in props.split(",")] == ["file", "line", "col", "title"]
+    assert "::" not in props
+
+
 def test_github_annotation_multiline_and_notice() -> None:
     finding = {**spec_example_report()["findings"][0], "end_line": 44, "severity": "note"}
     line = github.annotation(finding)
