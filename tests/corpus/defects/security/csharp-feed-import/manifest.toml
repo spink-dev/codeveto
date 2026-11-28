@@ -1,0 +1,13 @@
+description = "A feed importer trusts every server certificate and parses DTDs from the downloaded XML"
+
+[[files]]
+path = "src/Shop/Import/FeedImporter.cs"
+new = "FeedImporter.new.cs.txt"
+
+[[hits]]
+rule = "security/tls-verification-disabled"
+line = 15
+
+[[hits]]
+rule = "security/xml-external-entities"
+line = 23
