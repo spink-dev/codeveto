@@ -210,7 +210,7 @@ Overlap ownership: `ci/` owns workflow `run:` blocks; `shell/` owns `.sh` files 
 
 ### 6.5 Languages
 
-Python, JavaScript and TypeScript (incl. JSX/TSX, Vue/Svelte script blocks), Go, Rust, Java/Kotlin (security pack), shell, Dockerfile, SQL, YAML, JSON/JSONC, TOML, Markdown and plain text.
+Python, JavaScript and TypeScript (incl. JSX/TSX, Vue/Svelte script blocks), Go, Rust, Java/Kotlin (security pack), shell, Dockerfile, SQL, YAML, JSON/JSONC, TOML, Markdown and plain text. 0.2.0 adds the languages in section 14.
 
 `python/syntax-error` fires only when the new side fails to parse on the newest supported Python (3.15, a tracked constant checked against the package classifiers) or a newer one; on an older interpreter a failure only makes coverage `partial` ("run on Python 3.15 to parse this file"), because the change may use newer syntax. After `ast.parse`, `compile(..., dont_inherit=True)` as legacy did.
 
@@ -446,3 +446,63 @@ Visual reference: `docs/design/home-mockup.html` (approved). Rules and bans: `do
 - Wheel builds, installs in a clean venv, and reviews a sample repository.
 - Website builds; every page reviewed at 375, 768 and 1440 in both themes; release data comes from GitHub.
 - README, CHANGELOG, CONTRIBUTING, SECURITY, RELEASING written.
+
+## 14. Language support (0.2.0)
+
+0.2.0 extends every layer (detection, lexers, rules, precision) to the popular languages below. Section 5 applies unchanged; this section only adds.
+
+### 14.1 Detection (`languages.py`)
+
+| ID | Extensions | Names | Shebang |
+| --- | --- | --- | --- |
+| `c` | `.c`, `.h` | | |
+| `cpp` | `.cc`, `.cpp`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.inl`, `.cppm`, `.ixx` | | |
+| `objc` | `.m`, `.mm` | | |
+| `csharp` | `.cs`, `.csx` | | `dotnet-script` |
+| `scala` | `.scala`, `.sc`, `.sbt` | | `scala` |
+| `groovy` | `.groovy`, `.gvy`, `.gy`, `.gsh`, `.gradle`, `.jenkinsfile` | `Jenkinsfile` | `groovy` |
+| `swift` | `.swift` | | `swift` |
+| `dart` | `.dart` | | `dart` |
+| `php` | `.php`, `.phtml` | | `php` |
+| `ruby` | `.rb`, `.rake`, `.gemspec`, `.ru` | `Gemfile`, `Rakefile`, `Podfile`, `Fastfile`, `Vagrantfile`, `Brewfile`, `Guardfile`, `Capfile`, `Berksfile`, `Dangerfile` | `ruby` |
+| `perl` | `.pl`, `.pm`, `.t` | `cpanfile` | `perl` |
+| `lua` | `.lua`, `.rockspec` | | `lua`, `luajit` |
+| `r` | `.r`, `.R` | | `Rscript` |
+| `elixir` | `.ex`, `.exs` | | `elixir` |
+| `powershell` | `.ps1`, `.psm1`, `.psd1` | | `pwsh`, `powershell` |
+| `hcl` | `.tf`, `.tfvars`, `.hcl` | | |
+
+All are code languages (`source` class by default, AI coverage counts them). Known extension clashes are accepted and documented (`.h` is `c`, `.m` is `objc`, `.pl` is `perl`, `.t` is `perl`, `.sc` is `scala`). Kubernetes manifests stay `yaml`; the `k8s` pack recognises a document by its top-level `apiVersion` and `kind`. The `test`, `generated`/`vendored`, `manifest` and `lockfile` patterns gain each ecosystem's conventions (for example `*Test.java`, `*Tests.cs`, `*_spec.rb`, `*Test.php`, `*Tests.swift`, `*_test.dart`, `*_test.exs`, `*.Tests.ps1`, `t/*.t`, `tests/testthat/`, `*.tftest.hcl`; `Pods/`, `Carthage/`, `.build/`, `obj/`, `.terraform/`, `*.g.dart`, `*.freezed.dart`, `*.Designer.cs`, `*.g.cs`, `*.pb.cc`, `*.pb.h`; `pom.xml`, `build.gradle(.kts)`, `*.csproj`, `packages.config`, `Directory.Packages.props`, `Package.swift`, `Podfile`, `pubspec.yaml`, `mix.exs`, `cpanfile`, `DESCRIPTION`, `*.rockspec`, `build.sbt`; `gradle.lockfile`, `packages.lock.json`, `Package.resolved`, `Podfile.lock`, `pubspec.lock`, `mix.lock`, `cpanfile.snapshot`, `renv.lock`, `.terraform.lock.hcl`).
+
+### 14.2 Lexers
+
+Same contract as 5.5: single pass, linear time, an explicit frame stack, never raises, `partial` (never a silent mask) on anything the compiler could read differently. Constructs each family must read:
+
+- **C, C++, Objective-C**: `//`, `/* */`, `"..."`, character literals, raw strings `R"d(...)d"` with encoding prefixes, C++14 digit separators (`1'000` is a number, not a character literal), backslash line splices, `#include <...>` header names, `@"..."`.
+- **C#**: verbatim `@"..."` (`""` escape), interpolated `$"...{expr}..."` with format specifiers and `{{`, `$@`/`@$`, raw `"""..."""` with `$`/`$$` interpolation, character literals.
+- **Swift**: nested `/* */`, `\(expr)` interpolation, `"""` multi-line, extended delimiters `#"..."#` with `\#(...)`, regex literals (`/.../`, `#/.../#`; ambiguous positions are `partial`).
+- **Dart**: nested `/* */`, `'`, `"`, `'''`, `"""`, raw `r'...'`, `$name` and `${expr}`.
+- **Scala**: nested `/* */`, `"""`, interpolators (`s`, `f`, `raw`, any identifier) with `$name`/`${expr}`, character literals versus Scala 2 symbols.
+- **Groovy** (also Gradle and Jenkinsfiles): `'`, `"` (GString `$name`, `${expr}`), `'''`, `"""`, slashy `/.../` in expression position and dollar-slashy `$/.../$`.
+- **PHP**: text outside `<?php ... ?>` and `<?= ... ?>` is markup (masked); `//`, `#` (not `#[`), `/* */`; `"..."` and backticks with `$var`, `{$expr}`, `${expr}`; heredoc and nowdoc with PHP 7.3 flexible closing markers.
+- **Ruby**: `#`, `=begin`/`=end`, `__END__`; `#{}` interpolation; `%q %Q % %w %W %i %I %x %r` with any delimiter (nested bracket pairs); several heredocs on one line (`<<ID`, `<<-ID`, `<<~ID`, quoted forms); regex literals by position; `?a` character literals; `:"..."` symbols.
+- **Perl**: `#`, POD (`=word` at line start through `=cut`), `__END__`/`__DATA__`; `q qq qw qx m s tr y` with any delimiter (two-part forms, nested bracket pairs); heredocs; regex literals by position. Perl is ambiguous by design: anything unclear is `partial`.
+- **Lua**: `--`, `--[[ ]]` and `--[==[ ]==]`, long strings `[[ ]]`/`[==[ ]==]`.
+- **R**: `#`, `'`, `"`, raw strings (`r"(...)"`, `R"[...]"`, `r"--(...)--"`); backtick names are identifiers.
+- **Elixir**: `#`, `#{}` interpolation, `'...'` charlists, `"""`/`'''` heredocs, sigils with every delimiter (lowercase interpolating, uppercase raw), `?a`.
+- **PowerShell**: `#`, `<# #>`, `'...'` (`''` escape), `"..."` with backtick escapes, `$var`, `${name}` and `$(...)`, here-strings `@"`/`"@` and `@'`/`'@`.
+- **HCL**: `#`, `//`, `/* */`, `"..."` with nested `${}` and `%{}` templates, heredocs `<<ID` and `<<-ID`.
+
+Quality bar: on the real-code corpora (14.4) at most 0.5% of each language's files may come out `partial`, and every remaining reason is named in `docs/precision.md`.
+
+### 14.3 Rules
+
+New packs: `java`, `kotlin`, `csharp`, `cpp` (C, C++ and Objective-C), `php`, `ruby`, `swift`, `scala`, `groovy` (including Jenkins pipelines), `perl`, `elixir`, `powershell`, `terraform`, `k8s`. Dart, Lua and R are covered by the cross-language packs only. The cross-language packs learn every new language where its idiom applies: `security` (injection, eval, deserialization, TLS, crypto, XSS, CSRF, cookies, CORS, debug mode, plus the new `security/xml-external-entities`), `tests` (test files, focused and skipped tests, assertions, sleeps), `hygiene`, `agent` (suppression comments of each language's linters; reviewer directives and hidden Unicode through the new comment spans) and `deps` (Maven, Gradle, NuGet, Composer, Bundler, SwiftPM, CocoaPods, pub, Mix, CPAN, R, LuaRocks, Terraform). The catalogue is in `docs/PLAN.md` (phase F). Existing rule IDs keep their meaning.
+
+### 14.4 Precision
+
+Section 6.4 applies to every new rule. In addition, each language is audited on real code: the local corpora plus shallow clones of well-known open-source projects (listed with commit IDs in `docs/precision.md`, read only as data). Every `error` finding is triaged by hand, the lexer `partial` rate is reported per language, and the benchmark shows no budget events.
+
+### 14.5 Definition of done (0.2.0)
+
+Section 13 still holds; additionally every language in 14.1 is detected, lexed within the 14.2 bar and covered by the 14.3 rules; the precision report covers every new language; the website and docs list the languages; CI is green on every platform; 0.2.0 is released.
