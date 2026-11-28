@@ -40,6 +40,14 @@ def review(repo: GitRepo, anchor: str, *, limits: Limits | None = None) -> Chang
     return read_worktree(repo.path, anchor=Anchor(anchor, "explicit"), **kwargs)
 
 
+def track_remote(repo: GitRepo, commit: str) -> None:
+    """Make main track ``origin/main``, a remote-tracking ref set to ``commit``."""
+    repo.git("remote", "add", "origin", "/nonexistent/origin.git")
+    repo.git("update-ref", "refs/remotes/origin/main", commit)
+    repo.git("config", "branch.main.remote", "origin")
+    repo.git("config", "branch.main.merge", "refs/heads/main")
+
+
 def skipped(change: FileChange, reason: str) -> None:
     assert f"skipped:{reason}" in change.flags, change.flags
     assert change.issues
@@ -129,8 +137,7 @@ def test_every_kind_of_change_in_one_review(git_repo: GitRepo) -> None:
 def test_commit_then_review(git_repo: GitRepo) -> None:
     """A change committed after the anchor is still reviewed, worktree clean."""
     base = git_repo.commit_files({"app.py": "safe = 1\n"}, "base")
-    git_repo.git("branch", "upstream-base")
-    git_repo.git("branch", "--set-upstream-to=upstream-base")
+    track_remote(git_repo, base)
     git_repo.commit_files({"app.py": "safe = 1\nrisky = 2\n"}, "agent commit")
     resolved = resolve_anchor(git_repo.path)
     assert (resolved.oid, resolved.source) == (base, "upstream")
@@ -202,7 +209,7 @@ def test_anchor_must_be_a_commit_or_the_empty_tree(git_repo: GitRepo) -> None:
     tree = git_repo.git("rev-parse", "HEAD^{tree}")
     with pytest.raises(GitError) as raised:
         review(git_repo, tree)
-    assert raised.value.reason in ("invalid-anchor", "unknown-ref")
+    assert raised.value.reason == "invalid-anchor"
     with pytest.raises(GitError):
         review(git_repo, EMPTY_TREE["sha256"])
     with pytest.raises(TypeError):
@@ -886,8 +893,7 @@ def test_git_calls_are_isolated(
     git_repo: GitRepo, git_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     head = git_repo.commit_files({"a.py": "a\n", ".gitignore": "*.log\n"})
-    git_repo.git("branch", "base")
-    git_repo.git("branch", "--set-upstream-to=base")
+    track_remote(git_repo, head)
     git_repo.write("a.py", "a\nb\n")
     git_repo.write("new.py", "n\n")
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS"):

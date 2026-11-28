@@ -95,6 +95,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from codeveto import git as gitmod
+from codeveto.anchor import anchor_commit
 from codeveto.git import DEFAULT_LIMITS, MAX_RAW_BYTES, Anchor, Git, GitError, Limits
 from codeveto.model import Changeset
 
@@ -783,7 +784,7 @@ def _anchor_tree(git: Git, anchor: Anchor) -> tuple[str | None, str]:
     """(anchor commit or None for the empty tree, its hash-verified tree)."""
     if anchor.oid == git.empty_tree:
         return None, git.empty_tree
-    oid = git.resolve_anchor(anchor.oid)
+    oid = anchor_commit(git, anchor.oid)
     return oid, git.commit(oid)[0]
 
 
