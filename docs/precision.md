@@ -1203,12 +1203,14 @@ From the rule rationales of the phase F packs and this audit, per pack:
 - **hygiene**: files with the executable bit and UTF-16 text are reviewed as
   text, so their NUL bytes are an error (one per file).
 - **ci**: `secret-echo` does not follow subshells, brace groups or command
-  substitution (one false positive above).
+  substitution (one false positive above; fixed in 0.2.1).
 
 ### Open items
 
 Found by this audit and left for a later change (each larger than a few
-lines or outside the rules):
+lines or outside the rules). All four are fixed: `dockerfile.pm` in 0.2.0,
+the others in 0.2.1, which also made `config/duplicate-json-key` about four
+times faster on the worst case above (see the changelog):
 
 - `ci/secret-echo`: follow `( ... )`, `{ ...; }` and `$( ... )` groups to the
   redirection or pipe after them (one error in cats; the rule otherwise
