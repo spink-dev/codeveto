@@ -51,6 +51,12 @@
 - `site/src/components/home/` — home page sections (Hero, Terminal, RulesSection, TrustSection, WhereSection, AiSection, Cta, ArrowLink)
 - `site/src/data/home.ts` — hard-coded home page content (replaced by generated data in D1)
 - `site/src/lib/highlight.ts` — build-time YAML/shell token colouring for snippets
+- `site/src/lib/releases.ts` — build-time GitHub Releases fetch, tag-to-commit resolution, strict or fixture fallback (env vars in `site/README.md`)
+- `site/src/lib/releases-core.mjs` (+ `.d.mts`) — pure release normalisation, GitHub-latest assembly, refresh decision, size/date formatting; shared by build and browser
+- `site/src/lib/markdown.ts` — markdown-it renderer for release notes (no raw HTML, rel on external links, heading shift)
+- `site/src/data/releases.fixture.json` — fake v0.0.0 release in GitHub API shape for CI and offline builds
+- `site/src/components/releases/` — download page ReleasePanel island (client:idle refresh), CopyDigest, release-panel.css
+- `site/tests/releases-core.test.mjs` — `npm run test:releases` (node --test) for releases-core
 - `site/src/scripts/tabs.ts` — accessible ARIA tabs with roving focus and optional localStorage memory
-- `site/src/pages/` — routes: index, 404, docs/, rules/, download/, changelog/ (non-home pages are placeholders)
+- `site/src/pages/` — routes: index, 404, docs/, rules/, download/, changelog/ (download and changelog read GitHub Releases; docs and rules are placeholders)
 - `site/public/favicon.svg` — veto mark favicon
