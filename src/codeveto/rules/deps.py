@@ -151,7 +151,7 @@ def _json(text: str | None) -> object:
     if not text:
         return None
     try:
-        return jsonsafe.loads(text.removeprefix("﻿"))
+        return jsonsafe.loads(text.removeprefix("\ufeff"))
     except (ValueError, RecursionError):
         return None
 
@@ -160,7 +160,7 @@ def _toml(text: str | None) -> dict[str, object] | None:
     if not text:
         return None
     try:
-        return tomllib.loads(text.removeprefix("﻿"))
+        return tomllib.loads(text.removeprefix("\ufeff"))
     except (ValueError, RecursionError):
         return None
 
@@ -429,7 +429,7 @@ def _xml_scan_to(text: str, start: int, brackets: bool) -> int:
 
 def xml_read(text: str) -> XmlDoc:
     """Read an XML document into :class:`XmlNode` elements (see the section comment)."""
-    text = text.removeprefix("﻿")
+    text = text.removeprefix("\ufeff")
     newlines = [i for i, c in enumerate(text) if c == "\n"]
 
     def line_at(pos: int) -> int:
@@ -2047,7 +2047,7 @@ def manifest_deps(path: str, text: str | None, parsed: object = None) -> list[De
         result = (
             parsed
             if isinstance(parsed, yamlish.YamlResult)
-            else yamlish.parse(text.removeprefix("﻿"))
+            else yamlish.parse(text.removeprefix("\ufeff"))
         )
         return _pub_deps(result)
     return None
@@ -3659,7 +3659,7 @@ def _yarn_name(key: str) -> str:
 
 def _yarn_lock(text: str, lines: tuple[str, ...]) -> list[LockEntry] | None:
     if any(line.startswith("__metadata:") for line in lines[:50]):
-        result = yamlish.parse(text.removeprefix("﻿"))
+        result = yamlish.parse(text.removeprefix("\ufeff"))
         if result.errors or result.unsupported:
             return None
         out: list[LockEntry] = []
@@ -4035,7 +4035,7 @@ def lock_entries(path: str, text: str, ctx: FileContext | None = None) -> list[L
     if name == "yarn.lock":
         return _yarn_lock(text, lines)
     if name in ("pnpm-lock.yaml", "pubspec.lock"):
-        result = ctx.yaml if ctx is not None else yamlish.parse(text.removeprefix("﻿"))
+        result = ctx.yaml if ctx is not None else yamlish.parse(text.removeprefix("\ufeff"))
         return _pnpm_lock(result) if name == "pnpm-lock.yaml" else _pubspec_lock(result)
     if name in ("uv.lock", "poetry.lock", "Cargo.lock"):
         data = ctx.toml if ctx is not None else _toml(text)

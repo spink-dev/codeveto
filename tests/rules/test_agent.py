@@ -554,6 +554,30 @@ def test_gitattributes_lines(new: str, old: str | None, hits: list[tuple[int, st
     assert _hits("gitattributes-changed", ".gitattributes", new, old) == hits
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".gitignore",
+        ".cursorignore",
+        ".cursorindexingignore",
+        ".aiexclude",
+        ".geminiignore",
+        ".aiderignore",
+    ],
+)
+def test_ignore_files_name_the_file(name: str) -> None:
+    result = _review(FileChange.from_texts(f"pkg/{name}", "build/\n", "build/\nsrc/\n"))
+    found = [f for f in result.findings if f.rule == "agent/ignore-rules-changed"]
+    assert [(f.line, f.severity.value) for f in found] == [(2, "warning")]
+    assert found[0].message == f"{name} changed: 1 rule line(s) added, 0 removed"
+
+
+def test_ignore_file_renamed_between_tools_is_reported_once() -> None:
+    change = FileChange.from_texts(".cursorignore", "src/\n", "src/\n", old_path=".aiderignore")
+    found = [f for f in _review(change).findings if f.rule == "agent/ignore-rules-changed"]
+    assert len(found) == 1
+
+
 def test_ignored_locally_flag_is_reported() -> None:
     hits = _hits(
         "ignore-rules-changed", "src/new_module.py", "x = 1\n", flags=(FLAG_IGNORED_LOCALLY,)

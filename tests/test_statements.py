@@ -442,7 +442,7 @@ def test_dockerfile_trailing_pipe_does_not_continue() -> None:
 
 
 def test_python_byte_order_mark_keeps_columns() -> None:
-    text = "﻿x = 1; y = 2\nz = 3\n"
+    text = "\ufeffx = 1; y = 2\nz = 3\n"
     assert texts("python", text) == [(1, 1, "x = 1"), (1, 1, "y = 2"), (2, 2, "z = 3")]
 
 

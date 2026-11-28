@@ -103,7 +103,8 @@ jobs:
           rm -f "$file.orig"
           grep -qxF "ACTION_SHA: str | None = \"$COMMIT\"" "$file"
       - name: Build sdist and wheel
-        run: uv build
+        # The build backend comes from hashed pins, not an unpinned resolve.
+        run: uv build --build-constraints build-constraints.txt --require-hashes
       - name: Check distributions
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -317,13 +318,59 @@ jobs:
           set -euo pipefail
           minor="${TAG%.*}"
           new_patch="${TAG##*.}"
+          gh_tmp="$RUNNER_TEMP/gh-api"
+          mkdir -p "$gh_tmp"
+
+          # gh_api ARGS...: `gh api --include ARGS`, retried with backoff. On success
+          # it prints the body without the headers. It records the last HTTP status
+          # in $gh_tmp/status (000 when no response arrived). Only failures that are
+          # not a definite answer are retried: no response, 5xx, 408, 429, or a 2xx
+          # that gh could not process (an empty body: "unexpected end of JSON input").
+          # A 404, a 422 or any other 4xx is returned at once for the caller to judge.
+          gh_api() {
+            local delays=(5 15 30) attempt=0 rc status
+            while :; do
+              rc=0
+              gh api --include "$@" > "$gh_tmp/out" 2> "$gh_tmp/err" || rc=$?
+              status=$(sed -n -E 's#^HTTP/[0-9.]+ ([0-9]{3}).*#\1#p' "$gh_tmp/out" | tail -n 1)
+              status="${status:-000}"
+              echo "$status" > "$gh_tmp/status"
+              if [ "$rc" -eq 0 ]; then
+                # Drop each header block: an HTTP/ status line up to the blank line.
+                awk '/^HTTP\/[0-9.]+ [0-9][0-9][0-9]/ { h = 1 }
+                  h { if ($0 == "" || $0 == "\r") h = 0; next }
+                  { print }' "$gh_tmp/out"
+                return 0
+              fi
+              case "$status" in
+                000 | 2?? | 408 | 429 | 5??) ;;
+                *)
+                  echo "gh api $* returned HTTP $status" >&2
+                  cat "$gh_tmp/err" >&2
+                  return 1
+                  ;;
+              esac
+              if [ "$attempt" -ge "${#delays[@]}" ]; then
+                echo "::error::gh api $* failed $((attempt + 1)) times; last HTTP status $status" >&2
+                echo "--- gh api --include output (status, headers, body) ---" >&2
+                cat "$gh_tmp/out" >&2
+                echo "--- gh stderr ---" >&2
+                cat "$gh_tmp/err" >&2
+                return 1
+              fi
+              echo "gh api $* failed (HTTP $status, exit $rc); retrying in ${delays[attempt]} s" >&2
+              sleep "${delays[attempt]}"
+              attempt=$((attempt + 1))
+            done
+          }
 
           # Resolve a ref object (possibly an annotated tag) to its commit SHA.
           deref() {
-            local type="$1" sha="$2"
+            local type="$1" sha="$2" out
             while [ "$type" = "tag" ]; do
-              read -r type sha < <(gh api "repos/$REPO/git/tags/$sha" \
-                --jq '.object.type + " " + .object.sha')
+              out=$(gh_api "repos/$REPO/git/tags/$sha" \
+                --jq '.object.type + " " + .object.sha') || return 1
+              read -r type sha <<< "$out"
             done
             if [ "$type" != "commit" ]; then
               echo "::error::ref resolves to a $type, not a commit" >&2
@@ -332,25 +379,41 @@ jobs:
             echo "$sha"
           }
 
-          read -r t s < <(gh api "repos/$REPO/git/ref/tags/$TAG" \
+          out=$(gh_api "repos/$REPO/git/ref/tags/$TAG" \
             --jq '.object.type + " " + .object.sha')
-          if [ "$(deref "$t" "$s")" != "$COMMIT" ]; then
+          read -r t s <<< "$out"
+          tag_commit=$(deref "$t" "$s")
+          if [ "$tag_commit" != "$COMMIT" ]; then
             echo "::error::$TAG no longer points at $COMMIT"
             exit 1
           fi
 
-          err="$RUNNER_TEMP/gh-err"
-          if current=$(gh api "repos/$REPO/git/ref/tags/$minor" \
-              --jq '.object.type + " " + .object.sha' 2> "$err"); then
+          if current=$(gh_api "repos/$REPO/git/ref/tags/$minor" \
+              --jq '.object.type + " " + .object.sha'); then
             read -r t s <<< "$current"
             current_commit=$(deref "$t" "$s")
-          elif grep -q "HTTP 404" "$err"; then
+          elif [ "$(cat "$gh_tmp/status")" = "404" ]; then
             echo "creating $minor at $COMMIT"
-            gh api -X POST "repos/$REPO/git/refs" \
-              -f ref="refs/tags/$minor" -f sha="$COMMIT" > /dev/null
+            if gh_api -X POST "repos/$REPO/git/refs" \
+                -f ref="refs/tags/$minor" -f sha="$COMMIT" > /dev/null; then
+              exit 0
+            fi
+            if [ "$(cat "$gh_tmp/status")" != "422" ]; then
+              exit 1
+            fi
+            # 422: the ref exists now (a lost response to an earlier attempt, or a
+            # concurrent creator). Accept it only if it points at this release.
+            out=$(gh_api "repos/$REPO/git/ref/tags/$minor" \
+              --jq '.object.type + " " + .object.sha')
+            read -r t s <<< "$out"
+            created=$(deref "$t" "$s")
+            if [ "$created" != "$COMMIT" ]; then
+              echo "::error::$minor appeared while creating it and points at $created, not $COMMIT; rerun this job"
+              exit 1
+            fi
+            echo "$minor already points at $COMMIT"
             exit 0
           else
-            cat "$err" >&2
             exit 1
           fi
 
@@ -360,6 +423,8 @@ jobs:
           fi
 
           # Highest vX.Y.Z (same minor) that points at the commit vX.Y is on now.
+          refs=$(gh_api --paginate "repos/$REPO/git/matching-refs/tags/$minor." \
+            --jq '.[] | [.ref, .object.type, .object.sha] | @tsv')
           current_patch=-1
           while IFS=$'\t' read -r ref t s; do
             name="${ref#refs/tags/}"
@@ -367,11 +432,11 @@ jobs:
               continue
             fi
             patch="${BASH_REMATCH[1]}"
-            if [ "$(deref "$t" "$s")" = "$current_commit" ] && [ "$patch" -gt "$current_patch" ]; then
+            ref_commit=$(deref "$t" "$s")
+            if [ "$ref_commit" = "$current_commit" ] && [ "$patch" -gt "$current_patch" ]; then
               current_patch="$patch"
             fi
-          done < <(gh api --paginate "repos/$REPO/git/matching-refs/tags/$minor." \
-            --jq '.[] | [.ref, .object.type, .object.sha] | @tsv')
+          done <<< "$refs"
 
           if [ "$current_patch" -lt 0 ]; then
             echo "::error::$minor points at $current_commit, which has no $minor.N tag; refusing to move it"
@@ -382,7 +447,7 @@ jobs:
             exit 0
           fi
           echo "moving $minor from $minor.$current_patch to $TAG ($COMMIT)"
-          gh api -X PATCH "repos/$REPO/git/refs/tags/$minor" \
+          gh_api -X PATCH "repos/$REPO/git/refs/tags/$minor" \
             -f sha="$COMMIT" -F force=true > /dev/null
 
   site:

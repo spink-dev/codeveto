@@ -402,7 +402,7 @@ MATRIX_IGNORES = {
         "*.pyc\n!important.pyc\n/anchored.txt\nsub/dironly/\nnested/*.md\n**/deepname\n"
         "foo\nlocal/\n!*.log\n"
     ),
-    "a/b/.gitignore": "﻿*.txt\r\n!keep.txt\r\n/x/\r\n!foo\r\ncrlf.dat\r\n",
+    "a/b/.gitignore": "\ufeff*.txt\r\n!keep.txt\r\n/x/\r\n!foo\r\ncrlf.dat\r\n",
     "we[ird]/.gitignore": "*.tmp\n/only.here\n",
     "st*r/.gitignore": "*.tmp\n",
 }

@@ -717,9 +717,11 @@ class _Ignore:
 
 
 _IGNORE_WORD = "codeveto-ignore"
+# Linear: the possessive [ \t]*+ keeps every blank, and after an empty rule the
+# "(?<=[ \t])--" branch stands for the blanks [ \t]+ could have taken back.
 _IGNORE = re.compile(
-    r"codeveto-ignore(?P<colon>:?)[ \t]*(?P<rule>[^\s]{0,200})"
-    r"(?:[ \t]+--(?:[ \t]+(?P<reason>[^\r\n]{0,500}))?)?"
+    r"codeveto-ignore(?P<colon>:?)[ \t]*+(?P<rule>[^\s]{0,200})"
+    r"(?:(?:[ \t]+|(?<=[ \t]))--(?:[ \t]+(?P<reason>[^\r\n]{0,500}))?)?"
 )
 
 

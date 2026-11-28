@@ -81,7 +81,8 @@ _URL = re.compile(
     r"|(?<![a-z0-9])www\."  # www. after anything but a letter or digit
     r"|(?<![a-z0-9])javascript:"
     r"|(?<![a-z0-9])(?:data|mailto|vbscript):\S"
-    r"|(?<![a-z0-9:/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+"  # protocol-relative //host.tld
+    # protocol-relative //host.tld; a dot only when a label follows, so no nested repeat
+    r"|(?<![a-z0-9:/])//[a-z0-9\-]+\.[a-z0-9\-](?:[a-z0-9\-]|\.(?=[a-z0-9\-]))*"
     r"|!\["  # Markdown image
     r"|\]\(\s*(?:[a-z][a-z0-9+.\-]{0,30}:|/|#|\.{1,2}/)"  # Markdown link to a URL or path
     r"|<\s*(?:a\s+href|img\s)",  # HTML link or image

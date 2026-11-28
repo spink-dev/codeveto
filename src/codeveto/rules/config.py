@@ -117,7 +117,7 @@ def parse_json(
 
     ``object_pairs_hook`` goes to :func:`json.loads`: it changes the value, never the error.
     """
-    body = text.removeprefix("﻿")
+    body = text.removeprefix("\ufeff")
     if jsonc:
         body = strip_jsonc(body)
     try:
@@ -154,7 +154,7 @@ def json_keys(text: str, *, jsonc: bool) -> Iterator[JsonKey]:
     level), so ``("compilerOptions",)`` is the path of ``strict`` in a
     tsconfig. Bounded: one regex pass, an explicit stack, depth capped.
     """
-    body = text.removeprefix("﻿")
+    body = text.removeprefix("\ufeff")
     offset = len(text) - len(body)
     if jsonc:
         body = strip_jsonc(body)
