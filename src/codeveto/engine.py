@@ -48,9 +48,11 @@ Order of work:
    total, or the review ``total_budget_s``, no further calls of it (or of any
    rule) are scheduled, the files left out become ``partial`` and an issue
    makes the review incomplete.
-6. Dedupe on ``(rule, path, side, line)``, effective severity (non-waivable
-   rules keep their metadata severity), config ignores
-   (``policy.ignore_reason``), inline ignores (SPEC 7.3), redaction of every
+6. Dedupe on ``(rule, path, side, line)``, severity as ``policy.severity``
+   returns it, config ignores (``policy.ignore_reason``; the policy alone
+   enforces the repository-config limits on non-waivable rules, SPEC 6.3),
+   inline ignores (SPEC 7.3: never for non-waivable rules or ``secrets/``,
+   ``agent/``, ``ci/``), redaction of every
    snippet, message and evidence with every secret any hit marked, stable
    fingerprints, then a cap of :data:`MAX_FINDINGS` keeping blocking findings
    first, and the verdict.
@@ -1225,13 +1227,10 @@ def review(
         if not policy.enabled(rule.meta):
             continue
         rules.append(rule)
-        severity = rule.meta.severity
-        if not rule.meta.non_waivable:
-            chosen = policy.severity(rule.meta)
-            if isinstance(chosen, Severity):
-                severity = chosen
-            else:
-                run.issue("policy", "policy returned an invalid severity", rule=rule.id)
+        severity = policy.severity(rule.meta)
+        if not isinstance(severity, Severity):
+            run.issue("policy", "policy returned an invalid severity", rule=rule.id)
+            severity = rule.meta.severity
         severities[rule.id] = severity
     run.build_files()
     run.run_files(rules)

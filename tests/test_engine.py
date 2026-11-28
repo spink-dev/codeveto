@@ -729,19 +729,35 @@ def test_disabled_and_opt_in_rules() -> None:
     assert off.findings == () and off.rules_enabled == 0
 
 
-def test_severity_overrides_spare_non_waivable_rules() -> None:
+def test_severity_comes_from_the_policy_for_every_rule() -> None:
     reg = Registry()
     word_rule(reg, "x", rule_id="demo/plain")
     word_rule(reg, "x", rule_id="secrets/private-key")
+    word_rule(reg, "x", rule_id="demo/as-shipped", severity="warning")
     policy = Policy(
-        severities=(("demo/plain", Severity.NOTE), ("secrets/private-key", Severity.NOTE))
+        severities=(("demo/plain", Severity.NOTE), ("secrets/private-key", Severity.WARNING))
     )
     result = run(cs(FileChange.from_texts("a.txt", None, "x\n")), reg, policy=policy)
     severities = {f.rule: (f.severity, f.blocking) for f in result.findings}
     assert severities == {
+        "demo/as-shipped": (Severity.WARNING, False),
         "demo/plain": (Severity.NOTE, False),
-        "secrets/private-key": (Severity.ERROR, True),
+        "secrets/private-key": (Severity.WARNING, False),
     }
+    assert result.verdict is Verdict.CLEAR
+
+
+def test_invalid_policy_severity_is_an_issue() -> None:
+    @dataclasses.dataclass(frozen=True)
+    class Odd(DefaultPolicy):
+        def severity(self, meta: RuleMeta) -> Severity:
+            return "error"  # type: ignore[return-value]
+
+    reg = Registry()
+    word_rule(reg, "x", rule_id="demo/plain", severity="warning")
+    result = run(cs(FileChange.from_texts("a.txt", None, "x\n")), reg, policy=Odd())
+    assert result.findings[0].severity is Severity.WARNING
+    assert [i.kind for i in result.issues] == ["policy"] and result.verdict is Verdict.INCOMPLETE
 
 
 def test_config_ignores_suppress_and_note_non_waivable_rules() -> None:
