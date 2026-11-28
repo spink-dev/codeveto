@@ -228,6 +228,8 @@ def _json_stream(text: str) -> bool:
 
 def _typescript_config(text: str) -> bool:
     """Strict JSON that fails but parses as JSONC with ``compilerOptions``: a tsconfig."""
+    if '"compilerOptions"' not in text:
+        return False  # skip the JSONC lexer on large data files
     value, error = parse_json(text, jsonc=True)
     return error is None and isinstance(value, dict) and "compilerOptions" in value
 
