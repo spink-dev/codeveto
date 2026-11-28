@@ -1,10 +1,12 @@
-"""``codeveto init github|forgejo [--repo PATH] [--force] [--hash HASH]``: write a CI workflow.
+"""``codeveto init github|forgejo [--repo PATH] [--force] [...]``: write a CI workflow.
 
 - ``github`` writes ``.github/workflows/codeveto.yml``: the SPEC 10.4 template
   (``pull_request_target`` and ``merge_group``, block-style concurrency,
   ``actions/checkout`` pinned by commit SHA). The CodeVeto action is pinned to
-  :data:`ACTION_SHA`, the commit of this version, when a release filled it in;
-  otherwise to the ``vX.Y`` minor tag with a comment to pin a commit SHA.
+  ``--action-sha`` or :data:`ACTION_SHA`, the commit of this version that the
+  release workflow writes into the built package (a commit cannot contain its
+  own SHA). Without either, ``init github`` refuses, unless ``--allow-tag``
+  asks for the movable ``vX.Y`` minor tag, which the file then says plainly.
 - ``forgejo`` writes ``.forgejo/workflows/codeveto.yml`` (SPEC 10.5): ``run:``
   steps only, installing exactly this version with ``--require-hashes``. The
   wheel hashes come from PyPI's JSON API for this version (HTTPS to
@@ -31,6 +33,7 @@ from collections.abc import Callable, Sequence
 from importlib import resources
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from codeveto import __version__
 from codeveto.cli import error_line
@@ -76,14 +79,28 @@ def _minor_tag(version: str) -> str:
     return f"v{major}.{minor}"
 
 
-def github_workflow(version: str = __version__, action_sha: str | None = None) -> str:
-    """The GitHub workflow text for ``version`` (pinned to ``action_sha`` when known)."""
-    if action_sha is not None and _OID.fullmatch(action_sha):
+def github_workflow(
+    version: str = __version__, action_sha: str | None = None, *, allow_tag: bool = False
+) -> str:
+    """The GitHub workflow text for ``version``, pinned to ``action_sha``.
+
+    Without a SHA it raises :class:`InitError`, unless ``allow_tag`` pins the
+    movable minor tag (with a comment saying it is one).
+    """
+    if action_sha is not None:
+        if not _OID.fullmatch(action_sha):
+            raise InitError("--action-sha must be a full 40-hex lowercase commit SHA")
         action = f"{ACTION_REPO}@{action_sha} # v{version}"
-    else:
+    elif allow_tag:
         action = (
             f"{ACTION_REPO}@{_minor_tag(version)} "
-            f"# pin a full commit SHA: the v{version} release commit"
+            "# a movable tag, not a pin: replace it with a release's full commit SHA"
+        )
+    else:
+        raise InitError(
+            f"this codeveto build does not know the commit of its release (v{version}); "
+            "pass --action-sha <full commit SHA of the release> to pin the action, "
+            f"or --allow-tag to use the movable {_minor_tag(version)} tag"
         )
     text = _template("github-codeveto.yml")
     return text.replace("@@CHECKOUT@@", CHECKOUT).replace("@@ACTION@@", action)
@@ -100,11 +117,26 @@ def forgejo_workflow(hashes: Sequence[str], version: str = __version__) -> str:
     return text.replace("@@VERSION@@", version).replace("@@REQUIREMENT@@", requirement)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None  # a redirect becomes an HTTPError: hashes come from pypi.org only
+
+
+def _on_pypi(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname == "pypi.org" and parts.port in (None, 443)
+
+
 def _fetch_pypi(url: str) -> bytes:
-    request = urllib.request.Request(  # noqa: S310 - fixed https://pypi.org URL
+    if not _on_pypi(url):
+        raise InitError("hashes are only ever taken from https://pypi.org")
+    request = urllib.request.Request(  # noqa: S310 - https://pypi.org only (checked)
         url, headers={"Accept": "application/json", "User-Agent": f"codeveto/{__version__}"}
     )
-    with urllib.request.urlopen(request, timeout=PYPI_TIMEOUT) as response:  # noqa: S310
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(request, timeout=PYPI_TIMEOUT) as response:
+        if not _on_pypi(response.geturl()):
+            raise InitError("PyPI's answer came from another host")
         return response.read(PYPI_MAX_BYTES + 1)  # type: ignore[no-any-return]
 
 
@@ -139,10 +171,14 @@ def pypi_wheel_hashes(
     files = data.get("urls") if isinstance(data, dict) else None
     if not isinstance(info, dict) or info.get("version") != version or not isinstance(files, list):
         raise InitError(f"PyPI's answer is not for codeveto {version}; {hint}")
+    if info.get("yanked") is True:
+        raise InitError(f"codeveto {version} was yanked from PyPI; use another release")
     hashes = []
     for entry in files:
         if not isinstance(entry, dict) or entry.get("packagetype") != "bdist_wheel":
             continue
+        if entry.get("yanked") is not False:
+            continue  # yanked (or of unknown status): never pinned
         digest = (entry.get("digests") or {}).get("sha256")
         if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
             hashes.append(f"sha256:{digest}")
@@ -197,7 +233,8 @@ def run(args: argparse.Namespace, *, fetch: Callable[[str], bytes] | None = None
         if (target.exists() or target.is_symlink()) and not args.force:
             raise InitError(f"{target} already exists; pass --force to overwrite it")
         if args.forge == "github":
-            text = github_workflow(action_sha=ACTION_SHA)
+            sha = getattr(args, "action_sha", None) or ACTION_SHA
+            text = github_workflow(action_sha=sha, allow_tag=getattr(args, "allow_tag", False))
         else:
             hashes = list(args.hash) if args.hash else pypi_wheel_hashes(fetch=fetch)
             text = forgejo_workflow(hashes)
@@ -209,9 +246,9 @@ def run(args: argparse.Namespace, *, fetch: Callable[[str], bytes] | None = None
         error_line(f"init: cannot write the workflow ({type(exc).__name__})")
         return 2
     print(f"wrote {target}")
-    if args.forge == "github" and ACTION_SHA is None:
+    if args.forge == "github" and not (getattr(args, "action_sha", None) or ACTION_SHA):
         print(
-            f"note: the action is pinned to the {_minor_tag(__version__)} tag; replace it "
+            f"note: the action uses the movable {_minor_tag(__version__)} tag; replace it "
             "with the release's full commit SHA."
         )
     print(_NEXT[args.forge])

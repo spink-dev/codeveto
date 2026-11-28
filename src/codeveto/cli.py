@@ -158,6 +158,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="forgejo: wheel hash to pin instead of asking PyPI (repeatable)",
     )
+    init.add_argument(
+        "--action-sha",
+        metavar="SHA",
+        help="github: full commit SHA of the CodeVeto release to pin the action to",
+    )
+    init.add_argument(
+        "--allow-tag",
+        action="store_true",
+        help="github: use the movable vX.Y tag when no release commit SHA is known",
+    )
 
     publish = sub.add_parser("publish", help="publish a report to a forge")
     publish.add_argument("forge", choices=("github", "forgejo"))

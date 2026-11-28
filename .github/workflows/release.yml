@@ -76,14 +76,44 @@ jobs:
           else
             echo "::warning::dry run: $TAG is not releasable yet (see the error above); continuing with build and test"
           fi
+      # A commit cannot contain its own SHA, so the released package learns it here:
+      # `codeveto init github` then pins the action to this release's commit.
+      - name: Write the release commit into codeveto.cli_init.ACTION_SHA
+        if: github.event_name == 'push'
+        env:
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$COMMIT" | grep -qxE '[0-9a-f]{40}'; then
+            echo "::error::the release commit is not a full SHA"
+            exit 1
+          fi
+          file=src/codeveto/cli_init.py
+          placeholder='ACTION_SHA: str | None = None'
+          if [ "$(grep -cxF "$placeholder" "$file")" -ne 1 ]; then
+            echo "::error::$file must contain the line '$placeholder' exactly once"
+            exit 1
+          fi
+          sed -i.orig "s/^ACTION_SHA: str | None = None\$/ACTION_SHA: str | None = \"$COMMIT\"/" "$file"
+          rm -f "$file.orig"
+          grep -qxF "ACTION_SHA: str | None = \"$COMMIT\"" "$file"
       - name: Build sdist and wheel
         run: uv build
       - name: Check distributions
         env:
+          EVENT_NAME: ${{ github.event_name }}
           VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
         run: |
           set -euo pipefail
           ls -l dist
+          if [ "$EVENT_NAME" = "push" ]; then
+            if ! unzip -p "dist/codeveto-${VERSION}-py3-none-any.whl" codeveto/cli_init.py \
+              | grep -qxF "ACTION_SHA: str | None = \"$COMMIT\""; then
+              echo "::error::the wheel does not pin init github to $COMMIT"
+              exit 1
+            fi
+          fi
           test -f "dist/codeveto-${VERSION}-py3-none-any.whl"
           test -f "dist/codeveto-${VERSION}.tar.gz"
           # uv build also writes dist/.gitignore; upload-artifact skips hidden files.
