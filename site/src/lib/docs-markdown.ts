@@ -131,7 +131,8 @@ function highlight(code: string, lang: string): string {
 
 function codeFigure(code: string, info: string): string {
   const lang = info.trim().split(/\s+/)[0]?.toLowerCase() || 'text';
-  const label = LANG_LABELS[lang] ?? lang;
+  // The info string is free text: escape it before it lands in markup or attributes.
+  const label = escapeHtml(Object.hasOwn(LANG_LABELS, lang) ? (LANG_LABELS[lang] as string) : lang);
   const text = code.replace(/\n$/, '');
   const body = highlight(text, lang);
   const isOutput = lang === 'output';
