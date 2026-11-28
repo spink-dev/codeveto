@@ -41,7 +41,20 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv sync --locked --python ${{ matrix.python }}
-      - run: uv run pytest
+      - name: Run the tests
+        shell: bash
+        # Failures are also written as annotations, which are readable without
+        # signing in to GitHub (raw job logs are not).
+        run: |
+          set -o pipefail
+          if ! uv run pytest -rfE 2>&1 | tee "$RUNNER_TEMP/pytest.log"; then
+            grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" | head -40 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              echo "::error title=pytest::${line}"
+            done
+            exit 1
+          fi
 
   site:
     runs-on: ubuntu-latest
