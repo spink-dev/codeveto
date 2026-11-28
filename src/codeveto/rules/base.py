@@ -60,10 +60,12 @@ RULE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 class Severity(StrEnum):
-    """Finding severity; compares by rank (``note < warning < error``).
+    """Finding severity; orders by rank (``note < warning < error``).
 
-    Comparison also accepts the plain strings ``"error"``, ``"warning"`` and
-    ``"note"``; any other string raises ``ValueError``.
+    ``<``, ``<=``, ``>`` and ``>=`` accept only other ``Severity`` values and
+    raise ``TypeError`` for anything else, plain strings included, so a lexical
+    string comparison can never pass for a rank comparison. Equality is the
+    string's: ``Severity.ERROR == "error"``.
     """
 
     ERROR = "error"
@@ -74,26 +76,26 @@ class Severity(StrEnum):
     def rank(self) -> int:
         return _SEVERITY_RANK[self.value]
 
-    def _rank_of(self, other: object) -> int | None:
-        if isinstance(other, str):
-            return Severity(other).rank
-        return None
+    def _rank_of(self, other: object, op: str) -> int:
+        # Raise rather than return NotImplemented: Severity is a str, so the
+        # fallback would be str's lexical comparison ("error" < "note").
+        if not isinstance(other, Severity):
+            raise TypeError(
+                f"'{op}' is only defined between Severity values, not with {type(other).__name__}"
+            )
+        return other.rank
 
     def __lt__(self, other: object) -> bool:
-        rank = self._rank_of(other)
-        return NotImplemented if rank is None else self.rank < rank
+        return self.rank < self._rank_of(other, "<")
 
     def __le__(self, other: object) -> bool:
-        rank = self._rank_of(other)
-        return NotImplemented if rank is None else self.rank <= rank
+        return self.rank <= self._rank_of(other, "<=")
 
     def __gt__(self, other: object) -> bool:
-        rank = self._rank_of(other)
-        return NotImplemented if rank is None else self.rank > rank
+        return self.rank > self._rank_of(other, ">")
 
     def __ge__(self, other: object) -> bool:
-        rank = self._rank_of(other)
-        return NotImplemented if rank is None else self.rank >= rank
+        return self.rank >= self._rank_of(other, ">=")
 
 
 _SEVERITY_RANK: dict[str, int] = {"note": 0, "warning": 1, "error": 2}

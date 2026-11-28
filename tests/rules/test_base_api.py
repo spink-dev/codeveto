@@ -5,7 +5,7 @@ import dataclasses
 import subprocess
 import sys
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -58,15 +58,44 @@ def test_severity_orders_by_rank() -> None:
     assert [s.rank for s in (Severity.NOTE, Severity.WARNING, Severity.ERROR)] == [0, 1, 2]
 
 
-def test_severity_compares_with_plain_strings_by_rank() -> None:
-    # Lexically "error" < "note"; by rank it is the other way round.
-    assert Severity.ERROR > "note"
-    assert Severity.WARNING >= "warning"
-    assert Severity("error") == "error"
-    with pytest.raises(ValueError):
-        _ = Severity.ERROR < "fatal"
+def test_severity_sorts_by_rank_not_lexically() -> None:
+    # Lexically "error" < "note" < "warning"; by rank it is note < warning < error.
+    values = [Severity.WARNING, Severity.ERROR, Severity.NOTE, Severity.ERROR]
+    assert sorted(values) == [Severity.NOTE, Severity.WARNING, Severity.ERROR, Severity.ERROR]
+    assert sorted(values, reverse=True)[0] is Severity.ERROR
+    assert min(values) is Severity.NOTE
+
+
+def test_severity_equals_its_string_value() -> None:
+    assert Severity.ERROR == "error"
+    assert "error" in {Severity.ERROR}
+    assert Severity("warning") is Severity.WARNING
+    assert Severity.NOTE != "error"
+    assert {Severity.ERROR: 1}["error"] == 1
+    assert hash(Severity.ERROR) == hash("error")
+
+
+@pytest.mark.parametrize("other", ["note", "error", "fatal", 3, None, 1.0])
+@pytest.mark.parametrize(
+    "op",
+    [
+        lambda a, b: a < b,
+        lambda a, b: a <= b,
+        lambda a, b: a > b,
+        lambda a, b: a >= b,
+    ],
+    ids=["lt", "le", "gt", "ge"],
+)
+def test_severity_ordering_rejects_non_severity(other: object, op: Callable[..., bool]) -> None:
     with pytest.raises(TypeError):
-        _ = Severity.ERROR < 3
+        op(Severity.ERROR, other)
+    with pytest.raises(TypeError):
+        op(other, Severity.ERROR)
+
+
+def test_severity_sort_with_plain_string_raises() -> None:
+    with pytest.raises(TypeError):
+        sorted([Severity.ERROR, "note"])  # type: ignore[list-item]
 
 
 def test_scope_values() -> None:
