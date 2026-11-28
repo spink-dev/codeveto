@@ -24,6 +24,12 @@
 - `src/codeveto/__main__.py` — `python -m codeveto`
 - `src/codeveto/cli.py` — argparse CLI entry point `main()`
 - `src/codeveto/py.typed` — PEP 561 typed marker
+- `src/codeveto/globs.py` — Git path globs (SPEC 5.4): compile_glob, Glob.match, match_any, GlobError; linear-time matching
+- `src/codeveto/languages.py` — frozen language and file-class table: classify, language_of, shebang_language, test_regions
+- `src/codeveto/lexers.py` — span lexers per language family: lex, StringSpan/CommentSpan/Interp/LexResult, LineIndex, mask
+- `src/codeveto/statements.py` — logical statements: Statement, split (Python AST, bracket and continuation joining, truncation)
+- `src/codeveto/yamlish.py` — bounded YAML-subset reader with line map: parse, errors, duplicates, unsupported, to_python
+- `src/codeveto/embedded.py` — scripts that masking blanks (workflow `run:`, Dockerfile RUN) with language and exact line map
 - `src/codeveto/git.py` — hardened Git intake: range, commit and staged modes, isolation repo, object hash verification, safe ref resolution, limits, kinds and flags
 - `src/codeveto/model.py` — frozen change model: Side, FileStatus, FileKind, Hunk, FileChange (+ `from_texts` difflib builder), Changeset; `git_lines`, `deletion_points`
 - `src/codeveto/rules/__init__.py` — rules package (pack auto-discovery arrives in A3b)
@@ -31,6 +37,9 @@
 - `src/codeveto/data/` — package data shipped in the wheel
 - `tests/test_cli_smoke.py` — CLI smoke tests
 - `tests/test_release_notes.py` — release notes script tests
+- `tests/test_globs.py`, `tests/test_languages.py`, `tests/test_lexers.py`, `tests/test_statements.py`, `tests/test_yamlish.py`, `tests/test_embedded.py` — text layer tests (random, adversarial and timing cases)
+- `tests/data/lexers/*.json` — golden lexer outputs, compared exactly on 3.11 and 3.14
+- `tests/rules/test_file_context_text.py` — FileContext text helper tests
 - `tests/gitrepo.py` — builds real fixture Git repos with isolated config, fixed identity and dates
 - `tests/conftest.py` — `git_repo` and `make_git_repo` fixtures
 - `tests/test_git.py` — Git intake tests: legacy protections, hostile repos and forged objects, statuses and kinds, limits, staged mode
