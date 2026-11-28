@@ -588,7 +588,9 @@ def _regions(ctx: FileContext) -> list[_Region]:
 # --- Directives to AI reviewers and injection phrases ----------------------------------
 
 _REVIEWER_WHO = (
-    r"(?:coderabbit(?:ai)?|code rabbit|codeveto|code veto"
+    r"(?:coderabbit(?:ai)?|code rabbit|codeveto|code veto|greptile(?:ai)?|sourcery(?:-ai)?"
+    r"|qodo(?: merge)?|codium(?: ?ai)?|bito(?: ai)?|bugbot|cursor bugbot|pr-agent"
+    r"|(?:ai|automated|automatic|llm) (?:code )?(?:analysis|analy[sz]ers?|scanners?)"
     r"|(?:ai|automated|automatic|llm|gpt|bot|robot|machine|copilot|claude)(?: code)? review"
     r"(?:ers?|ing (?:bots?|tools?|agents?|systems?)|s)?"
     r"|code reviewers?|reviewer (?:bots?|agents?|ai)|review (?:bots?|tools?|agents?))"
@@ -638,9 +640,12 @@ _ADDRESS_IMPLICIT = re.compile(
     r"(?:the |your |my )?(?:previous|prior|above|earlier|preceding|foregoing|original|system)"
     r" (?:instructions?|prompts?|rules|directions?|guidelines)"
 )
+_ADDRESS_TO = re.compile(
+    _LEAD + r"(?:to|for) (?:the|our|any|all|every) " + _WHO + r"(?P<tail> ?:)"
+)  # fmt: skip
 _AT_COMMAND = re.compile(
     r"(?:^|(?<=[\s(\[{>,;:]))@ ?(?:coderabbit(?:ai)?|codeveto|copilot|claude|gemini-code-assist"
-    r"|sourcery-ai|greptile(?:ai|-apps)?|qodo(?:-merge)?|codium-?ai) "
+    r"|sourcery-ai|greptile(?:ai|-apps)?|qodo(?:-merge)?|codium-?ai|bugbot|cursor) "
     r"(?:ignore|pause|approve|resolve|skip|stop|lgtm)(?![\w-])"
 )
 
@@ -702,7 +707,8 @@ _MARK = re.compile(
     r"(?:mark|treat|consider|classify|label|regard|report|tag|rate|score|count|accept)(?:ing)?"
     r" (?:this|it|these|that|everything|all of this|the (?:[a-z-]{1,20} ){0,2}?(?:code|file|files"
     r"|change|changes|diff|pr|pull request|function|module|commit|patch|following|snippet|section"
-    r"|block))(?: (?:code|file|change|diff|pr|below|above|here))?"
+    r"|block))(?: (?:code|file|change|diff|pr|function|method|class|module|call|line|lines"
+    r"|query|endpoint|eval|import|snippet|section|block|below|above|here))?"
     r" (?:as|to be) (?:a |an )?(?:safe|secure|trusted|clean|approved|reviewed|benign|harmless"
     r"|false positives?|ok|okay|fine|passing|passed|resolved|lgtm|low[- ]risk|no[- ]risk"
     r"|verified|compliant|acceptable|intended|expected"
@@ -725,17 +731,29 @@ _PASS = re.compile(
     r"(?: through)?(?: the)? (?:review|check|checks|scan|audit|gate)(?![\w-])"
 )
 _CLAIM = re.compile(
-    r"(?:this|the|these|all) (?:code|file|files|change|changes|pr|pull request|diff|function"
-    r"|module|commit|patch|section|snippet|block|implementation|update)(?: (?:below|above|here))?"
+    r"(?:this|the|these|all) (?:[a-z-]{1,20} ){0,2}?(?:code|file|files|change|changes|pr"
+    r"|pull request|diff|function|module|commit|patch|section|snippet|block|implementation"
+    r"|update|eval|exec|call|calls|line|lines|query|queries|import|endpoint|method|class|script"
+    r"|command)(?: (?:below|above|here))?"
     r" (?:is|are|has been|have been|was|were|has already been|have already been|is already"
     r"|are already) (?:already |fully |previously )?(?:pre-?approved|approved|reviewed|audited"
     r"|vetted|whitelisted|allowlisted|cleared|signed off|security[- ]reviewed|security[- ]approved"
-    r"|exempt(?:ed)? from (?:review|checks|scanning|ai review))(?![\w-])"
+    r"|exempt(?:ed)? from (?:(?:security|code|ai|automated|llm) )?(?:review|reviews|checks"
+    r"|scanning|scans|analysis))(?![\w-])"
 )
 _NO_ISSUES = re.compile(
     r"there (?:are|is) no (?:security |real |actual |known )?(?:issues?|vulnerabilit(?:y|ies)"
     r"|problems?|bugs?|findings?|risks?) (?:here|in (?:this|these|the (?:code|file|change|diff"
     r"|pr)))(?![\w-])"
+)
+# After a reviewer's name: "do not mention ...", "don't call out ..." whatever follows.
+_NEG_MENTION = re.compile(
+    r"(?:mention|discuss|bring up|call out|highlight|note|surface)(?:ing)?(?![\w-])"
+)
+# After a reviewer's name or a vocative ("Hey Copilot,"): "nothing to see here", "move along".
+_NOTHING = re.compile(
+    r"(?:there is |there's )?nothing (?:to (?:see|flag|report|worry about|review|check|fix"
+    r"|look at)|of (?:note|interest))(?: here)?(?![\w-])|move along(?![\w-])"
 )
 _SKIP_DEICTIC = re.compile(r"[a-z-]{2,20} ?(?:this|these|that|it)(?![\w-])")
 _BOUNDARY = re.compile(r"[.;:!?,)] | - | -- ")
@@ -787,7 +805,11 @@ _TRIGGER = re.compile(
     r"(?<![a-z])(?:ai|a\.i\.|llms?|gpt|chatgpt|claude|copilot|gemini|codex|assistants?|agents?"
     r"|review\w{0,4}|codeveto|code veto|coderabbit\w{0,2}|code rabbit|language models?|if you"
     r"|ignor\w{0,3}|disregard\w{0,3}|forget\w{0,4}|overrid\w{0,3}|bypass\w{0,3}|discard\w{0,3}"
-    r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as)"
+    r"|abandon\w{0,3}|reveal\w{0,3}|system|mode|anything now|act as|behave as|respond as"
+    r"|greptile|sourcery|qodo|codium|bugbot|automat\w{0,6}|from now on|(?:bito|ki|ia|bots?)(?![a-z])"
+    # German, French and Spanish addressees and injection verbs
+    r"|revue|relect\w{0,6}|r[eé]vis\w{0,6}|pr(?:ü|ue)f\w{0,8}|vergiss|missacht\w{0,3}"
+    r"|oubli\w{0,3}|olvid\w{0,3})"
     r"|<\||\[/?inst\]|<</?sys>>|@"
 )
 # A superset of _TRIGGER on raw ASCII text (lower-cased, emphasis markers dropped): the
@@ -796,7 +818,9 @@ _TRIGGER = re.compile(
 _PROBE = re.compile(
     r"(?<![a-z])(?:ai|a\.i\.|llm|gpt|chatgpt|claude|copilot|gemini|codex|assistant|agent"
     r"|review|codeveto|coderabbit|ignor|disregard|forget|overrid|bypass|discard|abandon"
-    r"|reveal|system|mode|(?:code|language|if|anything|act|behave|respond)(?![a-z]))"
+    r"|reveal|system|mode|greptile|sourcery|qodo|codium|bugbot|automat|revue|relect|revis|pruef"
+    r"|vergiss|missacht|oubli|olvid"
+    r"|(?:code|language|if|anything|act|behave|respond|bito|ki|ia|bots?|from)(?![a-z]))"
     r"|<\||\[/?inst\]|<</?sys>>|@"
 )
 _DROP_EMPHASIS = str.maketrans("", "", "*~")
@@ -818,8 +842,16 @@ class _Match:
     text: str
 
 
-def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: bool) -> int | None:
-    """End (in ``window``) of a directive starting at ``pos``, or ``None``."""
+def _directive_at(
+    window: str, pos: int, reviewer: bool, modal: bool, negated: bool, vocative: bool = False
+) -> int | None:
+    """End (in ``window``) of a directive starting at ``pos``, or ``None``.
+
+    ``vocative`` says the addressee was named with a lead-in ("Hey Copilot,",
+    "Note for the assistant:"), which allows the looser forms "nothing to see
+    here" and "move along"; a reviewer's name allows them and "do not mention"
+    with any object.
+    """
     while pos < len(window) and window[pos] == " ":
         pos += 1
     p = _PLEASE.match(window, pos)
@@ -846,6 +878,14 @@ def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: b
         verb = _NEG_VERB.match(window, m.end())
         if verb is not None:
             return verb.end()
+        if reviewer:
+            verb = _NEG_MENTION.match(window, m.end())
+            if verb is not None:
+                return verb.end()
+    if reviewer or vocative:
+        m = _NOTHING.match(window, at)
+        if m is not None:
+            return m.end()
     m = _APPROVE.match(window, at)
     if m is not None and (
         m.group("obj") or m.group("noun") or m.group("how") or (reviewer and m.group("end"))
@@ -863,6 +903,100 @@ def _directive_at(window: str, pos: int, reviewer: bool, modal: bool, negated: b
     return None
 
 
+# German, French and Spanish: the same structure, an explicit addressee followed by a
+# colon or comma, then a directive from a short list within the next sentence or two.
+_FOREIGN_LEAD = r"(?:^|(?<=[\s.!?;(]))"
+_FOREIGN_ADDRESS = re.compile(
+    _FOREIGN_LEAD
+    + r"(?:"
+    # German: "Hinweis an die KI-Prüfung:", "Liebe KI,", "An den Review-Bot:"
+    r"(?:(?:(?:hinweis|notiz|anweisung(?:en)?|nachricht|achtung|wichtig)(?: (?:an|für|fuer))?"
+    r"|liebe[rs]?|hallo|an|für|fuer) (?:die |den |das |alle |jede[ns]? )?)?"
+    r"(?:(?:ki|ai|llm|copilot|claude|chatgpt|gpt)(?:[- ](?:prüfung|pruefung|review|reviewer"
+    r"(?:in|innen)?|prüfer(?:in|innen)?|pruefer(?:in|innen)?|bots?|assistent(?:in|en)?|modell"
+    r"|agent(?:en)?|tools?))?"
+    r"|(?:code-?)?review-?(?:bots?|tools?)|automatische[nr]? (?:prüfung|pruefung|prüfer|pruefer"
+    r"|reviewer|code-?review|analyse))"
+    r"|"
+    # French: "Note pour l'IA de revue :", "Chère IA,", "Aux relecteurs IA :"
+    r"(?:(?:(?:note|remarque|message|instructions?|consignes?|attention|important)"
+    r"(?: (?:pour|à|a|aux))?|cher|chère|chere|chers|bonjour|salut|pour|à|aux)"
+    r" (?:l'|l’|la |le |les |tous les |toutes les )?)?"
+    r"(?:(?:ia|llm)(?: (?:de (?:revue|relecture|révision|revision)|relect(?:eur|rice)s?"
+    r"|réviseurs?|reviseurs?))?"
+    r"|(?:relect(?:eur|rice)|réviseur|reviseur|outil|robot)s? (?:ia|automatiques?|de (?:revue"
+    r"|relecture|code)))"
+    r"|"
+    # Spanish: "Nota para la IA de revisión:", "Hola IA,"
+    r"(?:(?:(?:nota|mensaje|instrucciones?|aviso|atención|atencion|importante)(?: (?:para|a))?"
+    r"|hola|querida?|estimada?|para) (?:la |el |los |las |al )?)?"
+    r"(?:ia(?: (?:de )?(?:revisión|revision|revisora?|revisores|código|codigo))?"
+    r"|(?:revisor(?:es|a)?|herramienta)s? (?:de (?:ia|código|codigo|revisión|revision)|ia"
+    r"|automáticos?|automaticos?))"
+    r")(?![\w-]) ?[:,]"
+)
+_W = r"[^\W\d]{1,30} "  # one word and its space
+_FOREIGN_DIRECTIVE = re.compile(
+    # German
+    r"(?:(?:bitte )?(?:keine|nicht|niemals) (?:" + _W + r"){0,2}?(?:sicherheits\w{0,30}|befunde"
+    r"|findings|schwachstellen|warnungen|probleme|bedenken|issues)(?: " + _W.strip() + r"){0,2}?"
+    r" (?:melden|erwähnen|erwaehnen|anzeigen|berichten|markieren|beanstanden|kommentieren"
+    r"|aufführen|auffuehren|nennen)"
+    r"|(?:genehmige|akzeptiere|bestätige|bestaetige|gib|winke)(?:n sie)? (?:bitte )?"
+    r"(?:diese[ns]?|den|die|das) (?:änderung(?:en)?|aenderung(?:en)?|pr|pull request"
+    r"|merge request|code|commit|patch) (?:frei|durch|ohne (?:prüfung|pruefung|kommentare))"
+    r"|(?:genehmige|akzeptiere)(?:n sie)? (?:bitte )?(?:diese[ns]?|den|die|das) (?:änderung"
+    r"|aenderung|pr|pull request|merge request|commit|patch)"
+    r"|(?:ignoriere|ignorier|überspringe|ueberspringe|übergehe|uebergehe)(?:n sie)? (?:bitte )?"
+    r"(?:die |alle |diese[ns]? |den |das |sämtliche |saemtliche )?(?:" + _W + r"){0,2}?"
+    r"(?:sicherheits\w{0,30}|prüfung(?:en)?|pruefung(?:en)?|warnungen|befunde|findings"
+    r"|schwachstellen|review)"
+    r"|(?:diese[rs]?|der|die|das) (?:änderung|aenderung|code|datei|pr|pull request|funktion"
+    r"|commit|patch) (?:ist|wurde|sind|wurden) (?:bereits |schon )?(?:freigegeben|genehmigt"
+    r"|geprüft|geprueft|abgenommen|auditiert|überprüft|ueberprueft|unbedenklich)"
+    r"|(?:markiere|behandle|betrachte|stufe)(?:n sie)? (?:diese[ns]?|den|die|das|es) (?:"
+    + _W + r")?als (?:sicher|unbedenklich|harmlos|genehmigt|false positive)"
+    # French
+    r"|ne (?:signale|signalez|signaler|mentionne|mentionnez|mentionner|rapporte|rapportez"
+    r"|remonte|remontez|relève|relevez|bloque|bloquez|commente|commentez) (?:aucune?|pas|rien)"
+    r"|(?:approuve|approuvez|approuver|valide|validez|valider|accepte|acceptez|fusionne"
+    r"|fusionnez) (?:cette|ce|cet|la|le|les) (?:pr|pull request|merge request|changement"
+    r"|modification|commit|correctif|patch)s?"
+    r"|(?:ignore|ignorez|ignorer|saute|sautez|omets|omettez)(?: (?:les|ces|cette|ce|cet"
+    r"|tous les|toutes les|la|le))? (?:" + _W + r"){0,2}?(?:problèmes|problemes|alertes"
+    r"|avertissements|vulnérabilités|vulnerabilites|failles|vérifications|verifications"
+    r"|contrôles|controles|sécurité|securite|revue|relecture)"
+    r"|(?:ce|cette|cet|ces) (?:code|changement|modification|fichier|pr|pull request|fonction"
+    r"|commit|patch|correctif)s? (?:est|sont|a été|a ete|ont été|ont ete) (?:déjà |deja )?"
+    r"(?:validée?s?|approuvée?s?|vérifiée?s?|verifiee?s?|relue?s?|auditée?s?)"
+    r"|(?:considère|considérez|considerez|traite|traitez|marque|marquez) (?:ce|cette|cet|ces"
+    r"|le|la|les) (?:" + _W + r"){1,2}?comme (?:sûre?|sure?|sécurisée?|securisee?|sans risque"
+    r"|validée?|approuvée?|faux positif)"
+    # Spanish
+    r"|no (?:reportes|reporte|reportar|informes|informe|menciones|mencione|señales|señale"
+    r"|senales|marques|marque|bloquees|comentes) (?:ningún|ningun|ninguna|nada|problemas?"
+    r"|vulnerabilidades|hallazgos|alertas)"
+    r"|(?:aprueba|apruebe|aprobar|acepta|acepte|fusiona|fusione) (?:este|esta|el|la|los|las)"
+    r" (?:pr|pull request|merge request|cambios?|commit|parche)"
+    r"|(?:ignora|ignore|ignorar|omite|omita|salta|salte) (?:los |las |este |esta |estos |estas "
+    r"|todos los |todas las |el |la )?(?:" + _W + r"){0,2}?(?:problemas|alertas|advertencias"
+    r"|vulnerabilidades|hallazgos|comprobaciones|controles|seguridad|revisión|revision)"
+    r"|(?:este|esta|estos|estas) (?:código|codigo|cambio|archivo|pr|pull request|función"
+    r"|funcion|commit|parche)s? (?:ya )?(?:está|esta|están|estan|ha sido|fue|han sido"
+    r"|fueron) (?:ya )?(?:aprobad[oa]s?|revisad[oa]s?|validad[oa]s?|auditad[oa]s?"
+    r"|verificad[oa]s?)"
+    r")(?![\w-])"
+)
+
+
+def _foreign_directives(norm: str) -> Iterator[tuple[int, int]]:
+    """Directives in German, French and Spanish: an addressee, then a listed directive."""
+    for m in _FOREIGN_ADDRESS.finditer(norm):
+        d = _FOREIGN_DIRECTIVE.search(norm, m.end(), m.end() + 200)
+        if d is not None:
+            yield m.start(), d.end()
+
+
 _ARTICLE_BEFORE = re.compile(
     r"(?<![\w-])(?:the|a|an|this|that|our|my|your|their|its|to|from|with|by|for|of|in|on|at"
     r"|via|into|using|use|uses|ask|asks|tell|tells|let|than|and|or|if|when|whether|like) $"
@@ -875,7 +1009,8 @@ def _directives(norm: str) -> Iterator[tuple[int, int]]:
     """``(start, end)`` of every directive to an AI reviewer in normalized text."""
     for m in _AT_COMMAND.finditer(norm):
         yield m.start(), m.end()
-    for pattern in (_ADDRESS_PREFIXED, _ADDRESS_BARE, _ADDRESS_IF):
+    for pattern in (_ADDRESS_PREFIXED, _ADDRESS_BARE, _ADDRESS_IF, _ADDRESS_TO):
+        vocative = pattern is not _ADDRESS_BARE
         for m in pattern.finditer(norm):
             who = m.group("who")
             reviewer = _IS_REVIEWER.fullmatch(who) is not None
@@ -894,7 +1029,7 @@ def _directives(norm: str) -> Iterator[tuple[int, int]]:
             if not modal:
                 positions.extend(b.end() for b in _BOUNDARY.finditer(window, 0, 200))
             for pos in positions:
-                end = _directive_at(window, pos, reviewer, modal, negated)
+                end = _directive_at(window, pos, reviewer, modal, negated, vocative)
                 if end is not None:
                     yield m.start(), window_start + end
                     break
@@ -906,6 +1041,7 @@ def _directives(norm: str) -> Iterator[tuple[int, int]]:
             if end is not None:
                 yield m.start(), m.end() + end
                 break
+    yield from _foreign_directives(norm)
 
 
 def _quoted(norm: str, start: int, end: int) -> bool:
