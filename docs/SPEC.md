@@ -138,6 +138,8 @@ A frozen table (written in A3, before any pack) maps path patterns, extensions a
 | `generated` / `vendored` / `minified` | built-in path patterns only (`vendor/`, `third_party/`, `node_modules/`, `dist/`, `*.min.js`, `*_pb2.py`, `*.pb.go`) plus trusted config | hygiene and language bug-pattern rules |
 | `agent-config` | AGENTS.md, CLAUDE.md, GEMINI.md, `.github/copilot-instructions.md`, `.cursorrules`, `.cursor/rules/**`, `.windsurfrules`, `.clinerules`, `.mcp.json`, `.claude/**`, `.codex/**`, `.vscode/settings.json`, `.vscode/tasks.json`, `.devcontainer/**` | — |
 
+A file has exactly one class, chosen in this order: `agent-config`, `workflow`, `lockfile`, `manifest`, `generated`/`vendored`/`minified`, `test`, `docs`, then the default: `source` for code languages, `config` for yaml, json, jsonc and toml, `text` for everything else. `.vue` and `.svelte` files take the language of their `<script>` block (`javascript` or `typescript`); markup outside script blocks is masked.
+
 secrets, security, agent, ci and deps always run on every text file regardless of class. In-file markers (`@generated`, `DO NOT EDIT`) and `.gitattributes` never change the class; adding such a marker raises `hygiene/generated-file-edited` and every rule still runs. Paths are Git POSIX strings; globs are case-sensitive with `*` stopping at `/` and `**` spanning directories (own implementation, not `fnmatch`).
 
 ### 5.5 Lexers (`lexers.py`)
