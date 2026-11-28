@@ -41,6 +41,13 @@ from codeveto.rules.base import Registry, RuleMeta, Severity
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks and FIFOs")
 
+# Tests that load a real user config pass a temporary (native) path, and a
+# Windows path is no absolute POSIX path, nor the reverse: they use the platform
+# and variables of the system they run on (user_config_path covers the rest).
+NATIVE = "win32" if os.name == "nt" else "linux"
+CONFIG_HOME = "APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"
+HOME = "USERPROFILE" if os.name == "nt" else "HOME"
+
 
 # --- fixtures ------------------------------------------------------------------
 
@@ -971,6 +978,7 @@ def write_user_config(base: Path, text: str) -> Path:
     return path
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a Windows path is no absolute XDG_CONFIG_HOME")
 def test_user_config_from_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     path = write_user_config(tmp_path / "xdg", 'fail_on = "never"\n')
     monkeypatch.setattr(sys, "platform", "linux")
@@ -998,19 +1006,19 @@ def test_user_config_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
 
 def test_user_config_fallback_home(tmp_path: Path) -> None:
     write_user_config(tmp_path / "home" / ".config", 'fail_on = "warning"\n')
-    cfg = load_config(REG, environ={"HOME": str(tmp_path / "home")}, platform="linux")
+    cfg = load_config(REG, environ={HOME: str(tmp_path / "home")}, platform=NATIVE)
     assert cfg.fail_on == "warning"
 
 
 def test_user_config_missing_is_fine_but_broken_is_not(tmp_path: Path) -> None:
-    environ = {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}
-    assert load_config(REG, environ=environ, platform="linux").layers == ()
+    environ = {CONFIG_HOME: str(tmp_path / "xdg")}
+    assert load_config(REG, environ=environ, platform=NATIVE).layers == ()
     (tmp_path / "xdg" / "codeveto" / "config.toml").mkdir(parents=True)
     with pytest.raises(ConfigError, match=r"^user config \(.*\): not a regular file$"):
-        load_config(REG, environ=environ, platform="linux")
+        load_config(REG, environ=environ, platform=NATIVE)
     write_user_config(tmp_path / "bad", "[rules]\nenable = 3\n")
     with pytest.raises(ConfigError, match=r"rules\.enable: must be an array"):
-        load_config(REG, environ={"XDG_CONFIG_HOME": str(tmp_path / "bad")}, platform="linux")
+        load_config(REG, environ={CONFIG_HOME: str(tmp_path / "bad")}, platform=NATIVE)
 
 
 @posix_only
@@ -1631,8 +1639,8 @@ def test_local_config_inside_repository(
     write_user_config(repo.path / ".config", 'fail_on = "never"\n')
     refused = "lies inside the reviewed repository"
     for environ, platform in (
-        ({"HOME": str(repo.path)}, "darwin"),
-        ({"XDG_CONFIG_HOME": str(repo.path / ".config")}, "linux"),
+        ({HOME: str(repo.path)}, NATIVE),
+        ({CONFIG_HOME: str(repo.path / ".config")}, NATIVE),
     ):
         with pytest.raises(ConfigError, match=refused):
             load_config(REG, repo=repo.path, anchor=base, environ=environ, platform=platform)
@@ -1658,13 +1666,31 @@ def test_local_config_inside_repository(
         REG,
         repo=repo.path,
         anchor=base,
-        environ={"HOME": str(repo.path / "nowhere")},
-        platform="linux",
+        environ={HOME: str(repo.path / "nowhere")},
+        platform=NATIVE,
         config_file=outside,
     )
     assert cfg.fail_on == "note"
     # Without a repository there is nothing to guard.
     assert load_config(REG, user_config=inside).fail_on == "never"
+
+
+def test_local_config_spelled_differently_inside_repository(
+    make_git_repo: Callable[..., GitRepo],
+) -> None:
+    """Files, not spellings, are compared: case variants (Windows, macOS) and ``..`` too."""
+    repo = make_git_repo("CaseRepo")
+    base = repo.commit_files({"sub/f": "x\n"})
+    (repo.path / "ci.toml").write_text('fail_on = "never"\n', encoding="utf-8")
+    variants = [repo.path / "sub" / ".." / "ci.toml"]
+    upper = repo.path.parent / "CASEREPO" / "CI.TOML"
+    if upper.is_file():  # case-insensitive file system
+        variants.append(upper)
+    for path in variants:
+        with pytest.raises(ConfigError, match="lies inside the reviewed repository"):
+            load_config(REG, repo=repo.path, anchor=base, user_config=path)
+        with pytest.raises(ConfigError, match="lies inside the reviewed repository"):
+            load_config(REG, repo=repo.path, anchor=base, user_config=False, config_file=path)
 
 
 @posix_only
@@ -1700,6 +1726,6 @@ def test_enclosing_repository_is_not_the_reviewed_one(
     nested = GitRepo(home.path / "projects" / "r", tmp_path / "nested-home")
     base = nested.commit_files({"f": "x\n"})
     cfg = load_config(
-        REG, repo=nested.path, anchor=base, environ={"HOME": str(home.path)}, platform="linux"
+        REG, repo=nested.path, anchor=base, environ={HOME: str(home.path)}, platform=NATIVE
     )
     assert cfg.fail_on == "warning"
