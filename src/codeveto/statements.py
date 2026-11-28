@@ -193,10 +193,18 @@ def _lines(
     pipes: bool = False,
     skip_blank_continuations: bool = False,
 ) -> None:
+    """Physical lines of ``flat``, joined where the statement goes on.
+
+    Every character is visited a bounded number of times: the last
+    non-blank character of the statement is tracked while walking forward,
+    so a long run of blank lines after an escape costs linear time.
+    """
     n = len(flat)
     start = 0
     depth = 0
     i = 0
+    last_sig = -1  # last non-blank index of the current statement
+    esc_parity: tuple[int, bool] = (-1, False)
     while i < n:
         nl = flat.find("\n", i)
         if nl < 0:
@@ -207,48 +215,50 @@ def _lines(
                     depth += 1
                 elif c in ")]}" and depth:
                     depth -= 1
+        k = nl - 1
+        while k >= i and flat[k] in _BLANK:
+            k -= 1
+        line_sig = k if k >= i else -1
+        if line_sig >= 0:
+            last_sig = line_sig
         if nl >= n:
             break
         join = nl in joins or (brackets and depth > 0)
         if not join and shell_esc is not None:
-            join = _shell_continues(
-                flat, start, nl, shell_esc, pipes=pipes, skip_blank=skip_blank_continuations
-            )
+            if skip_blank_continuations:
+                # Dockerfile: whitespace may follow the escape, and blank and
+                # comment lines inside a continuation are skipped.
+                k = last_sig if last_sig >= start else -1
+            else:
+                k = nl - 1
+                if k >= i and flat[k] == "\r":
+                    k -= 1
+                if k < i:
+                    k = -1
+            if k >= 0 and flat[k] == shell_esc:
+                if esc_parity[0] != k:
+                    esc_parity = (k, _odd_run(flat, k, start, shell_esc))
+                join = esc_parity[1]
+            elif pipes and line_sig >= 0:
+                c = flat[line_sig]
+                join = c == "|" or (c == "&" and line_sig > i and flat[line_sig - 1] == "&")
         if not join:
             b.add(start, nl)
             start = nl + 1
+            last_sig = -1
         i = nl + 1
     b.add(start, n)
 
 
-def _shell_continues(
-    flat: str, start: int, nl: int, esc: str, *, pipes: bool, skip_blank: bool
-) -> bool:
-    """Does the statement go on past the line break at ``nl``?"""
-    k = nl - 1
-    if k >= start and flat[k] == "\r":
-        k -= 1
-    if skip_blank:
-        # Dockerfile: whitespace may follow the escape, and blank and comment
-        # lines inside a continuation are skipped.
-        while k >= start and flat[k] in _WS:
-            k -= 1
-    if k < start:
-        return False
-    if flat[k] == esc:
-        run = 0
-        while k - run >= start and flat[k - run] == esc:
-            run += 1
-        return run % 2 == 1
-    if not pipes:
-        return False
-    while k >= start and flat[k] in " \t":
-        k -= 1
-    if k < start:
-        return False
-    if flat[k] == "|":
-        return True
-    return flat[k] == "&" and k > start and flat[k - 1] == "&"
+_BLANK = " \t\r\f\v"
+
+
+def _odd_run(flat: str, k: int, floor: int, esc: str) -> bool:
+    """Is the escape at ``k`` the last of an odd run (so not itself escaped)?"""
+    run = 0
+    while k - run >= floor and flat[k - run] == esc:
+        run += 1
+    return run % 2 == 1
 
 
 def _sql(b: _Builder, flat: str) -> None:
@@ -300,6 +310,7 @@ _BLOCK_KEYWORDS = {
             "async",
             "macro_rules",
             "where",
+            "move",
         }
     ),
 }
@@ -338,11 +349,11 @@ def _go_header(flat: str, start: int, stop: int) -> bool:
     return m is not None and m.group() in _GO_HEADERS
 
 
-def _block_brace(flat: str, i: int, floor: int, language: str, leading: _Leading) -> bool:
-    """Does the ``{`` at ``i`` open a block (rather than an object or struct literal)?"""
-    k = i - 1
-    while k >= floor and flat[k] in _WS:
-        k -= 1
+def _block_brace(flat: str, i: int, k: int, floor: int, language: str, leading: _Leading) -> bool:
+    """Does the ``{`` at ``i`` open a block (rather than an object or struct literal)?
+
+    ``k`` is the last non-blank index before it in the statement (or ``-1``).
+    """
     if k < floor:
         return True
     c = flat[k]
@@ -350,7 +361,14 @@ def _block_brace(flat: str, i: int, floor: int, language: str, leading: _Leading
         return True
     if c == ">" and k > floor and flat[k - 1] == "=":
         return True
-    if language in _BLOCK_KEYWORDS and (_is_word(c) or c == ">"):
+    if language in _BLOCK_KEYWORDS:
+        # Go and Rust: a statement led by a block keyword opens a block
+        # ("for i := 0; i < n; i++ {", "if v[0] {"), unless the brace sits
+        # where a value goes; otherwise "Name{" is a struct literal.
+        if c in "=,(:":
+            return False
+        if language == "rust" and c == "|":
+            return True  # a closure body: |x| { ... }
         return leading(floor, i)
     if _is_word(c):
         s = k
@@ -369,6 +387,8 @@ def _c_family(b: _Builder, flat: str, language: str) -> None:
     leading = _Leading(flat, language)
     scopes: list[list[str]] = [[]]
     start: int | None = None
+    last_sig = -1  # last non-blank index of the current statement
+    next_sig = -1  # first non-blank index after the latest line break looked at
     i = 0
     while i < n:
         c = flat[i]
@@ -377,6 +397,7 @@ def _c_family(b: _Builder, flat: str, language: str) -> None:
                 i += 1
                 continue
             start = i
+            last_sig = -1
         cur = scopes[-1]
         if c in "([":
             cur.append(c)
@@ -384,7 +405,7 @@ def _c_family(b: _Builder, flat: str, language: str) -> None:
             if cur:
                 cur.pop()
         elif c == "{":
-            if _block_brace(flat, i, start, language, leading):
+            if _block_brace(flat, i, last_sig, start, language, leading):
                 b.add(start, i + 1)
                 start = None
                 scopes.append([])
@@ -405,32 +426,45 @@ def _c_family(b: _Builder, flat: str, language: str) -> None:
                     start = None
                 else:
                     start = i
+                    last_sig = i
+                i += 1
+                continue
         elif c == ";" and not cur and not (language == "go" and _go_header(flat, start, i)):
             b.add(start, i + 1)
             start = None
-        elif c == "\n" and not cur and asi and not _continues(flat, start, i):
-            b.add(start, i)
-            start = None
+            i += 1
+            continue
+        elif c == "\n" and not cur and asi:
+            if next_sig <= i:
+                j = i + 1
+                while j < n and flat[j] in _WS:
+                    j += 1
+                next_sig = j
+            if not _continues(flat, start, last_sig, next_sig):
+                b.add(start, i)
+                start = None
+                i += 1
+                continue
+        if c not in _WS:
+            last_sig = i
         i += 1
     if start is not None:
         b.add(start, n)
 
 
-def _continues(flat: str, start: int, nl: int) -> bool:
-    k = nl - 1
-    while k >= start and flat[k] in " \t\r\f\v":
-        k -= 1
+def _continues(flat: str, start: int, k: int, j: int) -> bool:
+    """Does the statement go on past a line break?
+
+    ``k`` is its last non-blank index (or ``-1``); ``j`` is the first
+    non-blank index after the break.
+    """
     if k < start:
         return False
     c = flat[k]
     if c in _LINE_END_OPS:
         # An operator at the end of the line continues it, except x++ / x--.
         return not (c in "+-" and k > start and flat[k - 1] == c)
-    j = nl + 1
-    n = len(flat)
-    while j < n and flat[j] in _WS:
-        j += 1
-    if j >= n:
+    if j >= len(flat):
         return False
     nxt = flat[j]
     if nxt == "." and not flat.startswith("...", j):
@@ -452,7 +486,11 @@ class _PyOffsets:
 
     def at(self, line: int, col: int) -> int:
         base = self.index.line_start(line)
+        if line == 1 and self.text.startswith("\ufeff"):
+            base += 1  # the AST was parsed without the byte order mark
         row = self.lines[line - 1]
+        if line == 1:
+            row = row.removeprefix("\ufeff")
         ascii_row = self.cache.get(line)
         if ascii_row is None:
             ascii_row = row.isascii()
@@ -535,6 +573,8 @@ def split(
         return ()
     index = LineIndex(text)
     flat = _flat(lexers.code_only(text, result), result)
+    if text.startswith("\ufeff"):
+        flat = " " + flat[1:]  # a byte order mark is whitespace, never statement text
     b = _Builder(text, masked, flat, index)
     fam = lexers.family(language, path)
     if language == "python" and fam == "python":
@@ -554,7 +594,6 @@ def split(
             flat,
             joins=_joining_newlines(text, result),
             shell_esc=lexers.docker_escape(text),
-            pipes=True,
             skip_blank_continuations=True,
         )
     elif fam == "yaml":

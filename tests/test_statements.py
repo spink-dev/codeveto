@@ -14,7 +14,7 @@ def stmts(language: str, text: str, path: str | None = None) -> list[Statement]:
     tree = None
     if language == "python":
         try:
-            tree = ast.parse(text)
+            tree = ast.parse(text.removeprefix("\ufeff"))
         except SyntaxError:
             tree = None
     return list(split(text, language, result, mask(text, result), python_ast=tree, path=path))
@@ -399,6 +399,82 @@ def test_empty_text_has_no_statements() -> None:
     ],
 )
 def test_statements_are_linear(language: str, text: str) -> None:
+    started = time.perf_counter()
+    stmts(language, text)
+    assert time.perf_counter() - started < 5.0
+
+
+def test_go_and_rust_keyword_statements_open_blocks() -> None:
+    go = (
+        "func f() {\n\tfor i := 0; i < n; i++ {\n\t\ta()\n\t}\n"
+        "\tif v[0] {\n\t\tc()\n\t}\n\tx := T{a: 1}\n}\n"
+    )
+    assert texts("go", go) == [
+        (1, 1, "func f() {"),
+        (2, 2, "for i := 0; i < n; i++ {"),
+        (3, 3, "a()"),
+        (4, 4, "}"),
+        (5, 5, "if v[0] {"),
+        (6, 6, "c()"),
+        (7, 7, "}"),
+        (8, 8, "x := T{a: 1}"),
+        (9, 9, "}"),
+    ]
+    rust = (
+        "fn f() {\n    if v[0] {\n        a();\n    }\n    let s = S { a: 1 };\n"
+        "    let g = |x| {\n        x\n    };\n}\n"
+    )
+    assert texts("rust", rust) == [
+        (1, 1, "fn f() {"),
+        (2, 2, "if v[0] {"),
+        (3, 3, "a();"),
+        (4, 4, "}"),
+        (5, 5, "let s = S { a: 1 };"),
+        (6, 6, "let g = |x| {"),
+        (7, 7, "x"),
+        (8, 8, "};"),
+        (9, 9, "}"),
+    ]
+
+
+def test_dockerfile_trailing_pipe_does_not_continue() -> None:
+    assert texts("dockerfile", "RUN a |\nRUN b\n") == [(1, 1, "RUN a |"), (2, 2, "RUN b")]
+
+
+def test_python_byte_order_mark_keeps_columns() -> None:
+    text = "﻿x = 1; y = 2\nz = 3\n"
+    assert texts("python", text) == [(1, 1, "x = 1"), (1, 1, "y = 2"), (2, 2, "z = 3")]
+
+
+_BIG = 300_000
+
+
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("dockerfile", "FROM x\nRUN a \\\n" + "\n" * _BIG),
+        ("dockerfile", "RUN a " + "\\" * 1000 + "\n" + "\n" * _BIG),
+        ("dockerfile", "RUN a \\\n" + "  # c\n" * (_BIG // 6) + "  b\n"),
+        ("javascript", "a" + "\n" * _BIG + ".b\n"),
+        ("javascript", "x =\n" + "\n" * _BIG + "1"),
+        ("javascript", "x =\n" + "// c\n" * (_BIG // 5) + "1"),
+        ("typescript", "a\n" + "/* c */\n" * (_BIG // 8) + "?.b\n"),
+        ("go", "x :=\n" + "\n" * _BIG + "1\n"),
+        ("kotlin", "val x =\n" + "\n" * _BIG + "1\n"),
+        ("rust", "let x = 1\n" + "\n" * _BIG + ";\n"),
+        ("java", "int x =\n" + "// c\n" * (_BIG // 5) + "1;\n"),
+        ("shell", "a \\\n" * (_BIG // 4)),
+        ("shell", "a |\n" + "\n" * _BIG + "b\n"),
+        ("python", "x = (\n" + "\n" * _BIG + ")\n"),
+        ("python", "x = 1 \\\n" * (_BIG // 8) + "+ 1\n"),
+        ("yaml", "a: |\n" + "  x\n" * (_BIG // 4)),
+        ("toml", "a = [\n" + "# c\n" * (_BIG // 4) + "]\n"),
+        ("sql", "SELECT 1\n" + "-- c\n" * (_BIG // 5) + ";\n"),
+    ],
+)
+def test_statements_stay_linear_on_blank_lines_comments_and_continuations(
+    language: str, text: str
+) -> None:
     started = time.perf_counter()
     stmts(language, text)
     assert time.perf_counter() - started < 5.0
