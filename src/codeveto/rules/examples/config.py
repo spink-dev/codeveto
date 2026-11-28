@@ -54,6 +54,12 @@ EXAMPLES = {
             '{\n  // Shared by every package.\n  "compilerOptions": {\n    "strict": true,\n  },\n}\n',
             note="A TypeScript config under another name: TypeScript reads it as JSONC.",
         ),
+        good(
+            "src/Catalog.API/appsettings.Development.json",
+            '{\n  // Local database\n  "ConnectionStrings": {\n'
+            '    "CatalogDb": "Host=localhost;Database=catalog",\n  },\n}\n',
+            note="ASP.NET Core reads appsettings*.json (and bundleconfig.json) as JSON with comments.",
+        ),
         bad(
             "events/run.json",
             '{"action": "start"}\n{"action": "pass"}  // expect\n',

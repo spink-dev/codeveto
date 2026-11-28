@@ -58,6 +58,18 @@ def test_eslintrc_json_may_hold_comments() -> None:
     assert _hits(".eslintrc.json", '{\n  // c\n  "rules": {},\n}\n') == []
 
 
+def test_dotnet_and_markdownlint_json_may_hold_comments() -> None:
+    text = '{\n  // c\n  "a": 1,\n}\n'
+    for path in (
+        "src/Api/appsettings.json",
+        "src/Api/appsettings.Production.json",
+        "src/Web/bundleconfig.json",
+        ".markdownlint.json",
+    ):
+        assert _hits(path, text) == [], path
+    assert _hits("src/Api/mysettings.json", text) == [("config/invalid-json", 2)]
+
+
 def test_duplicates_nested_and_in_arrays() -> None:
     text = '[{"a": 1, "b": {"a": 2}}, {"a": 3, "a": 4}]'
     dups = [(a.key, a.line, b.line, b.path) for a, b in json_duplicates(text, jsonc=False)]
