@@ -230,3 +230,46 @@ def test_git_hooks_paths() -> None:
     assert ci.is_hook_path("tools/.githooks/commit-msg")
     assert ci.is_hook_path("lefthook.yml")
     assert not ci.is_hook_path("src/husky/main.py")
+
+
+def _checkout_findings(text: str) -> list[tuple[int | None, str]]:
+    result = _added(text)
+    return [(f.line, f.severity) for f in result.findings if f.rule == "ci/untrusted-checkout"]
+
+
+def test_issue_comment_git_fetch_of_the_pull_ref() -> None:
+    text = (
+        "on: issue_comment\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: |\n"
+        "          git fetch origin pull/${{ github.event.issue.number }}/head:pr\n"
+        "          git checkout pr\n"
+        "          npm ci\n"
+    )
+    assert _checkout_findings(text) == [(7, "error")]
+
+
+def test_issue_comment_head_checkout_without_execution_is_a_warning() -> None:
+    text = (
+        "on: issue_comment\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: gh pr checkout ${{ github.event.issue.number }}\n"
+        "        env:\n          GH_TOKEN: ${{ github.token }}\n"
+    )
+    assert _checkout_findings(text) == [(6, "warning")]
+
+
+def test_issue_comment_same_repository_guard() -> None:
+    text = (
+        "on: issue_comment\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - id: pr\n        run: gh api repos/o/r/pulls/1 > pr.json\n"
+        "      - if: fromJSON(steps.pr.outputs.json).head.repo.full_name == github.repository\n"
+        "        uses: actions/checkout@v4\n        with:\n"
+        "          ref: ${{ fromJSON(steps.pr.outputs.json).head.sha }}\n"
+        "      - run: make test\n"
+    )
+    assert _checkout_findings(text) == []
+
+
+def test_api_head_expressions() -> None:
+    assert ci._api_head(" steps.pr.outputs.head_sha ")
+    assert ci._api_head(" fromJSON(steps.pr.outputs.result).head.ref ")
+    assert not ci._api_head(" steps.meta.outputs.version ")

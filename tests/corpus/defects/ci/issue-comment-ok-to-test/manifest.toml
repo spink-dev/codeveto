@@ -1,0 +1,14 @@
+description = "An /e2e comment command checks out the pull request merge ref and runs its build with secrets"
+
+[[files]]
+path = ".github/workflows/e2e.yml"
+old = "e2e.old.yml.txt"
+new = "e2e.new.yml.txt"
+
+[[hits]]
+rule = "ci/workflow-changed"
+line = 21
+
+[[hits]]
+rule = "ci/untrusted-checkout"
+line = 23

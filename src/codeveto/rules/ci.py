@@ -519,7 +519,11 @@ _HEAD_REF = re.compile(
     r")\b"
     r"|refs/pull/[^/\s]{1,80}/(?:merge|head)"
 )
-_PULL_REF = re.compile(r"refs/pull/[^/\s]{1,80}/(merge|head)\b")
+_PULL_REF = re.compile(r"(?<![A-Za-z0-9_-])(?:refs/)?pull/[^/\s]{1,80}/(merge|head)\b")
+_API_HEAD = re.compile(
+    r"(?<![A-Za-z0-9_.])steps\.[A-Za-z0-9_-]{1,100}\.outputs\.[A-Za-z0-9_.*-]{0,200}"
+)
+_PRIVILEGED = ("pull_request_target", "workflow_run", "issue_comment")
 _HEAD_REPO = re.compile(
     r"(?<![A-Za-z0-9_.])github\.event\.(?:pull_request\.head\.repo\.full_name"
     r"|workflow_run\.head_repository\.full_name)\b"
@@ -527,7 +531,7 @@ _HEAD_REPO = re.compile(
 _RUN_CHECKOUT = re.compile(
     r"\bgh\s{1,10}pr\s{1,10}checkout\b"
     r"|\bgit\s{1,10}(?:fetch|checkout|switch|reset|pull)\b[^\n;&|]{0,300}"
-    r"(?:\bpull/[^/\s]{1,80}/(?:head|merge)\b|QQQ)"
+    r"(?:(?<![A-Za-z0-9_-])pull/[^/\s]{1,80}/(?:head|merge)\b|QQQ)"
 )
 _SAME_REPO_GUARD = re.compile(
     r"head\.repo\.full_name\s{0,5}==\s{0,5}github\.repository\b"
@@ -563,6 +567,8 @@ def _head_checkout(step: Step) -> tuple[int, str, str] | None:
             m = pattern.search(_normalize(expr.inner))
             if m is not None:
                 return value.start_line, m.group(), path
+            if key == "ref" and _api_head(expr.inner):
+                return value.start_line, "pull request head from the API", path
         if key == "ref":
             plain = value.value
             for expr in reversed(list(expressions(plain))):
@@ -571,6 +577,13 @@ def _head_checkout(step: Step) -> tuple[int, str, str] | None:
             if m is not None:
                 return value.start_line, "refs/pull/*/" + m.group(1), path
     return None
+
+
+def _api_head(inner: str) -> bool:
+    """Does the expression read a PR head ref or SHA from an earlier step (the PR API)?"""
+    normalized = _normalize(inner)
+    m = _API_HEAD.search(normalized)
+    return m is not None and "head" in normalized[m.start() :].lower()
 
 
 def _runs_code(step: Step, path: str) -> bool:
@@ -603,9 +616,10 @@ def _runs_code(step: Step, path: str) -> bool:
     languages=_YAML,
     classes=_WORKFLOW,
     rationale=(
-        "pull_request_target and workflow_run jobs run with the base repository's secrets and "
-        "a write token. Checking out the pull request head and then running a script, build or "
-        "install from it lets anyone who opens a pull request run code with those privileges."
+        "pull_request_target, workflow_run and issue_comment jobs run with the base "
+        "repository's secrets and a write token. Checking out the pull request head and then "
+        "running a script, build or install from it lets anyone who opens a pull request run "
+        "code with those privileges."
     ),
     hint=(
         "Run untrusted code in a pull_request workflow without secrets, or check out the head "
@@ -616,13 +630,16 @@ def _runs_code(step: Step, path: str) -> bool:
 def untrusted_checkout(ctx: FileContext) -> Iterator[Hit]:
     """A head checkout followed by code execution in a privileged workflow.
 
-    Heuristic: the workflow is triggered by ``pull_request_target`` or
-    ``workflow_run``; a job checks out the head (``actions/checkout`` with
-    ``ref`` set to ``github.event.pull_request.head.sha``/``head.ref``,
-    ``github.head_ref``, ``refs/pull/*/merge`` or the ``workflow_run`` head,
-    or ``repository`` set to the head repository; or a ``run`` step with
-    ``gh pr checkout`` or a ``git fetch``/``checkout`` of a pull ref or
-    head expression); and a later step of the same job runs code: any
+    Heuristic: the workflow is triggered by ``pull_request_target``,
+    ``workflow_run`` or ``issue_comment`` (a comment on a pull request runs
+    in the base context); a job checks out the head (``actions/checkout``
+    with ``ref`` set to ``github.event.pull_request.head.sha``/``head.ref``,
+    ``github.head_ref``, ``[refs/]pull/*/merge|head`` (also built from
+    ``github.event.issue.number``), the ``workflow_run`` head, or a head ref
+    or SHA an earlier step read from the PR API (``steps.<id>.outputs``
+    naming ``head``), or ``repository`` set to the head repository; or a
+    ``run`` step with ``gh pr checkout`` or a ``git fetch``/``checkout`` of
+    a pull ref or head expression); and a later step of the same job runs code: any
     ``run`` step (one that names the checkout's ``path`` when the head went
     to a subdirectory), a local ``./`` action, or a known build or install
     action. A head checkout with no later execution is reported as a
@@ -631,7 +648,7 @@ def untrusted_checkout(ctx: FileContext) -> Iterator[Hit]:
     ``head.repo.fork == false``) is not reported.
     """
     for wf in workflows(ctx.yaml):
-        if not wf.has_trigger("pull_request_target", "workflow_run"):
+        if not wf.has_trigger(*_PRIVILEGED):
             continue
         for job in wf.jobs:
             if _SAME_REPO_GUARD.search(job.cond):
@@ -677,10 +694,12 @@ def _run_head_checkout(run: YamlScalar) -> tuple[int, str, int] | None:
     work = list(text)
     head = False
     for e in expressions(text):
-        if _HEAD_REF.search(_normalize(e.inner)):
-            head = True
-            for i in range(e.start, e.end):
-                work[i] = "Q"
+        # Head expressions become QQQ...; others a space-free word, so that
+        # pull/${{ github.event.issue.number }}/head reads as one ref.
+        is_head = bool(_HEAD_REF.search(_normalize(e.inner))) or _api_head(e.inner)
+        head = head or is_head
+        for i in range(e.start, e.end):
+            work[i] = "Q" if is_head else "N"
     joined = "".join(work)
     for m in _RUN_CHECKOUT.finditer(joined):
         if "QQQ" in m.group() and not head:

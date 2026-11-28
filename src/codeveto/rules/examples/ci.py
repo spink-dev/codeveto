@@ -105,6 +105,66 @@ jobs:
 """,
             note="The base branch is checked out, not the head.",
         ),
+        bad(
+            ".github/workflows/ok-to-test.yml",
+            f"""on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event.issue.pull_request && github.event.comment.body == '/test'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          ref: refs/pull/${{{{ github.event.issue.number }}}}/head  # expect
+          persist-credentials: false
+      - run: make test
+""",
+            note="A PR comment runs in the base context; the comment gate does not vet the code.",
+        ),
+        bad(
+            ".github/workflows/benchmark.yml",
+            f"""on: issue_comment
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - id: pr
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const {{ data }} = await github.rest.pulls.get({{
+              ...context.repo, pull_number: context.issue.number }})
+            core.setOutput('head_sha', data.head.sha)
+      - uses: {CHECKOUT}
+        with:
+          ref: ${{{{ steps.pr.outputs.head_sha }}}}  # expect
+          persist-credentials: false
+      - uses: ./.github/actions/bench
+""",
+            note="The head SHA read from the pull request API.",
+        ),
+        good(
+            ".github/workflows/ok-to-test.yml",
+            f"""on: issue_comment
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {CHECKOUT}
+        with:
+          persist-credentials: false
+      - run: make docs
+""",
+            note="An issue_comment job that runs the base branch only.",
+        ),
     ],
     "ci/script-injection": [
         bad(
@@ -426,14 +486,12 @@ jobs:
     "ci/curl-pipe-shell": [
         bad(
             WF,
-            PUSH_HEADER
-            + "      - run: curl -fsSL http://get.example.com/i.sh | sh  # expect\n",
+            PUSH_HEADER + "      - run: curl -fsSL http://get.example.com/i.sh | sh  # expect\n",
             note="Plain http: an error.",
         ),
         bad(
             WF,
-            PUSH_HEADER
-            + "      - run: curl -fsSL https://sh.rustup.rs | bash -s  # expect\n",
+            PUSH_HEADER + "      - run: curl -fsSL https://sh.rustup.rs | bash -s  # expect\n",
             note="https from a fixed host: a warning.",
         ),
         bad(
