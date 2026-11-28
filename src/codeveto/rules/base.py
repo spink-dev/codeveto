@@ -10,6 +10,12 @@ Line numbers are 1-based and follow Git (:func:`codeveto.model.git_lines`).
 Columns are 1-based too. A ``Hit.redact`` span is ``(line, start_col,
 end_col)`` on ``Hit.side``: ``end_col`` is exclusive and ``None`` means to the
 end of the line, so a multi-line secret redacts each of its lines.
+
+A rule that cannot fully check a file raises :class:`PartialCoverage`; the
+engine keeps the hits yielded before it and marks the file ``partial``.
+Lines longer than :data:`MAX_LINE_CHARS` are not handed to line regexes:
+iterate :meth:`FileContext.changed_lines`, which leaves them out (the engine
+marks such files ``partial``).
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ import json as _json
 import re
 import tomllib
 import warnings
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
@@ -45,6 +51,8 @@ from codeveto.statements import Statement
 from codeveto.yamlish import YamlError, YamlResult
 
 __all__ = [
+    "MAX_LINE_CHARS",
+    "NON_WAIVABLE_RULES",
     "REGISTRY",
     "Change",
     "ChangeContext",
@@ -54,6 +62,7 @@ __all__ = [
     "FileContext",
     "FileRule",
     "Hit",
+    "PartialCoverage",
     "RedactSpan",
     "Registry",
     "Rule",
@@ -66,6 +75,40 @@ __all__ = [
 ]
 
 RULE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*")
+
+MAX_LINE_CHARS = 4000
+"""Longest line handed to line regexes (SPEC 5.3); longer changed lines make coverage partial."""
+
+NON_WAIVABLE_RULES: frozenset[str] = frozenset(
+    {
+        "agent/reviewer-config-weakened",
+        "agent/reviewer-directive",
+        "agent/hidden-unicode",
+        "agent/suppression-added",
+        "agent/codeveto-workflow-changed",
+        "secrets/private-key",
+    }
+)
+"""Rules repository config cannot disable or downgrade (SPEC 6.3).
+
+The ``@rule`` decorator marks these IDs ``non_waivable`` whatever the
+decorator call says.
+"""
+
+
+class PartialCoverage(Exception):
+    """Raised by a rule that could not fully check its file.
+
+    ``reason`` must be a fixed text written by the rule author (never text
+    taken from the reviewed file); the engine shows it as the coverage reason
+    and keeps the hits the rule yielded before raising.
+    """
+
+    def __init__(self, reason: str) -> None:
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("PartialCoverage needs a non-empty reason")
+        super().__init__(reason)
+        self.reason = reason
 
 
 # --- Severity and scope ----------------------------------------------------
@@ -528,6 +571,32 @@ class FileContext:
         """Is new-side ``line`` inside an in-file test region?"""
         return any(start <= line <= end for start, end in self.test_regions)
 
+    def changed_lines(self, side: Side | str = Side.NEW) -> Iterator[tuple[int, str]]:
+        """``(number, text)`` of each changed line on ``side``, in line order.
+
+        New side: ``added_lines``; old side: ``removed_lines``. Lines longer
+        than :data:`MAX_LINE_CHARS` are left out; line regexes must only see
+        lines from here (the engine marks a file with such lines ``partial``).
+        """
+        side = Side(side)
+        lines = self.lines if side is Side.NEW else self.old_lines
+        changed = self.added_lines if side is Side.NEW else self.removed_lines
+        for number in sorted(changed):
+            if number <= len(lines):
+                text = lines[number - 1]
+                if len(text) <= MAX_LINE_CHARS:
+                    yield number, text
+
+    @cached_property
+    def long_lines(self) -> tuple[int, ...]:
+        """New-side changed lines longer than :data:`MAX_LINE_CHARS`, sorted."""
+        lines = self.lines
+        return tuple(
+            n
+            for n in sorted(self.added_lines)
+            if n <= len(lines) and len(lines[n - 1]) > MAX_LINE_CHARS
+        )
+
     @cached_property
     def text_issues(self) -> tuple[str, ...]:
         """Why the text layer covered this file only partly (lexer, YAML reader).
@@ -584,6 +653,8 @@ class RuleMeta:
     tags: frozenset[str]
     default_enabled: bool
     non_waivable: bool
+    kinds: frozenset[FileKind] = frozenset({FileKind.TEXT})
+    """File kinds a ``file`` rule handles; ``line`` rules only ever see text."""
 
     @property
     def pack(self) -> str:
@@ -633,6 +704,17 @@ def _flag(name: str, value: object) -> bool:
     return value
 
 
+def _kinds(value: Iterable[FileKind | str], scope: Scope) -> frozenset[FileKind]:
+    if isinstance(value, str):
+        raise TypeError("rule kinds must be a collection of file kinds, not a string")
+    kinds = frozenset(FileKind(k) for k in value)
+    if not kinds:
+        raise ValueError("rule kinds must not be empty")
+    if scope is not Scope.FILE and kinds != {FileKind.TEXT}:
+        raise ValueError("only file scope rules may handle non-text kinds")
+    return kinds
+
+
 class Registry:
     """Rules by ID. Registering an ID twice raises ``ValueError``."""
 
@@ -677,23 +759,32 @@ class Registry:
         tags: Iterable[str] = (),
         default_enabled: bool = True,
         non_waivable: bool = False,
+        kinds: Iterable[FileKind | str] = (FileKind.TEXT,),
     ) -> Callable[[_F], _F]:
-        """Decorator that validates metadata and registers the function."""
+        """Decorator that validates metadata and registers the function.
+
+        ``kinds`` lists the file kinds a ``file`` rule handles (default text
+        only); a binary, symlink, submodule or LFS-pointer file counts as
+        checked only when an enabled rule handles its kind. IDs in
+        :data:`NON_WAIVABLE_RULES` are always ``non_waivable``.
+        """
         if not isinstance(id, str) or not RULE_ID.fullmatch(id):
             raise ValueError(f"rule id {id!r} must look like '<pack>/<kebab-name>'")
+        rule_scope = Scope(scope)
         meta = RuleMeta(
             id=id,
             severity=Severity(severity),
             title=_text("title", title),
             languages=_names("languages", languages, allow_none=True),
             classes=_names("classes", classes, allow_none=True),
-            scope=Scope(scope),
+            scope=rule_scope,
             introduced_only=_flag("introduced_only", introduced_only),
             rationale=_text("rationale", rationale),
             hint=_text("hint", hint),
             tags=_names("tags", tags, allow_none=False) or frozenset(),
             default_enabled=_flag("default_enabled", default_enabled),
-            non_waivable=_flag("non_waivable", non_waivable),
+            non_waivable=_flag("non_waivable", non_waivable) or id in NON_WAIVABLE_RULES,
+            kinds=_kinds(kinds, rule_scope),
         )
 
         def decorate(func: _F) -> _F:
