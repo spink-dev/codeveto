@@ -1,6 +1,6 @@
 ---
 title: AI review
-description: Decide whether to turn on the optional model pass: what it sends and never sends, how its findings are verified, and how it affects the verdict and the bill.
+description: Decide whether to turn on the optional model pass, from what it sends and never sends to how its findings are verified and what they do to the verdict and the bill.
 section: Integrations
 order: 4
 ---
