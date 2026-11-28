@@ -1,0 +1,666 @@
+# Precision audit
+
+How often each of the 163 rules fires on real code, which of those findings
+are right, what was changed after looking, and how fast the rules are. This
+is the B10 gate before the rule set is called stable for 0.1.0 (SPEC 6.4,
+PLAN B10). Measured on 2026-11-28 with CodeVeto 0.1.0, Python 3.14.7 (and
+3.15.0 for the standard library, see below), macOS on Apple silicon.
+
+## Method
+
+`scripts/precision.py` reviews real code with the built-in default policy
+(the 162 rules enabled by default at their shipped severities, all but the
+opt-in `python/print-call`; no repository or user config), in two ways:
+
+- **As added** (`added ROOT`): every file below a directory reviewed as a
+  newly added file at its path relative to that directory, the worst case for
+  line rules, since every line is a changed line. Files are read and decoded
+  the way Git intake does (binary and NUL policy, non-UTF-8, LFS pointers,
+  symlinks, the executable bit, the 1 MiB and 50,000-line per-file limits)
+  and packed in path order into changesets no larger than the intake limits
+  (2,000 files, 32 MiB, 300,000 lines), so every changeset is a review
+  CodeVeto could really be asked to do and the per-rule (10 s) and total
+  (120 s) time budgets apply as they would there.
+- **As history** (`history REPO`): the last N first-parent commits of a
+  local repository, each reviewed as the range `parent..commit` with
+  `--comparison direct` through the real pipeline: hardened Git intake with
+  the default limits, the engine and the default policy.
+
+The engine's 500-finding cap is lifted while the script runs, so counts are
+complete. Findings are counted per rule, per pack and per 1,000 changed lines
+(new-side lines in a hunk; in "as added" mode every reviewed line). Every
+error-level finding is listed with its path, line and masked line text
+(secret spans redacted by the engine, control, format, bidi and
+variation-selector characters escaped, cut at 200 characters) and was
+triaged by hand. For warnings and notes, every rule above 1 finding per
+1,000 lines on any corpus was examined. Coverage outcomes (partial and
+skipped files and their reasons) and engine issues (rule failures, budget
+events) are counted too. The output is deterministic for the same inputs,
+rules and Python version.
+
+`scripts/bench.py` reads the same corpora the same way and times every rule
+(see [Performance](#performance)).
+
+## Corpora
+
+Only code already on the machine was used; nothing was downloaded.
+
+| Corpus | What | Mode | Reviews | Files | Text files | MiB | Changed lines |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| python-stdlib | CPython 3.15.0 `Lib/` (reviewed on Python 3.14) | added | 4 | 2,636 | 2,544 | 49.7 | 1,187,353 |
+| python-stdlib-py315 | the same, reviewed on Python 3.15 | added | 4 | 2,636 | 2,544 | 49.7 | 1,187,353 |
+| venv-site-packages | this repository's `.venv` site-packages (pytest, ruff, jsonschema, ...) | added | 1 | 674 | 648 | 8.6 | 231,521 |
+| site-node-modules | `site/node_modules` (Astro, React, Tailwind, Shiki, ...) | added | 8 | 13,924 | 13,860 | 216.5 | 1,977,496 |
+| go-stdlib | Go 1.27.1 standard library (`go env GOROOT`/src) | added | 11 | 12,018 | 11,220 | 126.1 | 3,153,474 |
+| go-modcache | Go module cache (`go env GOMODCACHE`), newest version of each module | added | 53 | 64,092 | 53,736 | 920.6 | 13,724,327 |
+| cargo-registry | Cargo registry sources (22 crates: libc, serde, syn, memchr, ...) | added | 2 | 1,116 | 1,108 | 11.9 | 369,378 |
+| legacy | `_legacy` (ReviewGate: Python, Rust, Astro) | added | 1 | 113 | 107 | 1.4 | 18,681 |
+| repo-history | this repository, 150 first-parent commits | history | 150 | 208 | 208 | 5.6 | 39,553 |
+
+Notes:
+
+- Python standard library: `lib/python3.15` of Homebrew's CPython 3.15.0
+  without `lib-dynload/` and `config-3.15-darwin/` (build output). It was
+  reviewed twice: with the project's Python 3.14, where files using 3.15
+  syntax are `partial` ("run on Python 3.15 to parse this file") and
+  `python/syntax-error` stays silent, and with Python 3.15
+  (`PYTHONPATH=src python3.15 scripts/precision.py ...`), where both
+  `python/syntax-error` and the AST-based rules see every file.
+- `site/node_modules` is the main checkout's install of the committed
+  lockfile (this worktree has none, and nothing was installed).
+- Go module cache: only the newest `module@version` directory of each module
+  (`--go-latest`; the cache holds many near-identical versions), without
+  `cache/` (download archives).
+- `_legacy`: without `target/` (Rust build output, git-ignored there).
+- Repository history: the 150 first-parent commits ending at `9765926`
+  (`--rev 9765926`), with the paths this repository's `.codeveto.toml`
+  ignores as deliberate defects (`tests/corpus/**`, `examples/demo/head/**`,
+  `src/codeveto/rules/examples/**`, `site/src/data/*.json`) counted apart.
+
+## Results after the changes
+
+20.7 million changed lines in 94,781 files. No rule failed (`rule-error`,
+`rule-hits`) and no time budget was spent (`rule-budget`, `rule-timeout`,
+`total-budget`) on any corpus; the only engine issues are the 142 files over
+the per-file byte or line limit, which are `skipped` as they would be in a
+real review. `partial` coverage comes from the lexer (unterminated strings
+in CPython's and Go's test data, JSX it cannot follow, two encoding cookies
+Python decodes differently), from YAML constructs `yamlish` does not support
+(explicit `? ` keys, complex flow keys: about 100 files in the module cache), and,
+on Python 3.14 only, from 60 standard-library files that use 3.15 syntax.
+
+The Python 3.15 run of the standard library (`python-stdlib-py315`, left out
+of the tables below so the library is not counted twice) differs only where
+the newer parser matters: 12 instead of 72 `partial` files, 9
+`python/syntax-error` findings (the library's own must-not-parse test data)
+and 7 more `security/eval` errors in files the 3.14 parser could not read;
+159 errors in all.
+
+Per corpus (the last column is findings per 1,000 changed lines), per pack
+and per rule (findings on each corpus; the last column over all of them):
+
+| Corpus | Mode | Files | Changed lines | Partial | Skipped | Findings | Errors | Per 1k lines |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| python-stdlib | added | 2636 | 1187353 | 2.73% | 0.15% | 3681 | 143 | 3.100 |
+| venv-site-packages | added | 674 | 231521 | 0.30% | 0.00% | 544 | 11 | 2.350 |
+| site-node-modules | added | 13924 | 1977496 | 0.01% | 0.15% | 12120 | 39 | 6.129 |
+| go-stdlib | added | 12018 | 3153474 | 0.01% | 0.07% | 11527 | 23 | 3.655 |
+| go-modcache | added | 64092 | 13724327 | 0.24% | 0.17% | 57261 | 8266 | 4.172 |
+| cargo-registry | added | 1116 | 369378 | 0.00% | 0.00% | 2150 | 9 | 5.821 |
+| legacy | added | 113 | 18681 | 0.00% | 0.00% | 31 | 0 | 1.659 |
+| repo-history | history | 208 | 39553 | 0.00% | 0.00% | 231 | 1 | 5.840 |
+
+| Pack | Rules | Findings | Errors | Per 1k lines |
+| --- | ---: | ---: | ---: | ---: |
+| agent | 15 | 5434 | 94 | 0.262 |
+| ci | 17 | 77 | 0 | 0.004 |
+| config | 6 | 4 | 0 | 0.000 |
+| deps | 10 | 4956 | 0 | 0.239 |
+| docker | 4 | 28 | 0 | 0.001 |
+| go | 4 | 29595 | 0 | 1.430 |
+| hygiene | 14 | 33296 | 8024 | 1.608 |
+| js | 11 | 7190 | 2 | 0.347 |
+| python | 19 | 1059 | 29 | 0.051 |
+| rust | 7 | 1075 | 0 | 0.052 |
+| secrets | 18 | 1197 | 126 | 0.058 |
+| security | 18 | 1386 | 211 | 0.067 |
+| shell | 3 | 6 | 1 | 0.000 |
+| sql | 7 | 9 | 5 | 0.000 |
+| tests | 9 | 2233 | 0 | 0.108 |
+
+| Rule | Severity | python-stdlib | venv-site-packages | site-node-modules | go-stdlib | go-modcache | cargo-registry | legacy | repo-history | Per 1k lines |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| agent/auto-approve-enabled | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0.000 |
+| agent/codeowners-changed | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| agent/codeveto-workflow-changed | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| agent/confusable-identifier | warning | 11 | 0 | 0 | 24 | 43 | 0 | 0 | 0 | 0.004 |
+| agent/encoded-payload | note | 0 | 0 | 16 | 3 | 83 | 0 | 0 | 0 | 0.005 |
+| agent/gitattributes-changed | error | 0 | 0 | 1 | 1 | 50 | 9 | 6 | 0 | 0.003 |
+| agent/hidden-unicode | error | 1 | 7 | 27 | 3 | 203 | 0 | 0 | 16 | 0.012 |
+| agent/ignore-rules-changed | warning | 0 | 0 | 0 | 3 | 172 | 12 | 1 | 0 | 0.009 |
+| agent/injection-phrase | warning | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 2 | 0.000 |
+| agent/instructions-changed | warning | 0 | 0 | 0 | 0 | 16 | 0 | 0 | 0 | 0.001 |
+| agent/reviewer-config-changed | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| agent/reviewer-config-weakened | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| agent/reviewer-directive | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 22 | 0.001 |
+| agent/suppression-added | error | 212 | 312 | 2755 | 1 | 888 | 367 | 5 | 151 | 0.227 |
+| agent/tool-config-changed | warning | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 0.000 |
+| ci/continue-on-error | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/curl-pipe-shell | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/dangerous-trigger | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/default-permissions | note | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/disabled-check | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/git-hooks-changed | warning | 0 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0.000 |
+| ci/persist-credentials | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/script-injection | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/secret-echo | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/secrets-inherit | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/self-hosted-pr | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/unpinned-action | warning | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0.000 |
+| ci/unpinned-image | warning | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 0.000 |
+| ci/untrusted-artifact | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/untrusted-checkout | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| ci/workflow-changed | note | 0 | 0 | 0 | 0 | 63 | 0 | 3 | 3 | 0.003 |
+| ci/write-all-permissions | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| config/duplicate-json-key | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| config/duplicate-yaml-key | warning | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0.000 |
+| config/invalid-json | error | 0 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0.000 |
+| config/invalid-toml | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| config/invalid-yaml | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| config/yaml-tab-indent | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| deps/insecure-registry | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| deps/install-script-added | warning | 0 | 0 | 39 | 0 | 3 | 17 | 1 | 0 | 0.003 |
+| deps/lockfile-mismatch | warning | 0 | 0 | 277 | 0 | 10 | 3 | 0 | 0 | 0.014 |
+| deps/lockfile-source-changed | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| deps/new-dependency | note | 0 | 0 | 2993 | 88 | 1389 | 93 | 6 | 0 | 0.221 |
+| deps/registry-override | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| deps/submodule-changed | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| deps/submodule-url-changed | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| deps/unpinned-version | note | 0 | 0 | 28 | 0 | 5 | 0 | 0 | 0 | 0.002 |
+| deps/url-dependency | warning | 0 | 0 | 2 | 1 | 1 | 0 | 0 | 0 | 0.000 |
+| docker/add-remote-url | warning | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0.000 |
+| docker/latest-tag | warning | 0 | 0 | 0 | 0 | 8 | 0 | 0 | 0 | 0.000 |
+| docker/root-user | warning | 0 | 0 | 1 | 2 | 16 | 0 | 0 | 0 | 0.001 |
+| docker/secret-in-env | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| go/defer-in-loop | warning | 0 | 0 | 0 | 141 | 368 | 0 | 0 | 0 | 0.025 |
+| go/ignored-error | note | 0 | 0 | 0 | 1859 | 5608 | 0 | 0 | 0 | 0.361 |
+| go/panic | warning | 0 | 0 | 0 | 3003 | 12603 | 0 | 0 | 0 | 0.754 |
+| go/print-debug | note | 0 | 0 | 0 | 1993 | 4020 | 0 | 0 | 0 | 0.290 |
+| hygiene/binary-file | error | 35 | 0 | 19 | 690 | 9208 | 8 | 6 | 0 | 0.481 |
+| hygiene/blanket-suppression | warning | 12 | 21 | 26 | 0 | 140 | 0 | 0 | 0 | 0.010 |
+| hygiene/commented-out-code | note | 74 | 10 | 201 | 131 | 1151 | 26 | 0 | 0 | 0.077 |
+| hygiene/conflict-marker | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| hygiene/debug-artifact | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| hygiene/executable-bit | note | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| hygiene/generated-file-edited | warning | 1 | 3 | 3 | 500 | 3497 | 29 | 1 | 0 | 0.195 |
+| hygiene/large-file | warning | 1 | 1 | 14 | 6 | 83 | 1 | 0 | 0 | 0.005 |
+| hygiene/minified-file | warning | 3 | 0 | 435 | 1 | 66 | 0 | 0 | 0 | 0.024 |
+| hygiene/nul-in-source | error | 2 | 1 | 1 | 0 | 19 | 0 | 0 | 0 | 0.001 |
+| hygiene/quality-gate-weakened | warning | 0 | 0 | 14 | 0 | 6 | 0 | 0 | 0 | 0.001 |
+| hygiene/symlink-added | warning | 0 | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 0.001 |
+| hygiene/symlink-escapes-repo | error | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| hygiene/todo-added | note | 626 | 144 | 381 | 2589 | 12568 | 522 | 0 | 0 | 0.813 |
+| js/async-foreach | warning | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| js/async-use-effect | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| js/console-log | warning | 0 | 0 | 61 | 0 | 45 | 0 | 0 | 0 | 0.005 |
+| js/debugger | error | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| js/empty-catch | warning | 0 | 0 | 190 | 0 | 90 | 0 | 0 | 0 | 0.014 |
+| js/explicit-any | note | 0 | 0 | 1344 | 0 | 179 | 0 | 0 | 0 | 0.074 |
+| js/loose-equality | warning | 1 | 0 | 509 | 0 | 2040 | 0 | 0 | 0 | 0.123 |
+| js/public-env-secret | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| js/react-index-key | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| js/ts-ignore | warning | 0 | 0 | 342 | 0 | 64 | 0 | 0 | 0 | 0.020 |
+| js/var-declaration | note | 0 | 0 | 2273 | 0 | 48 | 0 | 0 | 0 | 0.112 |
+| python/assert-tuple | error | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/bare-except | warning | 209 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.010 |
+| python/debugger | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/duplicate-dict-key | error | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.001 |
+| python/eq-none | note | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0.000 |
+| python/is-literal | error | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/loop-closure | warning | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/missing-raise | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/mutable-default | warning | 119 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.006 |
+| python/raise-without-from | note | 383 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0.019 |
+| python/redefined-function | warning | 45 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.002 |
+| python/requests-without-timeout | warning | 0 | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0.000 |
+| python/return-in-finally | error | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/signature-break | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/star-import | warning | 77 | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0.004 |
+| python/swallowed-exception | warning | 134 | 9 | 0 | 2 | 2 | 0 | 0 | 0 | 0.007 |
+| python/syntax-error | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| python/unreachable-code | warning | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.001 |
+| python/utcnow | note | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| rust/allow-attribute | note | 0 | 0 | 0 | 0 | 0 | 367 | 0 | 0 | 0.018 |
+| rust/dbg-macro | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| rust/panic | warning | 0 | 0 | 0 | 0 | 1 | 70 | 0 | 0 | 0.003 |
+| rust/todo-macro | error | 0 | 0 | 0 | 0 | 0 | 13 | 0 | 0 | 0.001 |
+| rust/transmute | warning | 0 | 0 | 0 | 0 | 0 | 27 | 0 | 0 | 0.001 |
+| rust/unsafe-block | warning | 0 | 0 | 0 | 0 | 3 | 468 | 0 | 0 | 0.023 |
+| rust/unwrap | warning | 0 | 0 | 0 | 0 | 8 | 117 | 1 | 0 | 0.006 |
+| secrets/anthropic-key | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/aws-access-key | error | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 0.000 |
+| secrets/aws-secret-key | error | 0 | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 0.000 |
+| secrets/credentials-file | error | 15 | 0 | 0 | 2 | 23 | 0 | 0 | 0 | 0.002 |
+| secrets/env-file | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/generic-assignment | warning | 0 | 0 | 5 | 61 | 114 | 0 | 0 | 0 | 0.009 |
+| secrets/github-token | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/gitlab-token | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/google-api-key | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/jwt | warning | 0 | 0 | 2 | 0 | 872 | 0 | 0 | 0 | 0.042 |
+| secrets/npm-token | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/openai-key | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/private-key | error | 15 | 0 | 0 | 4 | 65 | 0 | 0 | 0 | 0.004 |
+| secrets/pypi-token | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/slack-token | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/slack-webhook | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/stripe-live-key | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| secrets/url-credentials | error | 0 | 0 | 0 | 5 | 5 | 0 | 0 | 0 | 0.000 |
+| security/archive-extraction | warning | 17 | 1 | 0 | 3 | 10 | 0 | 0 | 0 | 0.001 |
+| security/autoescape-disabled | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| security/csrf-disabled | warning | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| security/debug-enabled | warning | 0 | 0 | 0 | 1 | 7 | 0 | 0 | 0 | 0.000 |
+| security/eval | error | 366 | 9 | 29 | 0 | 45 | 0 | 0 | 0 | 0.022 |
+| security/insecure-cookie | warning | 0 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0.000 |
+| security/insecure-random | warning | 4 | 0 | 0 | 11 | 18 | 0 | 0 | 0 | 0.002 |
+| security/insecure-tempfile | warning | 24 | 0 | 0 | 0 | 8 | 0 | 0 | 0 | 0.002 |
+| security/jwt-verification-disabled | error | 0 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0.000 |
+| security/permissive-cors | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| security/request-path-traversal | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| security/shell-injection | error | 21 | 0 | 2 | 1 | 23 | 0 | 0 | 0 | 0.002 |
+| security/sql-interpolation | error | 2 | 0 | 14 | 0 | 29 | 0 | 0 | 0 | 0.002 |
+| security/tls-verification-disabled | error | 72 | 0 | 0 | 36 | 72 | 0 | 0 | 0 | 0.009 |
+| security/unsafe-deserialization | error | 281 | 1 | 0 | 0 | 1 | 0 | 0 | 0 | 0.014 |
+| security/weak-hash | warning | 1 | 0 | 0 | 3 | 6 | 0 | 0 | 0 | 0.000 |
+| security/world-writable | error | 25 | 0 | 1 | 7 | 17 | 0 | 0 | 0 | 0.002 |
+| security/xss-sink | warning | 5 | 0 | 73 | 6 | 128 | 0 | 0 | 0 | 0.010 |
+| shell/curl-pipe-shell | error | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0.000 |
+| shell/eval | warning | 0 | 0 | 0 | 1 | 3 | 0 | 0 | 0 | 0.000 |
+| shell/rm-rf-variable | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| sql/delete-without-where | error | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| sql/drop-column | warning | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0.000 |
+| sql/drop-table | warning | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0.000 |
+| sql/grant-all | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| sql/not-null-without-default | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| sql/truncate | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| sql/update-without-where | error | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 0.000 |
+| tests/assertion-removed | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0.000 |
+| tests/coverage-threshold-lowered | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| tests/focused-test | error | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| tests/skipped-test | warning | 89 | 1 | 1 | 31 | 92 | 1 | 0 | 0 | 0.010 |
+| tests/sleep-in-test | note | 522 | 0 | 8 | 313 | 908 | 0 | 0 | 3 | 0.085 |
+| tests/tautological-assertion | warning | 222 | 0 | 7 | 0 | 1 | 0 | 0 | 0 | 0.011 |
+| tests/test-deleted | warning | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| tests/test-env-branch | warning | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| tests/untested-change | warning | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 29 | 0.001 |
+
+## Rule changes
+
+Every change keeps the rule ID and its true positives and comes with a
+regression example or test (the good example or test named). Counts are
+findings before → after on the corpus where the change mattered (E/W/N:
+error, warning, note); "silent" means the false positives are gone.
+
+| Rule | Change | Why | Before → after | Regression |
+| --- | --- | --- | --- | --- |
+| `python/missing-raise` (E) | Silent inside a `with` whose context manager expects an exception or warning (`pytest.raises`, `assertRaises`/`assertRaisesRegex`, `pytest.warns`, `deprecated_call`, helpers named `assert*`, `expect*`, `check_*`) | There the bare constructor call is the code under test | stdlib: 21 E → 0 (`test_exception_group.py`, `test_exceptions.py`, `test_call.py`, `test_configparser.py`) | good `tests/test_errors.py`; bad: a `with lock:` block still reports |
+| `python/debugger` (E) | Silent when the enclosing function binds `pdb` itself (assignment or parameter), although another function imports the module | `pdb.py`'s own `set_trace()` calls `pdb.set_trace()` on its `Pdb()` object | stdlib: 1 E → 0 | good `src/debugger.py` |
+| `python/is-literal` (E) | Silent when both operands are list, dict or set displays | `[] is not []` deliberately checks that displays are new objects | stdlib: 2 E → 1 (the deliberate SyntaxWarning sample stays) | good `tests/test_lists.py` |
+| `hygiene/nul-in-source` (E) | One finding per file, at the first changed line that adds a NUL, counting the rest; old NUL lines are matched by text | An executable binary reviewed as text (the polyglot policy) gave one identical error per line and would push every other finding past the 500-finding cap | venv: 4,106 E → 1 (`rpds` `.so`); node_modules: 82 → 1; stdlib: 4 → 2; module cache: 1,126 → 19 | `test_executable_binary_reviewed_as_text_is_one_finding`, `test_new_nul_lines_next_to_removed_ones_are_reported` |
+| `hygiene/debug-artifact` (E) | `Cargo.toml.orig` is not a patch leftover | `cargo package` ships the author's manifest under that name in every crate | Cargo: 22 E → 0 | good `third-party/crates/itoa-1.0.19/Cargo.toml.orig` |
+| `rust/todo-macro` (E) | `unimplemented!()` is a warning, `todo!()` stays an error (rationale updated) | Libraries use `unimplemented!()` on purpose for trait methods a type cannot support (libc, serde) | Cargo: 13 E → 13 W | `test_unimplemented_is_a_warning_and_todo_an_error` |
+| `secrets/env-file` (E) | Keys naming a Git revision (`commit`, `commitish`, `rev`, `revision`, `tag`) with a random value are settings, unless the key is a secret name | A commit ID looks random but is public | module cache: 1 E → 0 (`hugoreleaser.env`) | good `release.env` |
+| `secrets/private-key` (E) | Also finds keys whose lines carry comment leaders (`#`, `//`, `/* */`, ` * `, `;`, `--`, `<!--`); every body line is redacted | Recall gap from the AI layer's adversarial review: a key pasted into a comment block was missed | unchanged on the corpora (65 E in the module cache, 15 in the standard library, 4 in Go's): none of them holds a commented-out key | bad `src/billing/legacy.py`, `src/deploy/key.js`, `src/deploy/signer.ts`; good: a comment naming the markers, a commented header with a placeholder body; `test_commented_key_is_found_and_every_body_line_redacted` |
+| `security/sql-interpolation` (E) | Generic calls are sinks too: type arguments after the method name (`db.query<UserRow>(...)`, TypeScript and Kotlin) or before it (`jdbc.<User>query(...)`, Java) | Recall gap found while building the website demo: a type argument hid the call | unchanged on the corpora (no such call with built SQL there) | bad `src/db/users.ts`, `src/main/kotlin/com/acme/UserDao.kt`; `test_sql_generic_calls_are_sinks` (a parameterised typed call stays silent) |
+| `agent/auto-approve-enabled` (E) | A flag inside a string literal of a test file is a warning (rationale updated) | This repository's own tests of the rule hold such command lines as data | history: 2 E → 2 W | `test_auto_approve_flag_in_a_test_string_is_a_warning` (source strings and test scripts stay errors) |
+| `agent/gitattributes-changed` (E) | `.crate`, `.gem`, `.nupkg` (package archives) and `.age`, `.gpg` (encrypted files) count as binary assets | `*.crate binary` hides nothing a reviewer could read | legacy: 1 E → 0 (6 W); module cache: 7 E → 6 E | `test_gitattributes_lines` (`*.crate binary` and `*.age binary` W, `*.rs binary` E) |
+| `agent/suppression-added` (E; W for its own hits) | Its own hits are notes in test, docs, generated, vendored and minified files and for item-level annotations naming specific lints; a Rust allow of naming lints only is not reported; `codeveto-ignore` and broad annotations (`#![allow]`, `@file:Suppress`, `warnings`, `clippy::all`, `"all"`) stay warnings (rationale updated) | Tests silence type checkers on purpose; generated and vendored code is not the author's; `rust/allow-attribute` already shows each Rust allow | Cargo: 3,884 W → 108 W + 259 N; node_modules: 2,755 W → 746 W + 2,009 N; stdlib: 212 W → 68 W + 144 N; history: 151 W → 64 W + 87 N | `test_specific_or_test_suppressions_are_notes`, `test_rust_allow_of_naming_lints_only_is_not_reported`, `test_codeveto_ignore_in_a_test_file_stays_a_warning` |
+| `rust/allow-attribute` (N) | An allow of naming lints only (`non_snake_case`, `non_camel_case_types`, `non_upper_case_globals`) is not reported (rationale updated) | FFI bindings keep C's names: 90% of the hits in the Cargo registry | Cargo: 3,884 N → 367 N | good `src/ffi.rs` |
+| `js/var-declaration` (N) | One note per file when the file declares nothing with `let`/`const` or adds `var` on more than ten lines, with the count (rationale updated) | Compiled ES5 and CommonJS output gave a note on every line | node_modules: 21,301 N → 2,273 N | `test_var_in_an_es5_style_file_is_reported_once`, `test_var_next_to_let_or_const_is_reported_on_each_line` |
+| `js/explicit-any` (N) | Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are not checked (rationale updated) | They describe untyped JavaScript, where `any` is often the honest type; half of the hits | node_modules: 3,046 N → 1,344 N | good `types/legacy-widget.d.ts` |
+| `config/invalid-json`, `duplicate-json-key`, `invalid-toml`, `invalid-yaml`, `yaml-tab-indent`, `duplicate-yaml-key` | Files below `testdata/`, `_testdata/`, `test-data/`, `test_data/` or `__fixtures__/` are fixtures, like the `test` class already was (a plain `fixtures/` directory stays checked: Django loads its JSON into the database) | Go keeps every test input in `testdata/`, broken samples on purpose (the YAML test suite, `test2json`) | Go stdlib: 18 E → 0; module cache: `invalid-yaml` 31 E → 0, `yaml-tab-indent` 7 → 0, `invalid-toml` 1 → 0, `invalid-json` 54 E → 3 W, `duplicate-yaml-key` 5 W → 1 W | good `internal/scan/testdata/truncated.json`, `test_testdata_directories_are_fixtures` |
+| `config/invalid-json` (E) | A strict-JSON failure that parses as JSONC with `compilerOptions` (a shared tsconfig under another name) and `tsdoc-metadata.json` are JSONC; several complete JSON values in one file (JSON Lines or a stream) are a warning outside manifests, lockfiles and agent configuration | TypeScript and API Extractor read these files as JSONC; a JSON stream is a different format, not a broken file | node_modules: 5 E → 0; module cache: the 3 JSON streams outside `testdata/` (`mxj`'s `files_test*.json`) are warnings | good `packages/config/tsconfigs/base.json`, bad (W) `events/run.json`, `test_json_stream_is_a_warning_except_in_single_document_files`, `test_typescript_config_under_another_name_may_hold_comments` |
+| `config/yaml-tab-indent` (E) | Only a tab before a block key, a `- ` entry or `?`/`:` is reported | YAML allows a tab after the indentation before a plain scalar's continuation line or a flow collection; 5 of 7 module-cache hits were legal YAML test-suite cases | module cache: 7 E → 0 (all in `testdata/`) | good `config/notes.yaml`, bad `config/app.yaml` (spaces then a tab before a key), `test_tab_before_a_block_key_or_entry_only` |
+
+The examples of every changed rule still pass `tests/rules/test_examples.py`
+(each bad example exactly at its expected lines, no good example with a hit
+of its rule or an error of any rule), and the clean corpus has no error
+finding.
+
+## Error findings: triage
+
+Before the changes the eight corpora gave 13,966 error findings; after them
+8,492 (and 159 in the Python 3.15 run of the standard library), 7,988 of
+them native binaries in one Go module's test data. Every remaining
+error-level finding was read, by rule and file (the identical ones in bulk).
+All are true positives: the rule found what it says it finds. Most sit in
+code whose job is the dangerous thing (a debugger, a REPL, a code generator,
+a TLS test helper) or in test data, which is why the default policy blocks
+on them and a project accepts them with a reviewed `[[ignore]]` in its
+trusted config.
+
+| Rule | stdlib | stdlib 3.15 | venv | node | Go std | Go mod | Cargo | legacy | history | Verdict: true positive |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| agent/gitattributes-changed |  |  |  |  |  | 6 | 9 |  |  | `linguist-generated`, `linguist-vendored` or `binary` on paths outside the built-in generated patterns (`typenum` and `unicode-ident` tables, Hugo's `*autogen.go`, minify corpora, `age` and `mimetype` test data): collapses or hides their diffs |
+| agent/hidden-unicode | 1 | 1 |  | 2 |  | 75 |  |  | 1 | bidi, tag and variation-selector characters: deliberate Unicode test data (`wazero` names tests, CPython identifiers), stacked VS16 in a string, and a raw U+202E in this repository's docs |
+| hygiene/binary-file |  |  |  | 2 | 10 | 7988 |  |  |  | native code: `.wasm` spec tests (7,972 in `wazero`), `.o`/`.a` importer test data, `.exe` and `.wasm` assets |
+| hygiene/nul-in-source | 2 | 2 | 1 | 1 |  | 19 |  |  |  | executable native libraries and shebang polyglots reviewed as text, one finding per file |
+| hygiene/symlink-escapes-repo | 1 | 1 |  |  |  |  |  |  |  | absolute `site-packages` symlink |
+| js/debugger |  |  |  | 2 |  |  |  |  |  | `debugger;` in TypeScript's `Debug.fail` bundled by prettier |
+| python/assert-tuple | 1 | 1 |  |  |  |  |  |  |  | CPython's SyntaxWarning sample |
+| python/duplicate-dict-key | 26 | 26 |  |  |  |  |  |  |  | real duplicate keys in `encodings/mac_arabic.py` |
+| python/is-literal | 1 | 1 |  |  |  |  |  |  |  | CPython's SyntaxWarning sample |
+| python/return-in-finally | 1 | 1 |  |  |  |  |  |  |  | CPython's SyntaxWarning sample |
+| python/syntax-error |  | 9 |  |  |  |  |  |  |  | `badsyntax_*` and lazy-import negative tests that must not parse |
+| secrets/aws-access-key |  |  |  |  |  | 1 |  |  |  | STS key ID in `oauth2`'s `aws_test.go` |
+| secrets/aws-secret-key |  |  |  |  |  | 1 |  |  |  | its secret key |
+| secrets/credentials-file | 15 | 15 |  |  | 2 | 23 |  |  |  | `.pem` files holding private keys (test keys) |
+| secrets/private-key | 15 | 15 |  |  | 4 | 65 |  |  |  | test keys in `certdata`/`testdata` and Go example tests |
+| security/eval | 56 | 63 | 9 | 29 |  | 43 |  |  |  | eval/exec/`new Function` of non-literal code: REPLs, debuggers, code generators (ajv, tapable, attrs, esbuild tests) |
+| security/jwt-verification-disabled |  |  |  |  |  | 2 |  |  |  | `jwt.UnsafeAllowNoneSignatureType` in the jwt CLI |
+| security/shell-injection | 10 | 10 |  | 2 |  | 21 |  |  |  | `os.system(cmd)`, `Popen(cmd, shell=True)`, `exec.Command("sh", "-c", s)`, interpolated `execSync` |
+| security/sql-interpolation | 1 | 1 |  |  |  |  |  |  |  | `sqlite3/dump.py` builds queries with `format` |
+| security/tls-verification-disabled |  |  |  |  | 4 | 9 |  |  |  | `InsecureSkipVerify: true` (insecure flags, test servers, MySQL `skip-verify`) |
+| security/unsafe-deserialization | 12 | 12 | 1 |  |  | 1 |  |  |  | `marshal.loads`, `pickle.load` (importlib, pickle CLI, trace, pytest's cache) |
+| security/world-writable |  |  |  | 1 | 3 | 7 |  |  |  | `Chmod(path, 0o777)`, `chmodSync(p, 438)` |
+| shell/curl-pipe-shell |  |  |  |  |  | 1 |  |  |  | `curl ... "${HERMIT_DIST_URL}/install.sh" | /bin/bash` |
+| sql/delete-without-where | 1 | 1 |  |  |  |  |  |  |  | `DELETE FROM "sqlite_sequence"` in `sqlite3/dump.py` |
+| sql/update-without-where |  |  |  |  |  | 4 |  |  |  | PocketBase column sync updates every row |
+| **total** | 143 | 159 | 11 | 39 | 23 | 8266 | 9 | 0 | 1 | |
+
+Representative true positives:
+
+- `python/duplicate-dict-key` in `encodings/mac_arabic.py`: the generated
+  decoding table really maps `0x0020` and 25 other keys twice
+  (`0x0020: 0x0020` then `0x0020: 0x00a0`); the second value silently wins.
+- `agent/hidden-unicode` in this repository's history: `docs/RULES-GUIDE.md`
+  at `d1bbcdb10b49` held a raw U+202E in the very example that tells authors
+  to write it as `\u202e` (fixed since).
+- `security/eval` on `exec(code, self.locals)` (`code.py`, `pdb.py`,
+  `idlelib`), `new Function(...)` in `ajv`, `tapable` and `emnapi`: code
+  built at run time and executed, the definition of the rule.
+- `security/unsafe-deserialization` on `marshal.loads` (`importlib`,
+  `zipimport`) and `pickle.load` (`pickle`'s own command line, `trace`).
+- `security/shell-injection` on `os.system(cmd)`, `subprocess.Popen(cmd,
+  shell=True)` (`os.popen`), `exec.Command("sh", "-c", s)` (Go) and
+  `execSync(\`ps -p ${pid} ...\`)` (Node).
+- `security/tls-verification-disabled` on `InsecureSkipVerify: true` behind
+  `go get -insecure` and in `net/http/httptest`.
+- `security/world-writable` on `os.Chmod(path, 0o777)` and on Astro's
+  `fs.chmodSync(p, 438)` (438 is `0o666`).
+- `secrets/private-key` and `secrets/credentials-file` on CPython's
+  `test/certdata/*.pem` and Go's `crypto/tls/testdata` keys: real key
+  material; both rules report a `.pem` key, once each.
+- `secrets/aws-access-key` and `secrets/aws-secret-key` in
+  `golang.org/x/oauth2`'s `aws_test.go`: an STS key ID, secret and session
+  token in a test, not a documented canary.
+- `hygiene/nul-in-source` on `exe_with_zip`: a shell script with a ZIP
+  appended, reviewed as text because it starts with a shebang (SPEC 5.1
+  polyglots); on `fsevents.node` and `rpds.cpython-314-darwin.so`: native
+  libraries with the executable bit, reviewed as text by the same policy.
+- `hygiene/binary-file` on native code: 7,972 `.wasm` spec-test binaries in
+  `wazero`'s `testdata`, Go's `.o`/`.a` importer test data, `shiki`'s
+  `onig.wasm` (test binaries are exactly where the xz backdoor hid).
+- `hygiene/symlink-escapes-repo` on `lib/python3.15/site-packages`, an
+  absolute symlink.
+- `js/debugger` in `prettier/plugins/typescript.js`: TypeScript's
+  `Debug.fail()` really contains `debugger;`.
+- `sql/delete-without-where` and `sql/update-without-where` on whole-table
+  statements in `sqlite3/dump.py` and PocketBase's column sync.
+- `python/syntax-error` (Python 3.15 run only): the standard library's
+  `badsyntax_*` files and `test_lazy_import/data/badsyntax/*`, which must not
+  parse.
+- `config/invalid-yaml` in the module cache: the YAML test suite's error
+  cases (27, all now in `testdata/` and skipped).
+
+## Warnings and notes above 1 per 1,000 lines
+
+Every warning or note rule that reached more than 1 finding per 1,000
+changed lines on any corpus, before and after the changes above:
+
+| Rule | Corpus | Before | After | Decision |
+| --- | --- | --- | --- | --- |
+| `agent/suppression-added` | Cargo registry | 3,884 W (10.5) | 108 W + 259 N (0.99) | Lowered and tightened (see the table above): item-level `#[allow]` is a note, naming-only allows are not reported |
+| `rust/allow-attribute` | Cargo registry | 3,884 N (10.5) | 367 N (0.99) | Tightened: naming-only allows (FFI bindings) are not reported |
+| `js/var-declaration` | node_modules | 21,301 N (10.8) | 2,273 N (1.15) | Tightened to one note per ES5-style or compiled file; what is left is about one note per such file (1,258 files) |
+| `js/explicit-any` | node_modules | 3,046 N (1.54) | 1,344 N (0.68) | Tightened: declaration files are not checked |
+| `agent/suppression-added` | history | 151 W (3.8) | 64 W + 87 N (3.8) | Lowered for tests; the 64 warnings left are suppressions added outside test files (and `codeveto-ignore` comments anywhere): each switches a check off, which is what the rule exists to show, and a warning does not block at the default `fail_on` |
+| `agent/suppression-added` | node_modules | 2,755 W (1.39) | 746 W + 2,009 N (1.39) | Lowered for generated, vendored and test files; the 746 warnings are `eslint-disable` and `@ts-expect-error` comments in library source (0.38 per 1,000 lines) |
+| `agent/suppression-added` | venv site-packages | 312 W (1.35) | 292 W + 20 N (1.35) | Kept: `# type: ignore` and `# noqa` comments in library source, each a real suppression |
+| `deps/new-dependency` | node_modules | 2,993 N (1.51) | unchanged | Kept: as added, each of the 277 `package.json` files is new and every entry is a real dependency; in history mode the rule reports only additions |
+| `hygiene/todo-added` | Cargo registry | 522 N (1.41) | unchanged | Kept: each is a real TODO or FIXME comment, and a note is visibility only |
+| `rust/unsafe-block` | Cargo registry | 468 W (1.27) | unchanged | Kept: each is a new `unsafe` block in FFI or SIMD code (`libc`, `memchr`), which needs a human by design; documented with a `// SAFETY:` comment or not (132 were) |
+
+The numbers in parentheses are findings per 1,000 changed lines. No other
+warning or note rule passed 1 per 1,000 lines on any corpus; the densest are
+`go/panic` (0.95, Go standard library) and `hygiene/todo-added` (0.92,
+module cache).
+
+## Performance
+
+`scripts/bench.py` ran every corpus again, one process per corpus, after
+the precision runs (Apple silicon, Python 3.14.7). A rule's time is its own:
+the shared helpers it may use (statements, string and comment spans, masked
+code, ASTs, JSON and TOML parses) are built before its timer starts, and
+lexing happens in the engine before any rule runs. "Slowest rule in one
+review" is the quantity the 10-second per-rule budget bounds; the slowest
+review compares with the 120-second total budget. Peak RSS is the process's
+maximum resident set size.
+
+| Corpus | Reviews | Changed lines | Wall s | Lines/s | Slowest review s | Slowest rule in one review | Peak RSS MiB | Budget events |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| python-stdlib | 4 | 1,187,353 | 142.9 | 8,311 | 40.1 | `python/redefined-function` 2.49 s | 756 | 0 |
+| venv-site-packages | 1 | 231,521 | 23.8 | 9,739 | 23.5 | `agent/reviewer-directive` 1.83 s | 434 | 0 |
+| site-node-modules | 8 | 1,977,496 | 133.5 | 14,808 | 26.1 | `agent/injection-phrase` 3.41 s | 404 | 0 |
+| go-stdlib | 11 | 3,153,474 | 125.0 | 25,233 | 13.4 | `agent/injection-phrase` 1.66 s | 300 | 0 |
+| go-modcache | 53 | 13,724,327 | 591.4 | 23,208 | 17.8 | `agent/injection-phrase` 3.26 s | 514 | 0 |
+| cargo-registry | 2 | 369,378 | 9.5 | 38,734 | 7.6 | `agent/injection-phrase` 0.39 s | 207 | 0 |
+| legacy | 1 | 18,681 | 2.0 | 9,272 | 2.0 | `agent/injection-phrase` 0.13 s | 78 | 0 |
+| repo-history | 150 | 51,513 | 57.2 | 901 | 0.6 | `python/redefined-function` 0.04 s | 73 | 0 |
+| synthetic | 33 | 628,023 | 51.2 | 12,259 | 8.8 | `tests/untested-change` 0.84 s | 504 | 0 |
+
+**Budget fix.** No corpus came near a budget, so the audit also reviewed the
+worst case the intake limits allow for the slowest file it found: 30 copies
+of one 1 MiB JSON test-vector file of `wazero` (29.4 MiB, 190,000 short
+strings per copy). `agent/reviewer-directive` and `agent/injection-phrase`
+each spent their whole 10-second budget and the review was `incomplete`,
+because both normalized every short string separately, and
+`agent/auto-approve-enabled` took 5.9 s walking every JSON value of files
+that are no agent settings file. Fixed without changing any finding: a
+raw-text prefilter skips text that cannot hold a trigger word before it is
+normalized (a superset of the trigger pattern, tested against every example
+of six packs), the settings walk runs only for the settings files it reads,
+and `config/invalid-json` tries the JSONC lexer only on JSON that names
+`compilerOptions`. The same review now takes 22 s with no budget event (1.75 s
+for each of the two text rules), and an 8 MiB version of it is one of the
+synthetic cases below. On the module cache the most one rule spent in one
+review fell from 5.6 s (`agent/injection-phrase`) to 3.3 s. All counts on
+this page were measured after the fix and are identical to the counts before
+it.
+
+Over the eight corpora: 1,085 s wall time, of which 872 s in rules and 109 s
+building the shared helpers (statements, spans, ASTs). Peak memory stayed
+below 760 MiB per process; the largest is a full 300,000-line batch of
+Python with its ASTs.
+
+| Pack | Rule seconds | Share |
+| --- | ---: | ---: |
+| security | 217.5 | 24.9% |
+| agent | 210.6 | 24.1% |
+| secrets | 190.0 | 21.8% |
+| go | 97.0 | 11.1% |
+| python | 69.3 | 7.9% |
+| tests | 60.5 | 6.9% |
+| hygiene | 13.7 | 1.6% |
+| js | 8.0 | 0.9% |
+| sql | 2.6 | 0.3% |
+| rust | 1.1 | 0.1% |
+| deps | 0.8 | 0.1% |
+| config | 0.6 | 0.1% |
+| shell | 0.3 | 0.0% |
+| ci | 0.2 | 0.0% |
+| docker | 0.0 | 0.0% |
+
+| Rule (10 slowest in total) | Seconds | Most in one review s |
+| --- | ---: | ---: |
+| `agent/injection-phrase` | 82.8 | 3.41 |
+| `agent/reviewer-directive` | 80.6 | 3.37 |
+| `go/defer-in-loop` | 34.8 | 1.08 |
+| `go/print-debug` | 33.6 | 1.49 |
+| `security/shell-injection` | 29.2 | 1.70 |
+| `security/request-path-traversal` | 25.8 | 1.13 |
+| `go/panic` | 25.4 | 1.07 |
+| `secrets/generic-assignment` | 22.0 | 1.08 |
+| `secrets/github-token` | 21.9 | 0.35 |
+| `security/world-writable` | 20.7 | 1.36 |
+
+| Slowest single calls | Seconds | Corpus | Path |
+| --- | ---: | --- | --- |
+| `tests/untested-change` | 0.92 | site-node-modules | `(change)` |
+| `tests/untested-change` | 0.73 | go-modcache | `(change)` |
+| `tests/untested-change` | 0.71 | site-node-modules | `(change)` |
+| `agent/injection-phrase` | 0.64 | venv-site-packages | `rpds/rpds.cpython-314-darwin.so` |
+| `agent/reviewer-directive` | 0.64 | venv-site-packages | `rpds/rpds.cpython-314-darwin.so` |
+| `tests/untested-change` | 0.61 | go-modcache | `(change)` |
+| `tests/untested-change` | 0.46 | go-modcache | `(change)` |
+| `tests/untested-change` | 0.46 | go-modcache | `(change)` |
+| `tests/untested-change` | 0.44 | go-stdlib | `(change)` |
+| `agent/reviewer-directive` | 0.42 | python-stdlib | `test/test_pathlib/test_pathlib.py` |
+
+| Synthetic case | Lines | Seconds | Slowest rule | Coverage |
+| --- | ---: | ---: | --- | --- |
+| 30k-added src/big.py | 30,000 | 7.29 | `python/debugger` 0.50 s | checked |
+| 30k-modified src/big.py | 30,000 | 8.76 | `security/request-path-traversal` 0.54 s | checked |
+| 30k-added src/big.ts | 30,000 | 1.25 | `security/shell-injection` 0.05 s | checked |
+| 30k-modified src/big.ts | 30,000 | 1.37 | `tests/untested-change` 0.13 s | checked |
+| 30k-added pkg/big.go | 30,000 | 1.26 | `go/print-debug` 0.14 s | checked |
+| 30k-modified pkg/big.go | 30,000 | 1.33 | `go/print-debug` 0.14 s | checked |
+| 30k-added src/big.rs | 30,000 | 0.73 | `agent/reviewer-directive` 0.05 s | checked |
+| 30k-modified src/big.rs | 30,000 | 0.78 | `tests/untested-change` 0.05 s | checked |
+| 30k-added scripts/big.sh | 30,000 | 1.31 | `shell/rm-rf-variable` 0.24 s | checked |
+| 30k-modified scripts/big.sh | 30,000 | 1.46 | `shell/rm-rf-variable` 0.24 s | checked |
+| 30k-added .github/workflows/big.yml | 30,005 | 2.64 | `agent/injection-phrase` 0.71 s | checked |
+| 30k-modified .github/workflows/big.yml | 30,005 | 3.08 | `agent/reviewer-directive` 0.71 s | checked |
+| 30k-added docs/big.md | 30,000 | 0.46 | `agent/injection-phrase` 0.08 s | checked |
+| 30k-modified docs/big.md | 30,000 | 0.50 | `agent/injection-phrase` 0.08 s | checked |
+| 30k-added config/big.yaml | 30,000 | 0.51 | `secrets/github-token` 0.03 s | checked |
+| 30k-modified config/big.yaml | 30,000 | 0.56 | `tests/untested-change` 0.08 s | checked |
+| 30k-added db/big.sql | 30,000 | 2.75 | `sql/grant-all` 0.32 s | checked |
+| 30k-modified db/big.sql | 30,000 | 2.93 | `sql/truncate` 0.33 s | checked |
+| minified-line app.js | 1 | 1.19 | `security/shell-injection` 0.09 s | checked |
+| minified-line app.min.js | 1 | 1.04 | `security/shell-injection` 0.09 s | checked |
+| minified-line data.json | 1 | 0.58 | `config/duplicate-json-key` 0.16 s | checked |
+| minified-line icon.svg | 1 | 0.17 | `agent/reviewer-directive` 0.05 s | checked |
+| string-dense JSON 8 x 1 MiB | 56,000 | 5.34 | `tests/untested-change` 0.84 s | checked |
+| deep-nesting src/deep.py | 2 | 0.00 | `python/is-literal` 0.00 s | checked |
+| deep-nesting src/deep.js | 1 | 1.16 | `security/shell-injection` 0.10 s | checked |
+| deep-nesting src/open.js | 1 | 0.10 | `agent/reviewer-directive` 0.01 s | checked |
+| deep-nesting pkg/deep.go | 1 | 0.09 | `go/print-debug` 0.01 s | checked |
+| deep-nesting src/deep.rs | 1 | 0.04 | `agent/reviewer-directive` 0.00 s | checked |
+| deep-nesting scripts/deep.sh | 30,000 | 0.45 | `shell/rm-rf-variable` 0.05 s | checked |
+| deep-nesting config/deep.yaml | 2,000 | 0.93 | `agent/reviewer-directive` 0.28 s | partial |
+| deep-nesting data/deep.json | 1 | 0.05 | `agent/injection-phrase` 0.01 s | checked |
+| deep-nesting config/deep.toml | 1 | 0.00 | `agent/reviewer-directive` 0.00 s | checked |
+| deep-nesting db/deep.sql | 1 | 0.71 | `sql/not-null-without-default` 0.08 s | checked |
+
+`uv run python scripts/bench.py synthetic --max-rule-seconds 2` exits 1 if
+any rule spends more than 2 seconds in one synthetic case or any budget
+event or rule failure occurs (the slowest case today:
+`tests/untested-change` 0.84 s on string-dense JSON 8 x 1 MiB).
+
+## Known limitations
+
+- **secrets**: test keys and credentials (`test/certdata`, `testdata`) are
+  errors, and `secrets/private-key` is non-waivable: a project path-ignores
+  its fixture directories in trusted config. A `.pem` private key is reported
+  by both `private-key` and `credentials-file`.
+- **security**: no data flow. `eval`/`exec` of any non-literal, a shell
+  command from any variable and disabled TLS verification are errors even
+  when a flag or a REPL makes them intended (56 `security/eval` errors in the
+  standard library, 29 in node_modules). Files the interpreter cannot parse
+  fall back to text matching, which ignores variables (more `security/eval`
+  hits on Python 3.15 than on 3.14).
+- **agent**: `hidden-unicode` reports deliberate Unicode test data
+  (`wazero`'s `names.wast`, CPython's `test_unicode_identifiers.py`) and
+  stacked variation selectors inside strings as errors. `suppression-added`
+  stays a warning for every suppression comment added to source files (0.4 to
+  1.6 per 1,000 lines in library code and in this repository's history), and
+  an item-level Rust allow is reported by it and by `rust/allow-attribute`,
+  both as notes. `gitattributes-changed` is an error for `linguist-generated`
+  on a generated source path outside the built-in generated patterns
+  (`typenum`, `unicode-ident`).
+- **ci**, **docker**, **shell**: the corpora hold few workflows,
+  Dockerfiles and shell scripts (71, 25 and 5 findings in the module cache,
+  none above 0.01 per 1,000 lines), so their precision rests mostly on the
+  clean corpus and examples.
+- **deps**: as added, every manifest entry is a new dependency
+  (`deps/new-dependency` 1.5 notes per 1,000 lines in node_modules); in
+  history mode it reports only real additions.
+- **tests**: `sleep-in-test` and `tautological-assertion` fire on CPython's
+  threading tests and on its tests of equality itself (`assertEqual(v, v)` checks `__eq__`); both stay
+  below 0.5 per 1,000 lines.
+- **python**: `python/syntax-error` reports only on Python 3.15; on older
+  interpreters files with newer syntax are `partial` (60 of the standard
+  library's files on 3.14). `is-literal`, `assert-tuple` and
+  `return-in-finally` report the deliberate samples in CPython's
+  `syntax_warnings.py`.
+- **js**: bundles outside `dist/` and `*.min.js` (`prettier/plugins/*.js`)
+  are reviewed as source; `js/debugger` reports a `debugger` statement a
+  bundled library keeps on purpose.
+- **go**: `go/panic` is close to the threshold (0.95 warnings per 1,000
+  lines in the standard library, 0.92 in the module cache): library code
+  panics on programmer errors by convention.
+- **rust**: `rust/unsafe-block` gives 1.3 warnings per 1,000 lines in FFI and
+  SIMD crates (`libc`, `memchr`); each is a new unsafe block, which is what
+  the rule is for.
+- **sql**: the rules read SQL in other languages' strings; a deliberate
+  whole-table `DELETE` or `UPDATE` there is an error.
+- **config**: `yamlish` rejects two valid but rare YAML constructs (an alias
+  name containing `:` and a flow sequence used as an implicit key), so
+  `config/invalid-yaml` reports them outside fixtures (seen only in the YAML
+  test suite); a fix belongs in `yamlish.py`. A JSON stream in a manifest is
+  still an error.
+- **hygiene**: native binaries are errors wherever they are (one per file:
+  7,988 in the module cache). `hygiene/todo-added` gives 1.4 notes per 1,000
+  lines in the Cargo registry.
+
+## Rerunning
+
+```sh
+# one corpus as added (writes NAME.json and NAME.md into --out-dir)
+uv run python scripts/precision.py added ROOT --name NAME [--exclude GLOB ...] \
+    [--go-latest] [--sample K/N] --out-dir precision-out
+# the last commits of a repository
+uv run python scripts/precision.py history REPO --name NAME --commits 150 \
+    [--rev REV] [--exclude GLOB ...] --out-dir precision-out
+# the tables of this page from several reports
+uv run python scripts/precision.py summary precision-out/*.json --output tables.md
+# rule timing on a corpus, and the synthetic worst cases as a regression check
+uv run python scripts/bench.py added ROOT --name NAME --out-dir precision-out
+uv run python scripts/bench.py synthetic --max-rule-seconds 2
+```
+
+The corpora of this page:
+
+```sh
+STDLIB=$(dirname "$(python3.15 -c 'import os; print(os.__file__)')")
+uv run python scripts/precision.py added "$STDLIB" --name python-stdlib \
+    --exclude 'lib-dynload/**' --exclude 'config-3.15-darwin/**'
+PYTHONPATH=src python3.15 scripts/precision.py added "$STDLIB" --name python-stdlib-py315 \
+    --exclude 'lib-dynload/**' --exclude 'config-3.15-darwin/**'
+uv run python scripts/precision.py added .venv/lib/python3.14/site-packages --name venv-site-packages
+uv run python scripts/precision.py added site/node_modules --name site-node-modules
+uv run python scripts/precision.py added "$(go env GOROOT)/src" --name go-stdlib
+uv run python scripts/precision.py added "$(go env GOMODCACHE)" --name go-modcache \
+    --go-latest --exclude 'cache/**'
+uv run python scripts/precision.py added ~/.cargo/registry/src/index.crates.io-* --name cargo-registry
+uv run python scripts/precision.py added ../_legacy --name legacy \
+    --exclude 'target/**' --exclude '**/node_modules/**'
+uv run python scripts/precision.py history . --rev 9765926 --commits 150 --name repo-history \
+    --exclude 'tests/corpus/**' --exclude 'examples/demo/head/**' \
+    --exclude 'src/codeveto/rules/examples/**' --exclude 'site/src/data/*.json'
+```
+
+`tests/test_precision_smoke.py` runs the script on four sets of the clean
+corpus (`python`, `js`, `ci`, `secrets`) in CI and checks the report shape,
+determinism, zero error findings, history mode on a fixture repository and
+the `summary` command.
