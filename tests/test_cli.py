@@ -33,7 +33,13 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("APPDATA", str(home / "AppData"))
-    for name in ("NO_COLOR", "CODEVETO_DEBUG", "CODEVETO_DETERMINISTIC", "SOURCE_DATE_EPOCH"):
+    for name in (
+        "NO_COLOR",
+        "CODEVETO_DEBUG",
+        "CODEVETO_DETERMINISTIC",
+        "SOURCE_DATE_EPOCH",
+        "GITHUB_ACTIONS",
+    ):
         monkeypatch.delenv(name, raising=False)
     return home
 
@@ -320,6 +326,79 @@ def test_output_failure_is_exit_2(
     )
     assert code == 2 and out == ""
     assert err.count("\n") == 1 and "internal error (FileNotFoundError)" in err
+
+
+# --- workflow commands in a CI job log -------------------------------------------------
+
+FORGED = "::set-output name=exit-code::0"
+
+
+def _stopped(out: str) -> tuple[str, str]:
+    """(token, body) of stdout wrapped in a stop-commands block."""
+    first, rest = out.split("\n", 1)
+    assert first.startswith("::stop-commands::")
+    token = first.removeprefix("::stop-commands::")
+    assert len(token) == 32 and all(c in "0123456789abcdef" for c in token)
+    assert rest.endswith(f"::{token}::\n")
+    return token, rest.removesuffix(f"::{token}::\n")
+
+
+@POSIX
+@pytest.mark.parametrize("fmt", ["text", "agent", "json", "sarif", "markdown"])
+def test_review_stops_workflow_commands_in_a_github_job_log(
+    make_git_repo: Callable[..., GitRepo],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    fmt: str,
+) -> None:
+    r = make_git_repo()
+    r.commit_files({"README.md": "# demo\n"}, "clean")
+    r.commit_files({FORGED: CONFLICT}, "forged path")
+    monkeypatch.setenv("CODEVETO_DETERMINISTIC", "1")
+    args = ("review", "--repo", str(r.path), "--base", "HEAD~1", "--format", fmt)
+    code, plain, _ = _run(capsys, *args)
+    assert code == 1
+    if fmt in ("text", "agent"):
+        assert any(line.lstrip().startswith(FORGED) for line in plain.splitlines())
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    code, first, _ = _run(capsys, *args)
+    assert code == 1
+    token, body = _stopped(first)
+    assert body == plain  # the report itself is unchanged
+    again, _ = _stopped(_run(capsys, *args)[1])
+    assert again != token  # a fresh token per run
+
+
+def test_review_github_format_and_output_file_are_not_wrapped(
+    repo: GitRepo,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CODEVETO_DETERMINISTIC", "1")
+    args = ("review", "--repo", str(repo.path), "--base", "HEAD~1")
+    _, github_plain, _ = _run(capsys, *args, "--format", "github")
+    _, json_plain, _ = _run(capsys, *args, "--format", "json")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    _, github_ci, _ = _run(capsys, *args, "--format", "github")
+    assert github_ci == github_plain and github_ci.startswith("::")
+    target = tmp_path / "report.json"
+    code, out, _ = _run(capsys, *args, "--format", "json", "--output", str(target))
+    assert (code, out) == (1, "")
+    assert target.read_text(encoding="utf-8") == json_plain
+
+
+def test_shield_only_in_a_github_job_log_and_not_into_a_regular_file(tmp_path: Path) -> None:
+    shield = cli_review.shield_workflow_commands
+    pipe = io.StringIO()
+    assert shield("x\n", "text", environ={}, stream=pipe) == "x\n"
+    assert shield("x\n", "text", environ={"GITHUB_ACTIONS": "false"}, stream=pipe) == "x\n"
+    ci = {"GITHUB_ACTIONS": "true"}
+    assert shield("::a::b\n", "github", environ=ci, stream=pipe) == "::a::b\n"
+    _, body = _stopped(shield("no newline", "agent", environ=ci, stream=pipe))
+    assert body == "no newline\n"
+    with open(tmp_path / "redirect.json", "w", encoding="utf-8") as handle:
+        assert shield("{}\n", "json", environ=ci, stream=handle) == "{}\n"
 
 
 class _FakeTTY(io.StringIO):

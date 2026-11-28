@@ -7,6 +7,12 @@ import pytest
 from gitrepo import GitRepo
 
 
+@pytest.fixture(autouse=True)
+def _not_in_a_ci_job_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run as outside GitHub Actions: in a job log, ``review`` wraps stdout in stop-commands."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
 @pytest.fixture
 def make_git_repo(tmp_path: Path) -> Callable[..., GitRepo]:
     """Factory for isolated repositories: ``make_git_repo("name")``."""
