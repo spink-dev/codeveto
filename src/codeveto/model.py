@@ -347,7 +347,8 @@ class Changeset:
 
     ``base``/``head``/``merge_base``/``anchor`` are full object IDs or ``None``
     where the mode has no such revision (``head`` is ``None`` for the private
-    index and the working tree).
+    index and the working tree). ``snapshot`` is the tree OID of the reviewed
+    private index or working tree (staged and worktree modes), else ``None``.
     """
 
     mode: Mode
@@ -358,6 +359,7 @@ class Changeset:
     anchor_source: AnchorSource
     files: tuple[FileChange, ...] = ()
     issues: tuple[str, ...] = ()
+    snapshot: str | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in _MODES:
@@ -366,3 +368,5 @@ class Changeset:
             raise ValueError(f"unknown Changeset.anchor_source {self.anchor_source!r}")
         _check_container("Changeset", "files", self.files, tuple, FileChange)
         _check_container("Changeset", "issues", self.issues, tuple, str)
+        if self.snapshot is not None and not isinstance(self.snapshot, str):
+            raise TypeError("Changeset.snapshot must be a tree OID string or None")

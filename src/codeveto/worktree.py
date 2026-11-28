@@ -1172,4 +1172,5 @@ def read_worktree(
             anchor_source=anchor.source,
             files=files,
             issues=(*issues, *compare_issues, *snapshot.unmatched_issues()),
+            snapshot=new_tree,
         )

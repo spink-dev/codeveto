@@ -1522,7 +1522,9 @@ def read_staged(
         old_tree = git.commit(head)[0] if head else git.empty_tree
         code, out = git.run_status(["write-tree"], ok=(0, 128))
 
-        def staged(files: tuple[FileChange, ...], issues: Iterable[str]) -> Changeset:
+        def staged(
+            files: tuple[FileChange, ...], issues: Iterable[str], tree: str | None = None
+        ) -> Changeset:
             return Changeset(
                 mode="staged",
                 base=head,
@@ -1532,6 +1534,7 @@ def read_staged(
                 anchor_source=anchor.source,
                 files=files,
                 issues=tuple(issues),
+                snapshot=tree,
             )
 
         if code != 0:
@@ -1541,5 +1544,6 @@ def read_staged(
             return staged(
                 (), [f"{unmerged} unmerged index path(s); resolve conflicts before review"]
             )
-        files, issues = _compare(git, old_tree, git._oid(out.strip()), limits)
-        return staged(files, issues)
+        new_tree = git._oid(out.strip())
+        files, issues = _compare(git, old_tree, new_tree, limits)
+        return staged(files, issues, new_tree)
