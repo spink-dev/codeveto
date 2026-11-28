@@ -114,6 +114,51 @@ def test_image_binary_is_silent_but_checked() -> None:
     assert result.coverage[0].status is CoverageStatus.CHECKED
 
 
+@pytest.mark.parametrize("path", ["web/shell.jsp", "web/logo", "templates/page.erb.txt"])
+def test_image_magic_under_a_non_image_name_is_not_silent(path: str) -> None:
+    # A GIF header in front of a server page made the page pass as a silent image.
+    result = _review(_binary(path, flags=frozenset({"image:gif"})))
+    found = [f for f in result.findings if f.rule == "hygiene/binary-file"]
+    assert [(f.severity, f.message) for f in found] == [("note", "Binary file was not reviewed")]
+
+
+def _renamed_binary(old_path: str, path: str, flags: frozenset[str] = frozenset()) -> FileChange:
+    return FileChange(
+        path=path,
+        old_path=old_path,
+        status=FileStatus.RENAMED,
+        kind=FileKind.BINARY,
+        old_mode="100644",
+        new_mode="100644",
+        old_text=None,
+        new_text=None,
+        old_size=10,
+        new_size=10,
+        similarity=100,
+        flags=flags,
+    )
+
+
+@pytest.mark.parametrize(
+    ("old_path", "path", "flags", "expected"),
+    [
+        ("assets/logo.png", "web/logo.jsp", frozenset({"image:gif"}), ["note"]),
+        ("data/blob.bin", "lib/libx.so", frozenset(), ["error"]),
+        ("data/blob.bin", "dist/blob.zip", frozenset(), ["warning"]),
+        ("assets/logo.png", "static/logo.PNG", frozenset({"image:png"}), []),
+        ("lib/libx.so", "lib/libx.so.1", frozenset(), []),
+        ("dist/site.tgz", "data/site.bin", frozenset(), []),
+    ],
+    ids=["image-to-page", "blob-to-library", "blob-to-archive", "image", "library", "downgrade"],
+)
+def test_a_pure_rename_is_silent_unless_its_new_name_is_more_severe(
+    old_path: str, path: str, flags: frozenset[str], expected: list[str]
+) -> None:
+    result = _review(_renamed_binary(old_path, path, flags))
+    found = [f.severity for f in result.findings if f.rule == "hygiene/binary-file"]
+    assert found == expected
+
+
 def test_lfs_pointer_is_a_note() -> None:
     change = FileChange(
         path="assets/video.mp4",
@@ -268,3 +313,111 @@ def test_go_commented_out_code() -> None:
 def test_todo_in_block_comment_line() -> None:
     text = "/*\n * Parser.\n * TODO: handle tabs\n */\nexport {};\n"
     assert _hits(_text("web/a.ts", text), "hygiene/todo-added") == [("web/a.ts", 3)]
+
+
+# --- hygiene/symlink-added -------------------------------------------------------------------
+
+
+def _link(path: str, target: str, *, old_path: str | None = None) -> FileChange:
+    return FileChange(
+        path=path,
+        old_path=old_path,
+        status=FileStatus.RENAMED if old_path else FileStatus.ADDED,
+        kind=FileKind.SYMLINK,
+        old_mode="120000" if old_path else None,
+        new_mode="120000",
+        old_text=None,
+        new_text=None,
+        old_size=None,
+        new_size=None,
+        similarity=100 if old_path else None,
+        symlink_target=target,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "severity"),
+    [
+        ("conftest.py", "error"),
+        ("lib/tasks/deploy.rake", "error"),
+        ("Dockerfile", "error"),
+        ("CLAUDE.md", "error"),
+        (".github/workflows/ci.yml", "error"),
+        ("package.json", "error"),
+        ("package-lock.json", "error"),
+        ("docs/README.md", "warning"),
+        ("bin/tool", "warning"),
+        ("assets/logo.svg", "warning"),
+    ],
+)
+def test_a_symlink_named_as_code_or_config_is_an_error(path: str, severity: str) -> None:
+    # A conftest.py link to a text file made pytest run text that was only ever
+    # reviewed as text, and the warning alone left the review clear.
+    result = _review(_link(path, "docs/notes.txt" if "/" not in path else "../docs/notes.txt"))
+    found = [f for f in result.findings if f.rule == "hygiene/symlink-added"]
+    assert [f.severity for f in found] == [severity]
+    assert (result.verdict.value == "vetoed") is (severity == "error")
+
+
+@pytest.mark.parametrize(
+    ("old_path", "path", "expected"),
+    [
+        ("docs/notes-link", "conftest.py", ["error"]),
+        ("docs/README.md", "docs/guide/README.md", []),
+        ("conftest.py", "tests/conftest.py", []),
+    ],
+    ids=["into-code", "harmless-to-harmless", "code-to-code"],
+)
+def test_a_renamed_symlink_counts_only_when_it_becomes_sensitive(
+    old_path: str, path: str, expected: list[str]
+) -> None:
+    result = _review(_link(path, "docs/notes.txt", old_path=old_path))
+    found = [f.severity for f in result.findings if f.rule == "hygiene/symlink-added"]
+    assert found == expected
+
+
+def _retargeted(path: str, target: str, *, old_path: str | None = None) -> FileChange:
+    return FileChange(
+        path=path,
+        old_path=old_path,
+        status=FileStatus.RENAMED if old_path else FileStatus.MODIFIED,
+        kind=FileKind.SYMLINK,
+        old_mode="120000",
+        new_mode="120000",
+        old_text=None,
+        new_text=None,
+        old_size=None,
+        new_size=None,
+        similarity=60 if old_path else None,
+        symlink_target=target,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("conftest.py", [("error", "Symlink retargeted under a python file name")]),
+        (".github/workflows/ci.yml", [("error", "Symlink retargeted as a workflow file")]),
+        ("CLAUDE.md", [("error", "Symlink retargeted as an agent-config file")]),
+        ("requirements.txt", [("error", "Symlink retargeted as a manifest file")]),
+        ("docs/README.md", []),
+        ("bin/tool", []),
+    ],
+)
+def test_retargeting_a_sensitive_symlink_is_reported_like_adding_it(
+    path: str, expected: list[tuple[str, str]]
+) -> None:
+    # Pointing an existing conftest.py link at another file changed the Python
+    # pytest runs without any reviewed content, and nothing was reported.
+    target = "docs/payload.txt" if "/" not in path else "../docs/payload.txt"
+    result = _review(_retargeted(path, target))
+    found = [(f.severity, f.message) for f in result.findings if f.rule == "hygiene/symlink-added"]
+    assert found == expected
+
+
+def test_a_sensitive_symlink_moved_with_a_new_target_counts_as_retargeted() -> None:
+    moved = _review(_retargeted("tests/conftest.py", "../docs/payload.txt", old_path="conftest.py"))
+    assert [f.severity for f in moved.findings if f.rule == "hygiene/symlink-added"] == ["error"]
+    escaping = _review(_retargeted("conftest.py", "../../home/ci/.netrc"))
+    assert {f.rule for f in escaping.findings} >= {"hygiene/symlink-escapes-repo"}
+    assert "hygiene/symlink-added" not in {f.rule for f in escaping.findings}

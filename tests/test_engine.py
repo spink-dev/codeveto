@@ -891,10 +891,12 @@ def _ignored_above(rule_id: str) -> FileChange:
 
 def test_unchanged_inline_ignore_is_honoured_when_allowed() -> None:
     reg = Registry()
-    word_rule(reg, "danger", rule_id="demo/danger")
-    allowed = run(
-        cs(_ignored_above("demo/danger")), reg, policy=DefaultPolicy(allow_inline_ignores=True)
-    )
+    word_rule(reg, "danger", rule_id="demo/danger", evidence=False)
+    # The ignore covered a demo/danger hit at the anchor, and still covers its line.
+    old = "# codeveto-ignore: demo/danger -- reviewed in #42\nvalue = danger(0)\n"
+    new = "# codeveto-ignore: demo/danger -- reviewed in #42\nvalue = danger(1)\n"
+    rewritten = FileChange.from_texts("a.py", old, new)
+    allowed = run(cs(rewritten), reg, policy=DefaultPolicy(allow_inline_ignores=True))
     assert allowed.findings == () and allowed.verdict is Verdict.CLEAR
     [suppressed] = allowed.suppressed
     assert (suppressed.via, suppressed.reason, suppressed.finding.line) == (
@@ -902,7 +904,7 @@ def test_unchanged_inline_ignore_is_honoured_when_allowed() -> None:
         "reviewed in #42",
         2,
     )
-    disabled = run(cs(_ignored_above("demo/danger")), reg)
+    disabled = run(cs(rewritten), reg)
     assert found(disabled) == [("a.py", 2, "new")]
     assert [p.why for p in disabled.proposed_ignores] == ["inline-ignores-disabled"]
     assert not disabled.proposed_ignores[0].comment_changed

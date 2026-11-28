@@ -228,7 +228,8 @@ def test_dockerfile_exec_form_and_data_heredocs_are_not_shell() -> None:
         "EOF\n"
         "USER nobody\n"
     )
-    assert _lines(text, "shell/curl-pipe-shell", path="Dockerfile") == []
+    # The exec form runs sh -c with its script; the heredoc fed to cat is data.
+    assert _lines(text, "shell/curl-pipe-shell", path="Dockerfile") == [2]
     assert _lines(text, "shell/eval", path="Dockerfile") == []
 
 

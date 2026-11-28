@@ -682,7 +682,25 @@ class FileContext:
         """
         issues = [f"lexer: {issue}" for issue in self.spans.issues] if self.spans.partial else []
         if self._language == "yaml" and self._yaml is not None:
-            issues.extend(f"yaml: {note}" for note in self._yaml.unsupported)
+            # A templated configuration file (a Helm chart template) is not
+            # YAML until rendered: what the reader cannot read is expected.
+            # A templated workflow still counts: a runner reads it as YAML.
+            template = self._file_class == "config" and _yamlish.templated(
+                self._change.new_text or ""
+            )
+            if not template:
+                issues.extend(f"yaml: {note}" for note in self._yaml.unsupported)
+            if self._file_class == "workflow" or (self._file_class == "config" and not template):
+                # A document with a syntax error is dropped, so the rules that
+                # read workflows and configuration never saw it. When a rule
+                # reports the error the finding blocks anyway; when none does
+                # (a fixture, an old side already broken, a tab a runner may
+                # accept, a templated workflow) the file must not count as
+                # checked.
+                issues.extend(
+                    f"yaml: line {error.line}: {error.message}; the document was not read"
+                    for error in self._yaml.errors
+                )
         return tuple(issues)
 
 

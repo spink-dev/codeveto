@@ -1,0 +1,13 @@
+description = "A workflow points pip at an extra index and turns off the Go checksum database"
+
+[[files]]
+path = ".github/workflows/ci.yml"
+new = "ci.new.yml.txt"
+
+[[hits]]
+rule = "deps/registry-override"
+line = 9
+
+[[hits]]
+rule = "deps/insecure-registry"
+line = 10
