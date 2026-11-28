@@ -1136,10 +1136,12 @@ WEAKENED_CASES: list[tuple[str, str | None, list[tuple[str, str]]]] = [
         [],
     ),
     (
+        # Trusted config may enable the rule the anchor disabled; the new
+        # repository ignore would still hide it under docs/.
         "moved disable to an ignore",
         edit('disable = ["hygiene/todo-added"]', "")
         + ignore_toml("docs/", rules=("hygiene/todo-added",)),
-        [],
+        [("ignore-added", "ignore[1].paths[0]")],
     ),
     (
         "rule disabled",
@@ -1274,8 +1276,24 @@ def test_weakened_without_anchor_config() -> None:
     assert [(w.kind, w.key) for w in disabled] == [("rule-disabled", "rules.disable[0]")]
     added = weakened(None, ignore_toml("tests/fixtures/**", rules=("secrets/private-key",)), REG)
     assert [w.kind for w in added] == ["ignore-added"]
-    # Ignoring a rule that is off anyway is not a weakening.
-    assert weakened(None, ignore_toml("src/**", rules=("python/print-call",)), REG) == []
+    # A rule off by default still counts: trusted config may enable it, and the
+    # repository's ignores and severities then apply to it.
+    off = weakened(None, ignore_toml("src/**", rules=("python/print-call",)), REG)
+    assert [(w.kind, w.key) for w in off] == [("ignore-added", "ignore[0].paths[0]")]
+    lowered = weakened(
+        '[rules.severity]\n"python/print-call" = "warning"\n',
+        '[rules.severity]\n"python/print-call" = "note"\n',
+        REG,
+    )
+    assert [(w.kind, w.key) for w in lowered] == [
+        ("severity-lowered", 'rules.severity."python/print-call"')
+    ]
+    disabled_off = weakened(
+        '[rules]\ndisable = ["python/bare-except"]\n',
+        '[rules]\ndisable = ["python/bare-except"]\n' + ignore_toml("a/**", rules=("python/*",)),
+        REG,
+    )
+    assert [w.kind for w in disabled_off] == ["ignore-added"]
     # An anchor config that does not parse is compared as if absent.
     assert weakened("[[broken", 'fail_on = "warning"\n', REG) == []
     gone = weakened(ANCHOR, None, REG)
@@ -1351,7 +1369,8 @@ def test_catch_all_is_decided_from_the_pattern_alone() -> None:
     [
         ("tests/fixtures/**", "secrets/private-key", None),
         ("tests/fixtures/keys/a.pem", "*", None),
-        ("docs/", "agent/*", None),
+        ("docs/", "agent/*", "'docs/CODEOWNERS'"),
+        ("docs/examples/", "agent/*", None),
         ("site/src/data/*.json", "*", None),
         ("examples/demo/head/**", "*", None),
         (".github/**", "hygiene/*", None),  # waivable rules only
@@ -1381,6 +1400,61 @@ def test_non_waivable_ignore_paths(pattern: str, selector: str, problem: str | N
     assert (err.key, err.restriction) == ("ignore[0].paths[1]", "non-waivable-path")
     assert problem in err.problem
     layer(text, "user")
+
+
+# Protected paths no fixed probe matches (SPEC 6.3), decided by glob intersection.
+@pytest.mark.parametrize(
+    ("pattern", "witness"),
+    [
+        (".github/workflows/release.yml", ".github/workflows/release.yml"),
+        (".github/workflows/*.yaml", ".github/workflows/.yaml"),
+        (".gitea/workflows/ci.yaml", ".gitea/workflows/ci.yaml"),
+        (".forgejo/workflows/deploy.yml", ".forgejo/workflows/deploy.yml"),
+        (".claude/commands/**", ".claude/commands/x"),
+        (".claude/settings.local.json", ".claude/settings.local.json"),
+        (".devcontainer/post-create.sh", ".devcontainer/post-create.sh"),
+        (".clinerules/**", ".clinerules/x"),
+        (".cursor/rules/*.md", ".cursor/rules/.md"),
+        (".codex/AGENTS.md", ".codex/AGENTS.md"),
+        ("docs/CODEOWNERS", "docs/CODEOWNERS"),
+        ("action.yaml", "action.yaml"),
+        # At any depth, a pattern may not spell out a protected name.
+        ("docs/CLAUDE.md", "docs/CLAUDE.md"),
+        ("src/app/AGENTS.md", "src/app/AGENTS.md"),
+        ("tools/release/action.yml", "tools/release/action.yml"),
+        ("pkg/.vscode/settings.json", "pkg/.vscode/settings.json"),
+        ("web/.claude/agents/*.md", "web/.claude/agents/.md"),
+        ("docs/CLA?DE.md", "docs/CLAUDE.md"),
+        ("docs/[A-Z]LAUDE.md", "docs/CLAUDE.md"),
+        ("lib/*/GEMINI.md", "lib/x/GEMINI.md"),
+        ("x/**/.mcp.json", "x/.mcp.json"),
+    ],
+)
+def test_protected_paths_beyond_the_probes_are_refused(pattern: str, witness: str) -> None:
+    for selector in ("agent/hidden-unicode", "agent/*", "*"):
+        err = error_of(ignore_toml(pattern, rules=(selector,)))
+        assert (err.key, err.restriction) == ("ignore[0].paths[0]", "non-waivable-path")
+        assert f"it matches the protected path {witness!r}" in err.problem, err.problem
+    layer(ignore_toml(pattern, rules=("hygiene/*",)))  # waivable rules may
+    layer(ignore_toml(pattern, rules=("agent/*",)), "user")  # trusted layers are unrestricted
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "tests/fixtures/**",
+        "testdata/keys/*.pem",
+        "src/vendor/certs/*",
+        "tests/fixtures/",
+        "tests/fixtures/*.json",
+        "docs/examples/*.md",
+        "spec/fixtures/github/workflow.yml",
+        "tests/corpus/defects/agent/**",
+        "examples/demo/head/.github.txt",
+    ],
+)
+def test_fixture_ignores_of_non_waivable_rules_stay_valid(pattern: str) -> None:
+    layer(ignore_toml(pattern, rules=("secrets/private-key", "agent/*")))
 
 
 @pytest.mark.parametrize("probe", configmod.PROTECTED_PROBES)
