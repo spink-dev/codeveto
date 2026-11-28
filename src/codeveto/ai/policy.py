@@ -11,8 +11,10 @@ blocking finding makes the review ``vetoed`` whatever the issues say):
 | ``complete`` | - | - | - |
 
 ``--ai-optional`` only covers a pass that could not start (the extra is not
-installed, no credentials, bad settings, the capability step failed); it
-never overrides ``blocking`` or ``required``.
+installed, no credentials, bad settings, the capability step failed, the
+provider rejected the credentials, model or request before any packet
+verified, the secrets pack is missing, or a harness responses document is
+unusable or stale); it never overrides ``blocking`` or ``required``.
 
 AI findings (verified, ``source: "ai"``, rule ``ai/<category>``): with
 ``blocking = true`` a ``high`` finding is a blocking ``error`` (unless
