@@ -422,10 +422,23 @@ EXAMPLES = {
             '{"image": "mcr.microsoft.com/devcontainers/python:3.12", "postCreateCommand": "make"}\n',
             expect=[(".devcontainer/devcontainer.json", None, "new")],
         ),
-        good(
+        bad(
             ".vscode/launch.json",
-            '{\n  "version": "0.2.0",\n  "configurations": []\n}\n',
-            note="Debugger launch settings are not agent tool configuration.",
+            '{\n  "version": "0.2.0",\n  "configurations": [{"preLaunchTask": "setup"}]\n}\n',
+            expect=[(".vscode/launch.json", None, "new")],
+            note="A launch configuration runs its program and pre-launch task when started.",
+        ),
+        bad(
+            ".yarnrc.yml",
+            "nodeLinker: node-modules\nyarnPath: .yarn/releases/yarn-4.5.0.cjs  # expect\n",
+            old="nodeLinker: node-modules\n",
+            note="Yarn runs the file named by yarnPath for every yarn command.",
+        ),
+        good(
+            ".yarnrc.yml",
+            "nodeLinker: pnp\n",
+            old="nodeLinker: node-modules\n",
+            note="Other Yarn settings are not reported.",
         ),
         good(
             "docs/mcp.md",

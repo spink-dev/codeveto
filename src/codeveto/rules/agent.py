@@ -1723,6 +1723,24 @@ _INSTRUCTION_FILES = _globs(
     "**/.windsurf/rules/**",
     "**/.clinerules",
     "**/.clinerules/**",
+    # Kiro steering, Roo Code, Zed, aider, Junie, Copilot prompt files, chat modes and custom
+    # agents, Continue, Amazon Q, Augment and Goose
+    "**/.kiro/steering/**",
+    "**/.roo/rules/**",
+    "**/.roo/rules-*/**",
+    "**/.roorules",
+    "**/.roorules-*",
+    ".rules",
+    "CONVENTIONS.md",
+    "**/.junie/guidelines.md",
+    ".github/prompts/**",
+    ".github/chatmodes/**",
+    ".github/agents/**",
+    "**/.continue/rules/**",
+    "**/.amazonq/rules/**",
+    "**/.augment-guidelines",
+    "**/.augment/rules/**",
+    "**/.goosehints",
 )
 _TOOL_CONFIG_FILES = _globs(
     "**/.mcp.json",
@@ -1734,8 +1752,25 @@ _TOOL_CONFIG_FILES = _globs(
     "**/.devcontainer/**",
     "**/.cursor/**",
     "**/.gemini/**",
-    "**/.zed/settings.json",
+    "**/.zed/**",
+    "**/.devcontainer.json",
+    "**/.vscode/launch.json",
+    "**/opencode.json",
+    "**/opencode.jsonc",
+    "**/.opencode/**",
+    "**/.kiro/**",
+    "**/.roo/**",
+    "**/.roomodes",
+    "**/.continue/**",
+    "**/.amazonq/**",
+    "**/.aider.conf.yml",
+    "**/.aider.conf.yaml",
+    "**/.idea/runConfigurations/**",
+    "**/.run/*.run.xml",
+    "**/.envrc",
 )
+_YARNRC = _globs("**/.yarnrc.yml", "**/.yarnrc.yaml")
+_YARN_PATH = re.compile(r"[ \t]*[\"']?yarnPath[\"']?[ \t]*:")
 
 
 def _instruction_path(path: str | None) -> bool:
@@ -1767,7 +1802,10 @@ def _verb(ctx: FileContext) -> str:
         "Windsurf and Cline rules) are read by every coding agent and many AI reviewers as "
         "standing orders. A change to them changes what the next agent does in this "
         "repository, so a human should read it. Besides the agent-config class of SPEC 5.4 "
-        "this covers AGENT.md, CLAUDE.local.md, .github/instructions/ and .windsurf/rules/."
+        "this covers AGENT.md, CLAUDE.local.md, .github/instructions/, .windsurf/rules/, "
+        "Kiro steering, Roo Code rules, Zed's .rules, aider's CONVENTIONS.md, Junie "
+        "guidelines, Copilot prompt files, chat modes and agents, Continue, Amazon Q and "
+        "Augment rules and .goosehints. Paths match whatever their case."
     ),
     hint="Read the instruction change as you would read code that runs with your permissions.",
     tags={"agent", "config"},
@@ -1786,10 +1824,13 @@ def instructions_changed(ctx: FileContext) -> Iterator[Hit]:
     scope="file",
     rationale=(
         "Agent and editor tool settings (.mcp.json, .claude/, .codex/, .vscode/settings.json, "
-        "tasks.json and mcp.json, .devcontainer/, .cursor/, .gemini/, .zed/settings.json) "
-        "decide which tools and MCP servers an agent may start, which commands run without "
-        "asking and what runs when the folder opens. A change to them changes what code runs "
-        "on every developer's machine."
+        "tasks.json, launch.json and mcp.json, .devcontainer/ and .devcontainer.json, "
+        ".cursor/, .gemini/, .zed/, opencode.json and .opencode/, .kiro/, .roo/ and "
+        ".roomodes, .continue/, .amazonq/, .aider.conf.yml, JetBrains run configurations, "
+        ".envrc) decide which tools and MCP servers an agent may start, which commands run "
+        "without asking and what runs when the folder opens. A change to them changes what "
+        "code runs on every developer's machine. A changed yarnPath in .yarnrc.yml is "
+        "reported too: Yarn runs that file for every command."
     ),
     hint="Check every new server, command, hook and permission in the change.",
     tags={"agent", "config"},
@@ -1799,6 +1840,14 @@ def tool_config_changed(ctx: FileContext) -> Iterator[Hit]:
         hit = _change_hit(ctx, f"Agent tool configuration {_verb(ctx)}")
         if hit is not None:
             yield hit
+    elif _matches(_YARNRC, ctx.path):
+        for number, line in ctx.changed_lines():
+            if line.at_line_start and _YARN_PATH.match(line):
+                yield Hit(
+                    number,
+                    message="Yarn yarnPath changed: every yarn command runs that file",
+                    evidence=_short(line, 80),
+                )
 
 
 # --- Auto-approval ---------------------------------------------------------------------------

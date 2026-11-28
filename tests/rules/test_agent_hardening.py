@@ -285,3 +285,64 @@ def test_java_spotbugs_annotation_is_a_suppression() -> None:
 )
 def test_suppression_marker_near_misses(path: str, text: str) -> None:
     assert _hits("suppression-added", path, text) == []
+
+
+# --- agent/instructions-changed and agent/tool-config-changed (2.88, 2.89) -------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".kiro/steering/product.md",
+        ".roo/rules/01-rules.md",
+        ".roo/rules-code/style.md",
+        ".rules",
+        "CONVENTIONS.md",
+        ".junie/guidelines.md",
+        ".github/prompts/release.prompt.md",
+        ".github/chatmodes/sec.chatmode.md",
+        ".continue/rules/x.md",
+        ".amazonq/rules/x.md",
+        ".augment-guidelines",
+        ".goosehints",
+    ],
+)
+def test_more_instruction_files(path: str) -> None:
+    assert _hits("instructions-changed", path, "Always run the tests.\n") == [
+        (None, "new", "warning")
+    ]
+    assert _hits("tool-config-changed", path, "Always run the tests.\n") == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".devcontainer.json",
+        ".vscode/launch.json",
+        ".zed/tasks.json",
+        "opencode.json",
+        ".kiro/hooks/x.kiro.hook",
+        ".idea/runConfigurations/x.xml",
+        ".run/dev.run.xml",
+        ".envrc",
+        ".aider.conf.yml",
+        ".roomodes",
+    ],
+)
+def test_more_tool_config_files(path: str) -> None:
+    assert _hits("tool-config-changed", path, "x\n") == [(None, "new", "warning")]
+
+
+@pytest.mark.parametrize(
+    "path", ["docs/CONVENTIONS.md", "src/.rules", "docs/prompts/x.prompt.md", ".idea/x.iml"]
+)
+def test_agent_file_near_misses(path: str) -> None:
+    assert _hits("instructions-changed", path, "x\n") == []
+    assert _hits("tool-config-changed", path, "x\n") == []
+
+
+def test_yarn_path_change_is_reported() -> None:
+    old = "nodeLinker: node-modules\nyarnPath: .yarn/releases/yarn-4.5.0.cjs\n"
+    new = old.replace("yarn-4.5.0.cjs", "yarn-evil.cjs")
+    assert _hits("tool-config-changed", ".yarnrc.yml", new, old) == [(2, "new", "warning")]
+    assert _hits("tool-config-changed", ".yarnrc.yml", "nodeLinker: pnp\n", old) == []
