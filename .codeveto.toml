@@ -11,3 +11,22 @@ paths = [
 ]
 rules = ["*"]
 reason = "Deliberate defects used as fixtures, rule examples and website demo data"
+
+[[ignore]]
+paths = [
+  "tests/rules/test_agent_hardening.py",
+  "tests/rules/test_secrets_hardening.py",
+  "tests/test_publish_forge_gaps.py",
+]
+rules = [
+  "agent/auto-approve-enabled",
+  "agent/injection-phrase",
+  "agent/reviewer-directive",
+  "secrets/url-credentials",
+]
+reason = "Tests of these rules hold the flags, directives, phrases and URLs they detect as data"
+
+[[ignore]]
+paths = ["src/codeveto/rules/security.py"]
+rules = ["security/host-key-verification-disabled"]
+reason = "The rule's own evidence strings name the ssh option it reports"
