@@ -624,6 +624,63 @@ def test_a_key_block_without_an_end_marker_is_redacted_to_the_cap() -> None:
     assert texts[402] == "# MHcCAQEEIBody"
 
 
+def _fake_b64(seed: int, lines: int, width: int = 64) -> list[str]:
+    """Base64-looking key body lines built at run time (no key material in the repository)."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    state = seed
+    out = []
+    for _ in range(lines):
+        chars = []
+        for _ in range(width):
+            state = (state * 1103515245 + 12345) % 2**31
+            chars.append(alphabet[state % 64])
+        out.append("".join(chars))
+    return out
+
+
+def test_putty_keys_outside_key_files_are_redacted() -> None:
+    """A PuTTY key written by a provisioning script: no rule reports it outside .ppk files."""
+    public, private = _fake_b64(1, 2), _fake_b64(2, 3)
+    text = (
+        "#!/bin/sh\ncat > deploy.ppk <<'EOF'\nPuTTY-User-Key-File-3: ssh-ed25519\n"
+        "Encryption: none\nComment: deploy\nPublic-Lines: 2\n"
+        + "".join(f"{line}\n" for line in public)
+        + "Private-Lines: 3\n"
+        + "".join(f"{line}\n" for line in private)
+        + "Private-MAC: "
+        + "ab" * 32
+        + "\nEOF\n"
+    )
+    for change in (
+        FileChange.from_texts("deploy/setup.sh", None, text),
+        FileChange.from_texts("deploy/setup.sh", text, None),  # removed lines
+    ):
+        result = build(changeset(change), registry=REAL)
+        assert not any(line in all_text(result) for line in private)
+        side = "new" if change.new_text else "old"
+        texts = {n: t for p in result.packets for (s, n), t in p.anchors.items() if s == side}
+        assert [texts[n] for n in range(9, 13)] == ["[REDACTED:secrets/private-key]"] * 4
+        assert texts[8] == public[1] and texts[13].startswith("Private-MAC: ")
+
+
+def test_ssh_com_private_keys_are_redacted() -> None:
+    """The RFC 4716 / SSH.com private key form (four dashes and spaces) PuTTYgen exports."""
+    body = _fake_b64(3, 6)
+    text = (
+        'notes\n---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: "rsa-key"\n'
+        + "".join(f"{line}\n" for line in body)
+        + "---- END SSH2 ENCRYPTED PRIVATE KEY ----\nmore notes\n"
+    )
+    [packet] = build(
+        changeset(FileChange.from_texts("deploy/keys.txt", None, text)),
+        registry=registry(detectors=False),
+    ).packets
+    redacted = [n for (_, n), t in packet.anchors.items() if t == "[REDACTED:secrets/private-key]"]
+    assert redacted == list(range(2, 11))
+    assert packet.anchors[("new", 1)] == "notes" and packet.anchors[("new", 11)] == "more notes"
+    assert not any(line in packet.message for line in body)
+
+
 def test_one_line_keys_are_redacted() -> None:
     line = (
         '{"private_key": "-----BEGIN PRIVATE KEY-----\\nMIIEv'

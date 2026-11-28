@@ -22,9 +22,11 @@
    every line treated as added, regardless of the review policy. Each
    ``Hit.redact`` span becomes ``[REDACTED:<rule id>]``; a hit without spans
    redacts its whole lines, a file-level hit its whole side. As a backstop,
-   every line from a ``-----BEGIN ... PRIVATE KEY-----`` marker to its END
+   every line from a ``-----BEGIN ... PRIVATE KEY-----`` marker (or the
+   SSH.com ``---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`` form) to its END
    marker is redacted whole, whatever comment leaders surround it, even when
-   no rule reported it. Sensitive files are scanned the same way, though
+   no rule reported it, and so are a PuTTY key's ``Private-Lines: N`` line
+   and the N lines after it. Sensitive files are scanned the same way, though
    never packetized, so their values are known. A value of at least 8
    characters that a span or a key body covered is also replaced wherever
    else it occurs as a whole token (in any file), never inside a longer
@@ -301,8 +303,12 @@ class _Secrets:
     whole: dict[int, str] = field(default_factory=dict)
 
 
-_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
-_KEY_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+# PEM and PGP armour (five dashes) and the SSH.com / RFC 4716 form PuTTYgen exports
+# ("---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----", four dashes and spaces).
+_KEY_BEGIN = re.compile(r"-{4,5} ?BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)? ?-{4,5}")
+_KEY_END = re.compile(r"-{4,5} ?END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)? ?-{4,5}")
+# PuTTY .ppk: "Private-Lines: N" is followed by N lines of the private key.
+_PUTTY_PRIVATE = re.compile(r"Private-Lines:[ \t]{0,5}([0-9]{1,4})")
 _KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{16,}")
 
 
@@ -310,22 +316,27 @@ def _key_blocks(lines: Sequence[str], found: _Secrets, values: dict[str, str]) -
     """Redact every private key block whole: BEGIN marker line through its END marker line.
 
     Without an END marker the block runs for at most :data:`_KEY_MAX_LINES`
-    lines. Base64 runs of 16 or more characters inside a block are recorded as
-    secret values, so a copy of the key elsewhere is redacted too.
+    lines. A PuTTY key's ``Private-Lines: N`` line and the N lines after it
+    are a block too. Base64 runs of 16 or more characters inside a block are
+    recorded as secret values, so a copy of the key elsewhere is redacted too.
     """
     index = 0
     while index < len(lines):
         begin = _KEY_BEGIN.search(lines[index])
-        if begin is None:
+        putty = _PUTTY_PRIVATE.search(lines[index]) if begin is None else None
+        if begin is None and putty is None:
             index += 1
             continue
         last = min(len(lines), index + _KEY_MAX_LINES) - 1
         stop = last
-        for probe in range(index, last + 1):
-            start = begin.end() if probe == index else 0
-            if _KEY_END.search(lines[probe], start):
-                stop = probe
-                break
+        if putty is not None:
+            stop = min(last, index + int(putty.group(1)))
+        else:
+            for probe in range(index, last + 1):
+                start = begin.end() if probe == index and begin is not None else 0
+                if _KEY_END.search(lines[probe], start):
+                    stop = probe
+                    break
         for n in range(index, stop + 1):
             found.whole.setdefault(n + 1, _KEY_RULE)
             for body in _KEY_BODY.finditer(lines[n]):
