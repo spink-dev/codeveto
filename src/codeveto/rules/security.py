@@ -8529,3 +8529,276 @@ def mass_assignment(ctx: FileContext) -> Iterator[Hit]:
                 yield hit
     if f.incomplete:
         raise PartialCoverage("a call too long to read whole")
+
+
+# --- security/template-injection -----------------------------------------------------------------
+
+
+def _code_value(
+    f: _File, view: _View, env: _Env, a: int, b: int
+) -> tuple[str, bool, list[_Piece]] | None:
+    """How a non-literal template or expression source enters ``view.code[a:b]``.
+
+    Returns ``(what, weak, bindings)``: a request value or a string built from
+    a non-literal (directly or through a variable) is strong; a variable with
+    no binding in scope (a parameter, an attribute) is weak; literals,
+    constants, variables bound only to literals or call results (a file read,
+    a template loader) and other call results are ``None``.
+    """
+    source = _REQUEST_SOURCES.get(f.lang)
+    e = _expr(f, view, a, b)
+    kind = _kind(e)
+    if kind is None:
+        return None
+    if source is not None and source.match(view.code[a:b].lstrip()):
+        return "a request value", False, []
+    if kind in _BUILT:
+        if f.lang == "go" and all(
+            _GO_EXPORTED.match(n) and not re.search(re.escape(n) + r"\s*\(", e.rest)
+            for n in _value_names(e.rest)
+        ):
+            return None  # literals joined with package constants (traceviewer.CommonStyle)
+        return f"a string built by {kind}", False, []
+    if kind != "variable":
+        return None
+    name = e.rest.strip()
+    pieces = env.lookup(name)
+    if not pieces:
+        if _literal_declared(f, name):
+            return None
+        return "a variable", True, []
+    for p in pieces[:8]:
+        code = f.view(p.stmt).code[p.start : p.end].strip()
+        if source is not None and source.match(code.removeprefix("await").lstrip()):
+            return "a request value via a variable", False, pieces
+    for x in _binding_exprs(f, pieces):
+        inner = _kind(x)
+        if inner in _BUILT:
+            return f"a string built by {inner} via a variable", False, pieces
+    return None
+
+
+_GO_EXPORTED = re.compile(r"\A[a-z]\w{0,63}\s*\.\s*[A-Z]\w{0,63}\Z")
+"""A package-qualified exported name in Go (a constant or package variable)."""
+
+
+def _literal_declared(f: _File, name: str) -> bool:
+    """Is ``name`` assigned a string literal somewhere in the file (a package-level constant
+    declared after its use, or in a ``const (...)`` block)?"""
+    if not re.fullmatch(r"[A-Za-z_$][\w$]{0,63}", name):
+        return False
+    decl = re.compile(
+        r"\A\s*(?:(?:const|var|val|let|final|static|private|public)\s+){0,4}"
+        + re.escape(name)
+        + r"\s*(?::?\s*[\w.\[\]]{1,40}\s*)?:?=\s*[\"'`]"
+    )
+    return any(decl.match(line) for line in f.ctx.lines if name in line)
+
+
+def _code_hits(f: _File, find: _Finder, prefilter: re.Pattern[str], message: str) -> Iterator[Hit]:
+    """One hit per statement for sink arguments that hold code or a template from data."""
+    for stmt, env in _walk(f):
+        if not prefilter.search(stmt.masked):
+            continue
+        view = f.view(stmt)
+        for offset, a, b, label in find(f, view):
+            found = _code_value(f, view, env, a, b)
+            if found is None:
+                continue
+            what, weak, pieces = found
+            text = view.text[a:b]
+            bound = [p for p in pieces if p.stmt is not stmt]
+            if bound:
+                text = f"{text} = {_binding_text(f, bound)}"
+            hit = f.hit(
+                stmt.start + offset,
+                [
+                    (stmt.start_line, stmt.end_line),
+                    *((p.stmt.start_line, p.stmt.end_line) for p in pieces),
+                ],
+                message.format(label=label, what=what),
+                _evidence(label, what, text),
+                weak=weak,
+                name_sink=True,
+            )
+            if hit is not None:
+                yield hit
+                break
+
+
+def _reader_arg(index: int) -> _Pick:
+    """Argument ``index``, or the text inside ``new StringReader(...)`` there (FreeMarker)."""
+    plain = _pos(index)
+
+    def pick(view: _View, lo: int, hi: int, args: list[tuple[int, int]]) -> tuple[int, int] | None:
+        chosen = plain(view, lo, hi, args)
+        if chosen is None:
+            return None
+        a, b = chosen
+        m = re.compile(r"\s*(?:new\s+)?StringReader\s*\(").match(view.code, a, b)
+        if m is None:
+            return None
+        close = _close(view.code, m.end() - 1)
+        if close is None or close > b:
+            return None
+        inner = _split(view.code, m.end(), close)
+        return inner[0] if inner else None
+
+    return pick
+
+
+def _min_args(count: int, pick: _Pick) -> _Pick:
+    def wrapped(
+        view: _View, lo: int, hi: int, args: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        return pick(view, lo, hi, args) if len(args) >= count else None
+
+    return wrapped
+
+
+_TEMPLATE_SINKS: dict[str, tuple[tuple[re.Pattern[str], _Pick], ...]] = {
+    "python": (
+        (
+            re.compile(r"(?<![\w.])(?:flask\s*\.\s*)?render_template_string\s*\("),
+            _pos(0, "source"),
+        ),
+        (
+            re.compile(
+                r"(?<![\w.])(?:jinja2|mako\s*\.\s*template|django\s*\.\s*template|"
+                r"tornado\s*\.\s*template)\s*\.\s*Template\s*\("
+            ),
+            _pos(0, "source", "text", "template_string"),
+        ),
+    ),
+    "javascript": (
+        (re.compile(r"(?<![\w$.])(?:ejs|pug|jade)\s*\.\s*(?:render|compile)\s*\("), _pos(0)),
+        (
+            re.compile(
+                r"(?<![\w$.])(?:Handlebars|handlebars|hbs)\s*\.\s*(?:compile|precompile)\s*\("
+            ),
+            _pos(0),
+        ),
+        (re.compile(r"(?<![\w$.])(?:nunjucks|env)\s*\.\s*renderString\s*\("), _pos(0)),
+        (re.compile(r"(?<![\w$.])(?:_|lodash)\s*\.\s*template\s*\("), _pos(0)),
+        (re.compile(r"(?<![\w$.])doT\s*\.\s*(?:template|compile)\s*\("), _pos(0)),
+    ),
+    "java": (
+        (
+            re.compile(r"\b\w{0,40}[Vv]elocity\w{0,20}\s*\.\s*evaluate\s*\("),
+            _min_args(4, _pos(3)),
+        ),
+        (re.compile(r"\b\w{0,40}[Jj]injava\s*\.\s*render(?:ForResult)?\s*\("), _pos(0)),
+    ),
+}
+_TEMPLATE_SINKS["typescript"] = _TEMPLATE_SINKS["javascript"]
+_TEMPLATE_SINKS["kotlin"] = _TEMPLATE_SINKS["java"]
+_PY_TEMPLATE_CLASSES = frozenset(
+    {
+        "jinja2.Template",
+        "jinja2.environment.Template",
+        "mako.template.Template",
+        "django.template.Template",
+        "django.template.base.Template",
+        "tornado.template.Template",
+    }
+)
+_GO_TEMPLATE_IMPORT = re.compile(r"(?:\b(\w{1,32})\s+)?\"(?:text|html)/template\"")
+_PY_FROM_STRING = re.compile(r"\.\s*from_string\s*\(")
+
+
+def _template_sinks(f: _File) -> tuple[tuple[re.Pattern[str], _Pick], ...]:
+    sinks = list(_TEMPLATE_SINKS.get(f.lang, ()))
+    if f.lang == "python":
+        if "SandboxedEnvironment" not in f.source:
+            sinks.append((_PY_FROM_STRING, _pos(0, "source")))
+        tree = _py_tree(f)
+        if tree is not None:
+            imports = _py_imports(tree)
+            local = sorted(n for n, q in imports.items() if q in _PY_TEMPLATE_CLASSES)
+            modules = sorted(
+                n
+                for n, q in imports.items()
+                if q in ("django.template", "tornado.template", "mako.template")
+            )
+            names = [re.escape(n) for n in local] + [
+                re.escape(m) + r"\s*\.\s*Template" for m in modules
+            ]
+            if names:
+                sinks.append(
+                    (
+                        re.compile(r"(?<![\w.])(?:" + "|".join(names[:32]) + r")\s*\("),
+                        _pos(0, "source", "text", "template_string"),
+                    )
+                )
+    elif f.lang == "go" and '/template"' in f.source:
+        names = {"template"}
+        for line in f.ctx.lines[:400]:
+            m = _GO_TEMPLATE_IMPORT.search(line)
+            if m and m.group(1) and m.group(1) != "_":
+                names.add(m.group(1))
+        alt = "|".join(re.escape(n) for n in sorted(names)[:8])
+        sinks.append(
+            (
+                re.compile(
+                    r"(?<![\w.])(?:" + alt + r")\s*\.\s*New\s*\([^()]{0,200}\)"
+                    r"(?:\s*\.\s*(?:Funcs|Delims|Option)\s*\([^()]{0,200}\)){0,4}\s*\.\s*Parse\s*\("
+                ),
+                _pos(0),
+            )
+        )
+    elif f.lang in _JVM and "freemarker" in f.source:
+        sinks.append((re.compile(r"\bnew\s+Template\s*\(|(?<![\w.])Template\s*\("), _reader_arg(1)))
+    return tuple(sinks)
+
+
+@rule(
+    id="security/template-injection",
+    severity="error",
+    title="Template source built from data",
+    languages=_PY | _JS | _GO | _JVM,
+    rationale=(
+        "Server-side template engines run expressions in the template text: a template "
+        "built from data lets that data run code on the server (SSTI)."
+    ),
+    hint=(
+        "Keep the template text fixed and pass values as template variables, or use a "
+        "sandboxed engine for user-editable templates."
+    ),
+    tags={"security", "cwe-1336", "cwe-94"},
+)
+def template_injection(ctx: FileContext) -> Iterator[Hit]:
+    """The *source* of a server-side template is built from data.
+
+    Sinks: Flask ``render_template_string``, Jinja2/Mako/Django/Tornado
+    ``Template(...)`` (also imported by name or through ``django.template``),
+    ``<env>.from_string``; ``ejs``/``pug`` ``render``/``compile``,
+    ``Handlebars.compile``, ``nunjucks.renderString``, lodash
+    ``_.template``, ``doT.template``; Go ``template.New(...).Parse`` (text
+    and html, any import name); Velocity ``evaluate`` (the template
+    argument; this rule owns Velocity, ``security/eval`` does not report
+    it), FreeMarker ``new Template(name, new StringReader(src), cfg)``,
+    Jinjava ``render``.
+
+    Error: a request value, or a string built by interpolation,
+    concatenation or formatting with a non-literal (directly or through a
+    variable). Warning: any other variable with no literal binding in scope
+    (a parameter or attribute: admin-editable templates still need a
+    sandbox).
+
+    Ignores: literals and upper-case constants, variables bound only to
+    literals, call results (file reads, ``get_template``, loaders),
+    ``from_string`` in files that use ``SandboxedEnvironment``,
+    ``string.Template`` and logic-less engines (Mustache, chevron).
+    """
+    f = _File(ctx)
+    sinks = _template_sinks(f)
+    if not sinks:
+        return
+    yield from _code_hits(
+        f,
+        _call_sinks(sinks),
+        _prefilter(sinks),
+        "{label}() compiles a template from {what}",
+    )
+    if f.incomplete:
+        raise PartialCoverage("a call too long to read whole")
