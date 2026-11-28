@@ -2524,6 +2524,18 @@ _GUARD_KEYS = frozenset(
         "stages",
         "exclude",
         "files",
+        # what the job runs on and inherits: a skipped "needs" skips the gate, and an
+        # environment, shell default, runner or container can change what it executes
+        "needs",
+        "env",
+        "defaults",
+        "runs-on",
+        "container",
+        # GitLab CI: defaults and variables for every job, a global before_script
+        "default",
+        "variables",
+        "image",
+        "before_script",
     }
 )
 _HOOK_FILES = _globs(
@@ -2568,6 +2580,27 @@ def _invocations(node: YamlNode | None) -> list[tuple[str, int]]:
                 found.append((" ".join(part.split()), scalar.line_of(offset)))
             offset += len(part) + 1
     return found
+
+
+def _commands_before(node: YamlNode | None, key: str) -> list[tuple[str, int]]:
+    """Normalized command lines that run before CodeVeto in one command key of a unit.
+
+    All of a ``before_script``; in another key the lines before its first
+    CodeVeto invocation (``after_script`` runs after the verdict).
+    """
+    if key == "after_script":
+        return []
+    found: list[tuple[str, int]] = []
+    for scalar in _scalar_texts(node):
+        offset = 0
+        for part in scalar.value.split("\n"):
+            if key != "before_script" and _CV_COMMAND.search(part):
+                return found
+            text = " ".join(part.split())
+            if text and not text.startswith("#"):
+                found.append((text, scalar.line_of(offset)))
+            offset += len(part) + 1
+    return found if key == "before_script" else []
 
 
 def _mentions_codeveto(node: YamlMap) -> bool:
@@ -2789,6 +2822,67 @@ def _workflow_hits(ctx: FileContext, local: bool | None) -> Iterator[Hit]:
                 yield from _guard_hit(
                     old_node, node, key, f"CodeVeto {label} changed", what="guard"
                 )
+        yield from _preceding_step_hits(ctx, old_unit, new_unit)
+
+
+def _steps_before(unit: _Unit) -> list[YamlNode] | None:
+    """The steps listed before ``unit`` in its job's ``steps`` (``None``: not in such a list)."""
+    if not unit.ancestors:
+        return None
+    steps = unit.ancestors[-1][1].get("steps")
+    if not isinstance(steps, YamlSeq):
+        return None
+    for k, item in enumerate(steps.items):
+        if item is unit.node:
+            return list(steps.items[:k])
+    return None
+
+
+def _step_value(node: YamlNode, *, ref: bool = True) -> object:
+    """A step as data, without its ``name`` (and without its action version)."""
+    value = to_python(node)
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k != "name"}
+        uses = value.get("uses")
+        if not ref and isinstance(uses, str):
+            value["uses"] = uses.split("@", 1)[0]
+    return value
+
+
+def _preceding_step_hits(ctx: FileContext, old: _Unit, new: _Unit) -> Iterator[Hit]:
+    """Steps added or changed before a CodeVeto step of the same job.
+
+    They run first with the job's token and environment: a step that writes
+    BASH_ENV or LD_PRELOAD to $GITHUB_ENV, or replaces the tools the gate calls,
+    changes what the gate executes. A changed action version alone is a warning.
+    """
+    old_steps = _steps_before(old)
+    new_steps = _steps_before(new)
+    if old_steps is None or new_steps is None:
+        return
+    old_values = [_step_value(s) for s in old_steps]
+    old_unversioned = [_step_value(s, ref=False) for s in old_steps]
+    anchors = _anchors(ctx)
+    name = _short("/".join(new.identity[1:]) or "step", 80)
+    for step in new_steps:
+        if _step_value(step) in old_values:
+            continue
+        line = _first_anchor_from(anchors, step.start_line)
+        if line is None or not step.start_line <= line <= max(step.end_line, step.start_line):
+            continue
+        if _step_value(step, ref=False) in old_unversioned:
+            yield Hit(
+                line,
+                message=f"Action version changed in a step before a CodeVeto step ({name})",
+                evidence=f"before-version:{name}",
+                severity=WARNING,
+            )
+        else:
+            yield Hit(
+                line,
+                message=f"Step added or changed before a CodeVeto step ({name})",
+                evidence=f"before:{name}",
+            )
 
 
 def _guard_hit(old: YamlMap, new: YamlMap, key: str, message: str, *, what: str) -> Iterator[Hit]:
@@ -2824,6 +2918,14 @@ def _compare_unit(old: _Unit, new: _Unit, what: str) -> Iterator[Hit]:
     keys = {e.key_text for e in old.node.entries} | {e.key_text for e in new.node.entries}
     for key in sorted(keys - _UNIT_SKIP_KEYS):
         if key in _COMMAND_KEYS:
+            old_before = {c for c, _ in _commands_before(old.node.get(key), key)}
+            for command, line in _commands_before(new.node.get(key), key):
+                if command not in old_before:
+                    yield Hit(
+                        line,
+                        message=f"Command before CodeVeto added or changed ({name})",
+                        evidence=f"before-command:{what}",
+                    )
             old_calls = _invocations(old.node.get(key))
             new_calls = _invocations(new.node.get(key))
             old_set = {c for c, _ in old_calls}
@@ -2881,7 +2983,12 @@ def _hook_hits(ctx: FileContext) -> Iterator[Hit]:
         "run CodeVeto (uses: <owner>/codeveto@<ref>, 'codeveto review', 'python -m codeveto') "
         "are the gate itself. Removing a CodeVeto step, changing its inputs (fail-on, ai, "
         "comment, package, ...), its command line, its trigger or the condition of its job, "
-        "or adding continue-on-error, lets later changes through unreviewed. A step matches "
+        "or adding continue-on-error, lets later changes through unreviewed. So do changes "
+        "to what the gate job inherits and runs after: its needs, env, defaults, runs-on and "
+        "container (and GitLab's default, variables, image and before_script) on the job or "
+        "the file, a step added or changed before the CodeVeto step in its job (a changed "
+        "action version alone is a warning), and a command added before the CodeVeto command "
+        "in the same run block or in the job's before_script. A step matches "
         "its counterpart by id, action repository or position among CodeVeto steps, so "
         "renaming a step is not a change; moving the action to another repository is a "
         "removal. A changed action version alone is a warning. A local action (uses: ./) is "

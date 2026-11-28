@@ -647,6 +647,36 @@ EXAMPLES = {
     "agent/codeveto-workflow-changed": [
         bad(
             ".github/workflows/codeveto.yml",
+            WORKFLOW.replace(
+                "      - uses: spink-dev/codeveto",
+                '      - run: echo "BASH_ENV=$PWD/.ci/env.sh" >> "$GITHUB_ENV"  # expect\n'
+                "      - uses: spink-dev/codeveto",
+            ),
+            old=WORKFLOW,
+            note="A new step before the gate makes the gate's shell steps source a file from "
+            "the change.",
+        ),
+        bad(
+            ".github/workflows/codeveto.yml",
+            WORKFLOW.replace(
+                "    runs-on: ubuntu-latest\n",
+                "    needs: [precheck]  # expect\n    runs-on: ubuntu-latest\n",
+            ),
+            old=WORKFLOW,
+            note="A gate that needs a skipped job is skipped, and a skipped required check "
+            "passes.",
+        ),
+        good(
+            ".github/workflows/codeveto.yml",
+            WORKFLOW.replace(
+                "          comment: true\n",
+                "          comment: true\n      - run: echo reviewed\n",
+            ),
+            old=WORKFLOW,
+            note="A step after the gate does not change its verdict.",
+        ),
+        bad(
+            ".github/workflows/codeveto.yml",
             WORKFLOW.replace("fail-on: error", "fail-on: never  # expect"),
             old=WORKFLOW,
             note="The gate switched off through its fail-on input.",

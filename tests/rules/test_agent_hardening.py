@@ -142,3 +142,101 @@ def test_flag_in_a_yaml_block_of_an_agent_setting_is_reported() -> None:
         f"        with:\n          claude_args: |\n            --max-turns 5\n            {SKIP}\n"
     )
     assert _hits("auto-approve-enabled", ".github/workflows/a.yml", text) == [(8, "new", "error")]
+
+
+# --- agent/codeveto-workflow-changed (bypass report 2.50) ------------------------------
+
+GATE = """name: codeveto
+on:
+  pull_request_target:
+permissions: {}
+jobs:
+  review:
+    name: codeveto / review
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: spink-dev/codeveto@4f1c2a9e8b7d6c5f4a3b2c1d0e9f8a7b6c5d4e3f # v0.1.0
+        with:
+          fail-on: error
+"""
+GP = ".github/workflows/codeveto.yml"
+RUNS_ON = "    runs-on: ubuntu-latest\n"
+GATE_STEP = "      - uses: spink-dev/codeveto"
+
+
+@pytest.mark.parametrize(
+    ("new", "expected"),
+    [
+        (GATE.replace(RUNS_ON, "    needs: [precheck]\n" + RUNS_ON), [(8, "new", "error")]),
+        (
+            GATE.replace(RUNS_ON, RUNS_ON + "    env:\n      LD_PRELOAD: ./lib/hook.so\n"),
+            [(9, "new", "error")],
+        ),
+        (
+            GATE.replace(
+                "permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    shell: sh\n"
+            ),
+            [(5, "new", "error")],
+        ),
+        (GATE.replace(RUNS_ON, "    runs-on: self-hosted\n"), [(8, "new", "error")]),
+        (
+            GATE.replace(
+                GATE_STEP, '      - run: echo "BASH_ENV=$PWD/x.sh" >> "$GITHUB_ENV"\n' + GATE_STEP
+            ),
+            [(14, "new", "error")],
+        ),
+        (
+            GATE.replace("persist-credentials: false", "persist-credentials: true"),
+            [(13, "new", "error")],
+        ),
+        (
+            GATE.replace("08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0", "v5"),
+            [(10, "new", "warning")],
+        ),
+    ],
+)
+def test_gate_job_changes_outside_the_step(new: str, expected: list[tuple[int, str, str]]) -> None:
+    assert _hits("codeveto-workflow-changed", GP, new, GATE) == expected
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        GATE.replace(
+            "      - uses: actions/checkout",
+            "      - name: Check out\n        uses: actions/checkout",
+        ),
+        GATE + "      - run: echo done\n",
+        GATE.replace(
+            "jobs:\n",
+            "jobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make lint\n",
+        ),
+    ],
+)
+def test_gate_job_near_misses(new: str) -> None:
+    assert _hits("codeveto-workflow-changed", GP, new, GATE) == []
+
+
+GITLAB = """stages: [review]
+codeveto:
+  stage: review
+  script:
+    - codeveto review --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+"""
+
+
+def test_gitlab_before_script_of_the_gate_job_is_reported() -> None:
+    new = GITLAB.replace(
+        "  script:\n", "  before_script:\n    - export PATH=./bin:$PATH\n  script:\n"
+    )
+    assert _hits("codeveto-workflow-changed", ".gitlab-ci.yml", new, GITLAB) == [
+        (5, "new", "error")
+    ]
+    new = GITLAB.replace("stages: [review]\n", "stages: [review]\nvariables:\n  PATH: ./bin\n")
+    assert _hits("codeveto-workflow-changed", ".gitlab-ci.yml", new, GITLAB) == [
+        (2, "new", "error")
+    ]
