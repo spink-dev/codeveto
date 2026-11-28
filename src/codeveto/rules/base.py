@@ -273,7 +273,10 @@ class Hit:
     ``line..end_line`` is the span; the engine anchors it to the first changed
     line inside. ``line=None`` is a file-level hit (``file`` scope only).
     ``path`` is set only by ``change`` scope rules and must name a file in the
-    changeset. A wrong type raises ``TypeError``, a wrong value ``ValueError``.
+    changeset. ``severity`` (a :class:`Severity` or its string value) lowers
+    this hit below the rule's metadata severity, which is its maximum; the
+    engine treats a hit above that maximum as a rule error. A wrong type
+    raises ``TypeError``, a wrong value ``ValueError``.
     """
 
     line: int | None
@@ -284,9 +287,14 @@ class Hit:
     evidence: str | None = None
     redact: tuple[RedactSpan, ...] = ()
     path: str | None = None
+    severity: Severity | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "side", Side(self.side))
+        if self.severity is not None:
+            if not isinstance(self.severity, str):
+                raise TypeError("Hit.severity must be None, a Severity or its string value")
+            object.__setattr__(self, "severity", Severity(self.severity))
         _optional_positive("line", self.line)
         _optional_positive("end_line", self.end_line)
         _optional_positive("column", self.column)

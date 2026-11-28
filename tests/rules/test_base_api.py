@@ -110,6 +110,13 @@ def test_hit_defaults() -> None:
     assert (hit.line, hit.end_line, hit.column) == (3, None, None)
     assert hit.side is Side.NEW
     assert (hit.message, hit.evidence, hit.redact, hit.path) == (None, None, (), None)
+    assert hit.severity is None
+
+
+@pytest.mark.parametrize("value", [Severity.WARNING, "warning"])
+def test_hit_coerces_severity_string(value: object) -> None:
+    hit = Hit(1, severity=value)  # type: ignore[arg-type]
+    assert hit.severity is Severity.WARNING
 
 
 def test_hit_field_order_matches_spec() -> None:
@@ -123,6 +130,7 @@ def test_hit_field_order_matches_spec() -> None:
         "evidence",
         "redact",
         "path",
+        "severity",
     ]
 
 
@@ -186,6 +194,9 @@ def test_hit_engine_fills_path_with_replace() -> None:
         {"line": 1, "redact": ((1, 3, 2),)},
         {"line": 1, "redact": ((1, 2),)},
         {"line": 1, "redact": ((1, 2, 3, 4),)},
+        {"line": 1, "severity": "fatal"},
+        {"line": 1, "severity": "Error"},
+        {"line": 1, "severity": ""},
     ],
 )
 def test_hit_rejects_invalid_values(kwargs: dict[str, object]) -> None:
@@ -213,6 +224,9 @@ def test_hit_rejects_invalid_values(kwargs: dict[str, object]) -> None:
         {"line": 1, "redact": ((True, 1, 2),)},
         {"line": 1, "redact": ((1, 1.0, 2),)},
         {"line": 1, "redact": ((1, 1, "end"),)},
+        {"line": 1, "severity": 2},
+        {"line": 1, "severity": True},
+        {"line": 1, "severity": b"error"},
     ],
 )
 def test_hit_rejects_invalid_types(kwargs: dict[str, object]) -> None:
