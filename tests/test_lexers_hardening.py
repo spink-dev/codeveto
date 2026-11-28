@@ -187,6 +187,29 @@ def test_vue_script_is_a_module() -> None:
     exact("javascript", text, "eval(evil)", "a.vue")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "let of = 4; x = of / eval(evil) / 1;\n",
+        "x = await / eval(evil) / 1;\n",
+        "x = yield / eval(evil) / 1;\n",
+        "x = function(){} / eval(evil) / 1;\n",
+        "x = class {} / eval(evil) / 1;\n",
+    ],
+)
+def test_js_slash_after_a_name_or_block_that_may_end_a_value(text: str) -> None:
+    for language in ("javascript", "typescript"):
+        visible(language, text, "eval(evil)")
+        unsure(language, text)
+
+
+def test_js_regex_after_a_block_stays_a_regex_but_is_partial() -> None:
+    text = "if (a) { b() }\n/'/.test(c)\n"
+    result = lex(text, "javascript")
+    assert result.partial
+    assert mask(text, result) == "if (a) { b() }\n/ /.test(c)\n"
+
+
 def test_js_regex_ends_at_any_line_terminator() -> None:
     for brk in ("\r", "\u2028", "\u2029"):
         text = f"x = 1\n/ a{brk}eval(evil) /\n"

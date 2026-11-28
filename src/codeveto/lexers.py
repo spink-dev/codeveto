@@ -598,6 +598,7 @@ _JS_LINE_BREAK = re.compile("[\r\n\u2028\u2029]")
 _JSX_NAME = re.compile(r"[A-Za-z0-9_$.:\-\x80-\U0010ffff]+")
 _NESTED_COMMENT = re.compile(r"/\*|\*/")
 _REGEX_BODY = re.compile("[\\\\/\\[\\]\n\r\u2028\u2029]")
+_CONTEXTUAL_KEYWORDS = frozenset({"of", "await", "yield"})
 _KOTLIN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX = frozenset("0123456789abcdefABCDEF")
 
@@ -951,8 +952,29 @@ class _CLexer(_Base):
                 m = _JS_WORD_RUN.match(text, e, end)
                 if m is not None:
                     e = m.end()
+                unsure = self._regex_unsure(fr, pos)
+                if unsure:
+                    self.issue(pos, f"/ after {unsure} may be a regex or a division")
                 return self._emit(fr, StringSpan("regex", pos, e, pos + 1, close))
         return pos + 1
+
+    def _regex_unsure(self, fr: _CCode, pos: int) -> str:
+        """The token before a regex at ``pos`` when it may end a value instead.
+
+        ``of``, ``await`` and ``yield`` are names outside for-of heads, async
+        functions and generators, and a block's ``}`` ends a value when the
+        block is a function or class expression body: ``f = function(){} / x``.
+        """
+        text = self.text
+        k = pos - 1
+        while k >= fr.fence and text[k] in " \t\r\n\f\v":
+            k -= 1
+        if k < fr.fence:
+            return ""
+        if text[k] == "}":
+            return "}"
+        word = self._word_before(fr, k + 1)
+        return word if word in _CONTEXTUAL_KEYWORDS else ""
 
     def _comment(self, fr: _CCode, span: CommentSpan) -> int:
         # Comments are transparent to the regex/JSX decision: the token before
