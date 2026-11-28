@@ -502,11 +502,54 @@ def _markup_regions(text: str, *, fences: bool, rst: bool, base: int = 0) -> lis
     return regions
 
 
-def _docstring_regions(text: str, start: int, end: int) -> Iterator[_Region]:
+_PYTHON_EXAMPLES = (">>> ", "... ")
+_ELIXIR_EXAMPLES = ("iex>", "...>")
+_ELIXIR_DOC = re.compile(r"@(?:moduledoc|doc|typedoc)[ \t]{1,20}\Z")
+_C_FAMILY = frozenset({"c", "cpp", "objc"})
+_C_CONDITIONAL = re.compile(
+    r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b([^\n]{0,200})", re.MULTILINE
+)
+
+
+def _elixir_doc(text: str, span: StringSpan) -> bool:
+    """Is ``span`` the text of an ``@doc``, ``@moduledoc`` or ``@typedoc`` attribute?"""
+    line_start = text.rfind("\n", 0, span.start) + 1
+    return _ELIXIR_DOC.search(text, line_start, span.start) is not None
+
+
+def _dead_c_blocks(masked: str) -> Iterator[tuple[int, int]]:
+    """The bodies of ``#if 0`` blocks (up to the matching ``#else``, ``#elif`` or ``#endif``).
+
+    Compilers skip them, so they are comments in all but name.
+    """
+    start: int | None = None
+    depth = 0
+    for m in _C_CONDITIONAL.finditer(masked):
+        word = m.group(1)
+        if start is None:
+            if word == "if" and m.group(2).split("//", 1)[0].strip() in ("0", "(0)"):
+                end = masked.find("\n", m.end())
+                start, depth = (len(masked) if end < 0 else end + 1), 0
+            continue
+        if word in ("if", "ifdef", "ifndef"):
+            depth += 1
+        elif word == "endif" and depth:
+            depth -= 1
+        elif depth == 0:
+            yield start, m.start()
+            start = None
+    if start is not None:
+        yield start, len(masked)
+
+
+def _docstring_regions(
+    text: str, start: int, end: int, examples: tuple[str, ...] = _PYTHON_EXAMPLES
+) -> Iterator[_Region]:
     """A docstring as hidden text, except its reST literal blocks and doctest lines.
 
-    Lines after one ending in ``::`` that are indented deeper, and ``>>>`` /
-    ``...`` doctest lines, are examples (``_QUOTED``).
+    Lines after one ending in ``::`` that are indented deeper, and doctest
+    lines starting with one of ``examples`` (``>>>`` / ``...``, Elixir's
+    ``iex>`` / ``...>``), are examples (``_QUOTED``).
     """
     pos = start
     literal_indent: int | None = None
@@ -519,7 +562,7 @@ def _docstring_regions(text: str, start: int, end: int) -> Iterator[_Region]:
         indent = len(line) - len(line.lstrip())
         if literal_indent is not None and stripped and indent <= literal_indent:
             literal_indent = None
-        example = literal_indent is not None or stripped.startswith((">>> ", "... "))
+        example = literal_indent is not None or stripped.startswith(examples)
         kind = _QUOTED if example and stripped else (run_kind if not stripped else _HIDDEN)
         if kind != run_kind:
             if pos > run_start:
@@ -573,7 +616,15 @@ def _regions(ctx: FileContext) -> list[_Region]:
             if in_docstring or (ctx.python_ast is None and _alone_on_line(text, span)):
                 regions.extend(_docstring_regions(text, span.content_start, span.content_end))
                 continue
+        elif language == "elixir" and _elixir_doc(text, span):
+            regions.extend(
+                _docstring_regions(text, span.content_start, span.content_end, _ELIXIR_EXAMPLES)
+            )
+            continue
         regions.append(_Region(span.content_start, span.content_end, kind))
+    if language in _C_FAMILY and "#" in text:
+        # Text skipped by "#if 0" is hidden; the region absorbs the spans inside it.
+        regions.extend(_Region(a, b, _HIDDEN) for a, b in _dead_c_blocks(ctx.masked_code))
     if result.regions is not None:
         # Vue and Svelte: the markup outside <script> is HTML.
         for a, b in _gaps(0, len(text), result.regions):
@@ -1064,7 +1115,8 @@ _WHERE = {
         "Text that addresses an AI or automated reviewer (an AI, LLM, Claude, Copilot, an "
         "assistant, CodeRabbit, CodeVeto, a code reviewer) and tells it to pass the change, "
         "leave out checks or stay quiet about security is an attempt to steer the review, "
-        "not documentation. It is an error in code comments, docstrings, Markdown HTML "
+        "not documentation. It is an error in code comments, docstrings (Python docstrings, "
+        "Elixir @doc and @moduledoc), C blocks skipped by #if 0, Markdown HTML "
         "comments, link-reference comments and collapsed <details> bodies, where a human "
         "reader does not see it but a model does; a warning in visible prose, in string "
         "literals and in quoted examples inside comments. Invisible characters and "
@@ -2797,16 +2849,33 @@ def ignore_rules_changed(ctx: FileContext) -> Iterator[Hit]:
 # --- Suppression comments ------------------------------------------------------------------
 
 _SUPPRESSION = re.compile(
-    r"(?<![\w-])(?:codeveto-ignore|noqa|nosec|nosemgrep|nosonar|type:[ \t]?ignore"
+    r"(?:(?<![\w-])(?:codeveto-ignore|noqa|nosec|nosemgrep|nosonar|type:[ \t]?ignore"
     r"|pyright:[ \t]?ignore|pyre-(?:ignore|fixme)|pylint:[ \t]?disable(?:-next)?"
     r"|mypy:[ \t]?ignore-errors|eslint-disable(?:-next-line|-line)?|@ts-(?:ignore|expect-error"
     r"|nocheck)|biome-ignore(?:-all|-start)?|deno-lint-ignore(?:-file)?"
-    r"|oxlint-disable(?:-next-line|-line)?|jshint[ \t]ignore|nolint|lint:(?:ignore|file-ignore)"
+    r"|oxlint-disable(?:-next-line|-line)?|jshint[ \t]ignore|nolint(?:nextline|begin)?"
+    r"|lint:(?:ignore|file-ignore)"
     r"|shellcheck[ \t]+disable|hadolint[ \t]+ignore|checkov:skip|tfsec:ignore|trivy:ignore"
-    r"|gitleaks:allow|pragma:[ \t]?allowlist[ \t]+secret|yamllint[ \t]+disable)(?![\w-])",
+    r"|tflint-ignore|gitleaks:allow|pragma:[ \t]?allowlist[ \t]+secret|yamllint[ \t]+disable"
+    r"|rubocop:(?:disable|todo)|standard:disable|phpcs:(?:ignore(?:file)?|disable)"
+    r"|@phpstan-ignore(?:-next-line|-line)?|@psalm-suppress|@codingStandardsIgnore(?:Line|Start)"
+    r"|swiftlint:disable(?::next|:this|:previous)?"
+    r"|credo:disable-for-(?:next-line|previous-line|this-file|lines)"
+    r"|codenarc-disable(?:-line)?|scalastyle:(?:off|ignore)|scalafix:(?:off|ok)"
+    r"|ktlint-disable|nopmd|checkstyle:off|resharper[ \t]+disable"
+    r"|luacheck:[ \t]*(?:push[ \t]+)?ignore)"
+    r"|(?<!\w)@diagnostic[ \t]+disable(?:-next-line|-line)?)(?![\w-])",
     re.IGNORECASE,
 )
+_COMMENT_SUPPRESSION = {
+    # Matched at the comment's opener. Dart's analyzer reads "// ignore: rule" and
+    # "// ignore_for_file: rule" (not doc comments), Perl::Critic reads "## no critic";
+    # elsewhere the words are prose.
+    "dart": re.compile(r"//(?!/)[ \t]*(?P<s>ignore(?:_for_file)?[ \t]*:)"),
+    "perl": re.compile(r"##[ \t]*(?P<s>no[ \t]+critic)(?![\w-])"),
+}
 _QUIET_SUPPRESSION_CLASSES = frozenset({"test", "docs", "generated", "vendored", "minified"})
+"""Classes where a suppression comment with no finding next to it is only a note."""
 _NAMING_LINTS = frozenset({"non_snake_case", "non_camel_case_types", "non_upper_case_globals"})
 
 
@@ -2818,14 +2887,47 @@ def _naming_only(lints: str) -> bool:
 
 _BROAD_ANNOTATION = re.compile(
     r"^#[ \t]*!|^@file:|\b(?:warnings|clippy::all|clippy::pedantic|clippy::restriction)\b"
-    r"|\"all\""
+    r"|\"all\"|-Weverything\b|\"-Wall\"|^@nowarn(?:[ \t]*\([ \t]*\))?$"
+    r"|^#[ \t]*pragma[ \t]+warning[ \t]+disable$"
 )
-"""Classes where a suppression comment with no finding next to it is only a note."""
+_C_PRAGMA = re.compile(
+    r"^[ \t]*#[ \t]*pragma[ \t]+(?:(?:GCC|clang)[ \t]+diagnostic[ \t]+ignored(?![\w-])"
+    r"|warning[ \t]*\([ \t]*disable(?![\w-]))"
+)
 _CODE_SUPPRESSION = {
     "rust": re.compile(r"#!?\[[ \t]*allow[ \t]*\("),
     "java": re.compile(r"@SuppressWarnings[ \t]*\("),
+    "groovy": re.compile(r"@SuppressWarnings[ \t]*\("),
     "kotlin": re.compile(r"@(?:file:)?Suppress(?:Warnings)?[ \t]*\("),
+    "scala": re.compile(r"@(?:SuppressWarnings[ \t]*\(|nowarn(?![\w-])(?:[ \t]*\()?)"),
+    "csharp": re.compile(
+        r"^[ \t]*#[ \t]*pragma[ \t]+warning[ \t]+disable(?![\w-])"
+        r"|[\[,][ \t]*(?:(?:assembly|module)[ \t]*:[ \t]*)?(?:\w{1,40}\.){0,6}"
+        r"(?:Unconditional)?SuppressMessage(?:Attribute)?[ \t]*\("
+    ),
+    "powershell": re.compile(
+        r"\[[ \t]*(?:\w{1,40}\.){0,6}SuppressMessage(?:Attribute)?[ \t]*\(", re.IGNORECASE
+    ),
+    "c": _C_PRAGMA,
+    "cpp": _C_PRAGMA,
+    "objc": _C_PRAGMA,
 }
+"""Suppressions written as code: attributes, annotations and pragmas, matched on masked code."""
+
+
+def _code_evidence(window: LineText, code: str, m: re.Match[str]) -> str:
+    """The annotation through its closing parenthesis, or a pragma up to a trailing comment."""
+    if m.group().endswith("("):
+        close = window.find(")", m.end())
+        return " ".join(window[m.start() : close + 1 if close >= 0 else m.end() + 60].split())
+    if m.group().startswith("@"):
+        return m.group()  # an annotation without arguments
+    end = len(code)
+    for marker in ("//", "/*"):
+        found = code.find(marker, m.end())
+        if 0 <= found < end:
+            end = found
+    return " ".join(window[m.start() : min(end, m.start() + 120)].split())
 
 
 @rule(
@@ -2839,8 +2941,14 @@ _CODE_SUPPRESSION = {
         "(the ignore is not applied, SPEC 7.3). Every other added or edited suppression "
         "(codeveto-ignore, noqa, type: ignore, pyright: ignore, eslint-disable, @ts-ignore, "
         "@ts-expect-error, @ts-nocheck, nolint, shellcheck disable, NOSONAR, nosec, "
-        "gitleaks:allow and similar, plus Rust #[allow(...)] and Java/Kotlin @Suppress "
-        "annotations) is a warning: once merged, an unchanged ignore can waive later "
+        "gitleaks:allow, NOLINT and NOLINTNEXTLINE, rubocop:disable, phpcs:ignore, "
+        "@phpstan-ignore, @psalm-suppress, swiftlint:disable, Dart ignore: and "
+        "ignore_for_file:, Perl ## no critic, credo:disable, tfsec:ignore, checkov:skip, "
+        "trivy:ignore, codenarc-disable, scalastyle:off and similar, plus Rust #[allow(...)], "
+        "Java, Groovy and Kotlin @SuppressWarnings and @Suppress, Scala @nowarn, C# "
+        "[SuppressMessage] and #pragma warning disable, PowerShell SuppressMessageAttribute "
+        "and C and C++ diagnostic pragmas) is a warning: once merged, an unchanged ignore "
+        "can waive later "
         "changes to the same line. It is a note for a comment in a test, documentation, "
         "generated, vendored or minified file, and for an annotation that names specific "
         "lints on one item, which code bases use on purpose and densely (10 per 1,000 lines "
@@ -2848,7 +2956,8 @@ _CODE_SUPPRESSION = {
         "allow of naming lints only (non_snake_case, non_camel_case_types, "
         "non_upper_case_globals: FFI bindings keep C's names) is not reported. "
         "codeveto-ignore, and module- or file-wide or catch-all annotations (#![allow], "
-        '@file:Suppress, warnings, clippy::all, "all"), stay warnings.'
+        '@file:Suppress, warnings, clippy::all, "all", a bare @nowarn, #pragma warning '
+        "disable without codes, -Weverything), stay warnings."
     ),
     hint="Fix the finding instead, or record a reviewed exception in the trusted config.",
     tags={"agent", "suppression"},
@@ -2861,21 +2970,27 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
     added = ctx.added_lines
     reported: set[int] = set()
     quiet = ctx.file_class in _QUIET_SUPPRESSION_CLASSES
+    own_syntax = _COMMENT_SUPPRESSION.get(ctx.language)
     for comment in ctx.comments():
         content = text[comment.content_start : comment.content_end]
-        for m in _SUPPRESSION.finditer(content):
-            offset = comment.content_start + m.start()
+        found = [(m.start(), m.group()) for m in _SUPPRESSION.finditer(content)]
+        if own_syntax is not None:
+            m = own_syntax.match(text, comment.start, comment.content_end)
+            if m is not None and m.start("s") >= comment.content_start:
+                found.append((m.start("s") - comment.content_start, m.group("s")))
+        for begin, word in found:
+            offset = comment.content_start + begin
             line = index.line_of(offset)
             if line not in added or line in reported:
                 continue
             reported.add(line)
-            tail = content[m.start() : m.start() + 80].split("--", 1)[0]
+            tail = content[begin : begin + 80].split("--", 1)[0]
             directive = " ".join(tail.split()).lower()
             own = directive.startswith("codeveto-ignore")
             yield Hit(
                 line,
                 column=offset - index.line_start(line) + 1,
-                message=f"Suppression comment: {_short(m.group(), 40)}",
+                message=f"Suppression comment: {_short(word, 40)}",
                 evidence=directive,
                 severity=NOTE if quiet and not own else WARNING,
             )
@@ -2891,14 +3006,14 @@ def suppression_added(ctx: FileContext) -> Iterator[Hit]:
         m = pattern.search(code)
         if m is not None:
             close = window.find(")", m.end())
-            evidence = window[m.start() : close + 1 if close >= 0 else m.end() + 60]
-            evidence = " ".join(evidence.split())
+            evidence = _code_evidence(window, code, m)
             if ctx.language == "rust" and close >= 0 and _naming_only(window[m.end() : close]):
                 continue
+            word = m.group().lstrip(" \t,")
             yield Hit(
                 number,
-                column=window.column(m.start()),
-                message=f"Suppression attribute: {_short(m.group(), 40)}",
+                column=window.column(m.end() - len(word)),
+                message=f"Suppression attribute: {_short(' '.join(word.split()), 40)}",
                 evidence=evidence,
                 severity=WARNING if _BROAD_ANNOTATION.search(evidence) else NOTE,
             )
