@@ -102,8 +102,36 @@ PACKS: dict[str, tuple[str, str]] = {
     "js": ("JavaScript and TypeScript", "Bug patterns in JavaScript, TypeScript, JSX and TSX."),
     "go": ("Go", "Bug patterns in Go code."),
     "rust": ("Rust", "Bug patterns in Rust code."),
+    "java": ("Java", "Bug patterns in Java code."),
+    "kotlin": ("Kotlin", "Bug patterns in Kotlin code, including coroutines."),
+    "scala": ("Scala", "Bug patterns in Scala code."),
+    "groovy": (
+        "Groovy and Jenkins",
+        "Shell and credential interpolation in Jenkins pipelines, and Groovy bug patterns.",
+    ),
+    "csharp": ("C#", "Bug patterns in C# code: async, locking and exception handling."),
+    "cpp": ("C, C++ and Objective-C", "Unsafe C library calls, format strings and header hygiene."),
+    "swift": ("Swift", "Bug patterns in Swift code and App Transport Security settings."),
+    "php": ("PHP", "Code execution, superglobal misuse, removed APIs and debug output in PHP."),
+    "ruby": ("Ruby", "Debuggers, dynamic dispatch on request data and other Ruby bug patterns."),
+    "perl": ("Perl", "Bug patterns in Perl code."),
+    "elixir": ("Elixir", "Atom exhaustion and debug output in Elixir code."),
+    "powershell": (
+        "PowerShell",
+        "Invoke-Expression, download-and-run, execution policy bypasses and plain-text secrets.",
+    ),
     "shell": ("Shell", "Bug patterns in shell scripts."),
     "docker": ("Docker", "Risky Dockerfile and Containerfile instructions."),
+    "terraform": (
+        "Terraform",
+        "Public buckets and databases, open admin ports, wildcard IAM, unencrypted storage and "
+        "unpinned modules.",
+    ),
+    "k8s": (
+        "Kubernetes",
+        "Privileged containers, host namespaces and paths, root users, added capabilities, "
+        "cluster-admin bindings and unpinned images.",
+    ),
     "sql": ("SQL", "Destructive and risky SQL statements, in .sql files and in code."),
     "config": ("Config files", "JSON, JSONC, TOML and YAML syntax errors and duplicate keys."),
     "hygiene": (
