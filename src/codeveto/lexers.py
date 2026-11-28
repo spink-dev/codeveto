@@ -394,7 +394,8 @@ class _PythonLexer(_Base):
         cookie = _cookie_issue(self.text, self.start)
         if cookie is not None:
             self.issue(
-                cookie[0], f"encoding cookie {cookie[1]!r}: Python decodes this file differently"
+                cookie[0],
+                f"encoding cookie {cookie[1][:40]!r}: Python decodes this file differently",
             )
         try:
             pos = self._loop(stack, pos)
@@ -2362,6 +2363,9 @@ def script_blocks(text: str) -> tuple[ScriptBlock, ...]:
     return tuple(blocks)
 
 
+_SHOWN_LANG = re.compile(r"[a-z0-9][a-z0-9+._-]{0,23}")
+
+
 def _lex_sfc(text: str, index: LineIndex) -> LexResult:
     spans: list[Span] = []
     issues: list[str] = []
@@ -2378,7 +2382,9 @@ def _lex_sfc(text: str, index: LineIndex) -> LexResult:
         flavour = _JS_LANGS.get(lang) or _TS_LANGS.get(lang)
         if flavour is None:
             partial = True
-            issues.append(f"line {index.line_of(tag)}: <script lang={lang!r}> is not lexed")
+            # The attribute is file text: show it only when it is a short plain name.
+            shown = repr(lang) if _SHOWN_LANG.fullmatch(lang) else "an unsupported value"
+            issues.append(f"line {index.line_of(tag)}: <script lang={shown}> is not lexed")
             continue
         language = "typescript" if lang in _TS_LANGS else "javascript"
         jsx = flavour in ("jsx", "tsx") or language == "javascript"
