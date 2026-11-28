@@ -1803,6 +1803,69 @@ def eval_(ctx: FileContext) -> Iterator[Hit]:
 
 # --- security/unsafe-deserialization -------------------------------------------------------------
 
+
+def _py_import_alts(tree: ast.Module) -> dict[str, frozenset[str]]:
+    """Local name to every qualified name an import binds it to (``try``/``except`` imports)."""
+    names: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname:
+                    names.setdefault(a.asname, set()).add(a.name)
+                else:
+                    top = a.name.split(".", 1)[0]
+                    names.setdefault(top, set()).add(top)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                names.setdefault(a.asname or a.name, set()).add(f"{node.module}.{a.name}")
+    return {k: frozenset(v) for k, v in names.items()}
+
+
+def _py_module_values(tree: ast.Module) -> dict[str, ast.expr]:
+    """Module-level names bound once by a plain assignment and never rebound or shadowed."""
+    stores: dict[str, int] = {}
+    params: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            stores[node.id] = stores.get(node.id, 0) + 1
+        elif isinstance(node, ast.arg):
+            params.add(node.arg)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            params.update(node.names)
+    out: dict[str, ast.expr] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target, value = node.target, node.value
+        else:
+            continue
+        if isinstance(target, ast.Name) and stores.get(target.id) == 1 and target.id not in params:
+            out[target.id] = value
+    return out
+
+
+def _py_values(
+    node: ast.AST, env: _PyEnv | None, module: dict[str, ast.expr], depth: int = 0
+) -> list[ast.AST]:
+    """What a name may hold (its scope's bindings, else a module constant); the node otherwise."""
+    if isinstance(node, ast.Name) and depth < 3:
+        values = env.get(node.id) if env is not None else None
+        if not values and node.id in module:
+            values = [module[node.id]]
+        if values:
+            out: list[ast.AST] = []
+            for v in values[:8]:
+                out.extend(_py_values(v, None, module, depth + 1))
+            return out
+    return [node]
+
+
+def _py_is_false(node: ast.AST, env: _PyEnv | None, module: dict[str, ast.expr]) -> bool:
+    values = _py_values(node, env, module)
+    return all(_py_is_const(v, False) for v in values)
+
+
 _PY_UNPICKLE = frozenset(
     {
         "pickle.load",
@@ -1847,35 +1910,128 @@ def _py_roundtrip(arg: ast.AST | None) -> bool:
     return False
 
 
+def _yaml_loader_names(
+    node: ast.AST,
+    alts: dict[str, frozenset[str]],
+    env: _PyEnv | None,
+    module: dict[str, ast.expr],
+    depth: int = 0,
+) -> set[str] | None:
+    """Class names a ``Loader=`` value may stand for; ``None`` when it cannot be told."""
+    if depth > 4:
+        return None
+    if isinstance(node, ast.Attribute):
+        return {node.attr}
+    if isinstance(node, ast.Call) and _py_dotted(node.func) == "getattr" and len(node.args) >= 2:
+        attr = _py_str(node.args[1])
+        if attr is None:
+            return None
+        names = {attr}
+        if len(node.args) >= 3:
+            other = _yaml_loader_names(node.args[2], alts, env, module, depth + 1)
+            if other is None:
+                return None
+            names |= other
+        return names
+    if isinstance(node, ast.Name):
+        values = _py_values(node, env, module)
+        if values != [node]:
+            out: set[str] = set()
+            for v in values:
+                names = _yaml_loader_names(v, alts, None, module, depth + 1)
+                if names is None:
+                    return None
+                out |= names
+            return out
+        if node.id in alts:
+            return {q.rsplit(".", 1)[-1] for q in alts[node.id]}
+        return {node.id}
+    return None
+
+
+def _ruamel_unsafe(call: ast.Call, qual: str) -> bool:
+    if not (qual == "ruamel.yaml.YAML" or qual.endswith("ruamel.yaml.YAML")):
+        return False
+    typ = _py_kw(call, "typ")
+    values = typ.elts if isinstance(typ, (ast.List, ast.Tuple)) else [typ]
+    return any(_py_str(v) == "unsafe" for v in values if v is not None)
+
+
 def _deser_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
     imports = _py_imports(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _py_touches(f, node):
+    alts = _py_import_alts(tree)
+    module = _py_module_values(tree)
+    for node, env in _py_scoped_calls(tree):
+        if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
+        hit: Hit | None
         if qual in _PY_UNPICKLE:
             if _py_roundtrip(_py_arg(node, 0, "file", "data", "stream")):
                 continue
             hit = _py_hit(f, node, f"{qual}() can run code while it reads untrusted data", qual)
         elif qual in ("yaml.load", "yaml.load_all"):
             loader = _py_arg(node, 1, "Loader")
-            loader_name = None if loader is None else (_py_dotted(loader) or "").rsplit(".", 1)[-1]
-            if loader_name is None or loader_name in _YAML_UNSAFE:
+            names = {"Loader"} if loader is None else _yaml_loader_names(loader, alts, env, module)
+            if names is None:
+                continue
+            if names & _YAML_UNSAFE:
                 hit = _py_hit(
                     f, node, f"{qual}() without a safe loader can construct any object", qual
                 )
-            elif loader_name == "FullLoader":
+            elif "FullLoader" in names:
                 hit = _py_hit(
                     f, node, f"{qual}() with FullLoader constructs Python objects", qual, weak=True
                 )
             else:
                 continue
+        elif qual in ("yaml.full_load", "yaml.full_load_all"):
+            hit = _py_hit(f, node, f"{qual}() constructs Python objects", qual, weak=True)
+        elif _ruamel_unsafe(node, qual):
+            hit = _py_hit(
+                f, node, "ruamel YAML(typ='unsafe') constructs any Python object", "ruamel unsafe"
+            )
+        elif "keras" in qual and qual.endswith("load_model"):
+            safe_mode = _py_kw(node, "safe_mode")
+            if safe_mode is None or not _py_is_false(safe_mode, env, module):
+                continue
+            hit = _py_hit(
+                f, node, "load_model(safe_mode=False) runs Lambda-layer code", "keras unsafe"
+            )
+        elif "keras" in qual and qual.endswith("enable_unsafe_deserialization"):
+            hit = _py_hit(
+                f, node, "Keras unsafe deserialization turned on for the process", "keras unsafe"
+            )
+        elif qual == "torch.load" and (
+            (w := _py_kw(node, "weights_only")) is not None and _py_is_false(w, env, module)
+        ):
+            hit = _py_hit(f, node, "torch.load(weights_only=False) unpickles its input", qual)
         elif qual in _PY_WEAK_DESER or (
             qual == "numpy.load" and _py_is_const(_py_kw(node, "allow_pickle"), True)
         ):
             if qual == "torch.load" and _py_is_const(_py_kw(node, "weights_only"), True):
                 continue
             hit = _py_hit(f, node, f"{qual}() unpickles its input", qual, weak=True)
+        elif _py_is_const(_py_kw(node, "allow_dangerous_deserialization"), True):
+            hit = _py_hit(
+                f,
+                node,
+                "Index loaded with allow_dangerous_deserialization=True unpickles its file",
+                "allow_dangerous_deserialization",
+                weak=True,
+            )
+        elif (
+            qual.startswith(("langchain_core.load.", "langchain.load."))
+            and qual.rsplit(".", 1)[-1] in ("load", "loads")
+            and _py_is_const(_py_kw(node, "secrets_from_env"), True)
+        ):
+            hit = _py_hit(
+                f,
+                node,
+                "LangChain load with secrets_from_env=True lets the data read environment secrets",
+                "langchain secrets_from_env",
+                weak=True,
+            )
         else:
             continue
         if hit is not None:
@@ -1914,6 +2070,29 @@ _DESER_PATS = (
         file_lacks=("ObjectInputFilter", "setObjectInputFilter"),
         check=_not_import,
     ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*enableDefaultTyping(?:AsProperty)?\s*\(|\.\s*activateDefaultTyping(?:AsProperty)?\s*\([^;]{0,400}?\bLaissezFaireSubTypeValidator\b"
+        ),
+        "Jackson default typing lets the JSON name any class to build",
+    ),
+    _Pat(
+        _JS,
+        re.compile(r"\bload(?:All)?\s*\([^;]{0,400}?\bDEFAULT_FULL_SCHEMA\b"),
+        "js-yaml load with the full schema can build functions from the document",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\btorch\.load\s*\([^;]{0,400}?\bweights_only\s*=\s*False\b"),
+        "torch.load(weights_only=False) unpickles its input",
+    ),
+    _Pat(
+        _PY,
+        re.compile(r"\bload_model\s*\([^;]{0,400}?\bsafe_mode\s*=\s*False\b"),
+        "load_model(safe_mode=False) runs Lambda-layer code",
+        file_has=("keras",),
+    ),
 )
 
 _WEAK_DESER_PATS = (
@@ -1937,6 +2116,57 @@ _WEAK_DESER_PATS = (
             r"\b(?:dill|cloudpickle|jsonpickle)\.(?:loads?|decode)\s*\(|\b(?:joblib|torch)\.load\s*\(|\bpd\.read_pickle\s*\(|\bshelve\.open\s*\("
         ),
         "Loader that unpickles its input",
+        unless=re.compile(r"\bweights_only\s*=\s*(?:False|True)\b"),
+        weak=True,
+    ),
+    _Pat(
+        _PY,
+        re.compile(
+            r"\byaml\.full_load(?:_all)?\s*\(|\ballow_dangerous_deserialization\s*=\s*True\b"
+        ),
+        "Loader that constructs Python objects or unpickles its input",
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\.\s*activateDefaultTyping(?:AsProperty)?\s*\("),
+        "Jackson default typing lets the JSON name classes; check the validator",
+        unless=re.compile(r"\bLaissezFaireSubTypeValidator\b"),
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bJsonTypeInfo\s*\.\s*Id\s*\.\s*(?:MINIMAL_)?CLASS\b|\buse\s*=\s*Id\s*\.\s*(?:MINIMAL_)?CLASS\b"
+        ),
+        "@JsonTypeInfo with a class id lets the JSON name the class to build",
+        check=_not_import,
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\.\s*setRegistrationRequired\s*\(\s*false\s*\)|\bisRegistrationRequired\s*=\s*false\b"
+        ),
+        "Kryo without required registration builds any class named in the data",
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(
+            r"\bnew\s+(?:Hessian2?Input|BurlapInput)\s*\(|(?<![\w.])(?:Hessian2?Input|BurlapInput)\s*\("
+        ),
+        "Hessian and Burlap build any class named in the data",
+        unless=re.compile(r"\bclass\b"),
+        check=_not_import,
+        weak=True,
+    ),
+    _Pat(
+        _JVM,
+        re.compile(r"\bnew\s+Yaml\s*\(\s*\)|(?<![\w.])Yaml\s*\(\s*\)"),
+        "SnakeYAML Yaml() without SafeConstructor can build classes named by tags",
+        file_lacks=("SafeConstructor",),
+        check=_not_import,
         weak=True,
     ),
 )
@@ -1959,13 +2189,24 @@ def unsafe_deserialization(ctx: FileContext) -> Iterator[Hit]:
 
     Error: ``pickle``/``cPickle``/``_pickle``/``marshal`` ``load``/``loads``/
     ``Unpickler``, ``yaml.unsafe_load`` and ``yaml.load``/``load_all`` with no
-    loader or an unsafe one (``Loader``, ``UnsafeLoader``, ``CLoader``), Java
-    ``new ObjectInputStream`` and Kotlin ``ObjectInputStream(...)``.
-    Warning: ``yaml.load`` with ``FullLoader``, ``dill``/``cloudpickle``/
-    ``joblib``/``torch.load`` (without ``weights_only=True``)/
-    ``pandas.read_pickle``/``shelve``/``jsonpickle``, ``numpy.load`` with
-    ``allow_pickle=True``, ``XMLDecoder``/XStream ``fromXML`` and
-    ``node-serialize``.
+    loader or an unsafe one (``Loader``, ``UnsafeLoader``, ``CLoader``; the
+    loader is followed through import aliases, variables, module constants
+    and ``getattr(yaml, ..., default)``), ruamel ``YAML(typ='unsafe')``,
+    Keras ``load_model(..., safe_mode=False)`` and
+    ``enable_unsafe_deserialization()``, ``torch.load(...,
+    weights_only=False)``, Java ``new ObjectInputStream`` and Kotlin
+    ``ObjectInputStream(...)``, Jackson ``enableDefaultTyping`` and
+    ``activateDefaultTyping`` with ``LaissezFaireSubTypeValidator``, js-yaml
+    ``load`` with ``DEFAULT_FULL_SCHEMA``.
+    Warning: ``yaml.load`` with ``FullLoader`` and ``yaml.full_load``,
+    ``dill``/``cloudpickle``/``joblib``/``torch.load`` (without
+    ``weights_only``)/``pandas.read_pickle``/``shelve``/``jsonpickle``,
+    ``numpy.load`` with ``allow_pickle=True``, LangChain loaders with
+    ``allow_dangerous_deserialization=True`` or ``secrets_from_env=True``,
+    ``XMLDecoder``/XStream ``fromXML``, ``node-serialize``, other Jackson
+    default typing, ``@JsonTypeInfo(use = Id.CLASS)``, Kryo without
+    required registration, Hessian/Burlap input and SnakeYAML ``Yaml()``
+    without ``SafeConstructor``.
 
     Ignores: safe YAML loaders (``SafeLoader``, ``CSafeLoader``,
     ``BaseLoader``) and custom loader names, pickle round trips

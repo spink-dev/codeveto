@@ -244,6 +244,19 @@ EXAMPLES = {
             "import yaml\n\n\ndef load(text):\n"
             "    return yaml.load(text, Loader=yaml.CSafeLoader)\n",
         ),
+        good(
+            "app/config.py",
+            "import yaml\n\ntry:\n    from yaml import CSafeLoader as Loader\n"
+            "except ImportError:\n    from yaml import SafeLoader as Loader\n\n\n"
+            "def load(text):\n    return yaml.load(text, Loader=Loader)\n",
+            note="The loader name is resolved through its imports: both are safe.",
+        ),
+        bad(
+            "app/model.py",
+            "import torch\n\n\ndef restore(path):\n"
+            '    return torch.load(path, map_location="cpu", weights_only=False)  # expect\n',
+            note="An explicit opt-out of the safe loader (PyTorch 2.6+ default) is an error.",
+        ),
     ],
     "security/tls-verification-disabled": [
         bad(
