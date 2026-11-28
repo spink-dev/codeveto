@@ -28,7 +28,7 @@ import bisect
 import re
 from dataclasses import dataclass
 
-from codeveto import languages
+from codeveto import jsonsafe, languages
 from codeveto.lexers import LexResult, LineIndex, StringSpan, docker_escape
 from codeveto.yamlish import YamlAlias, YamlMap, YamlNode, YamlResult, YamlScalar, YamlSeq
 
@@ -295,7 +295,7 @@ def dockerfile_scripts(text: str, result: LexResult) -> tuple[Embedded, ...]:
                 posix = _program(q.group(1)).removesuffix(".exe") in _POSIX
         command = "".join(text[a:b] for a, b in command_pieces)
         owner = (keyword, command)
-        if keyword == "RUN" and command_pieces and not command.lstrip(" \t").startswith("["):
+        if keyword == "RUN" and command_pieces and _exec_form(command) is None:
             line_map: list[tuple[int, int]] = []
             length = 0
             for a, b in command_pieces:
@@ -312,6 +312,24 @@ def dockerfile_scripts(text: str, result: LexResult) -> tuple[Embedded, ...]:
                 )
             )
     return tuple(out)
+
+
+def _exec_form(command: str) -> list[str] | None:
+    """The argument list of an exec-form command, ``None`` for shell form.
+
+    Docker reads the command as a JSON array of strings when it parses as
+    one; anything else (``RUN [ -f x ] || make``) is shell form.
+    """
+    body = command.strip(" \t\r\n")
+    if not body.startswith("["):
+        return None
+    try:
+        value = jsonsafe.loads(body)
+    except ValueError:
+        return None
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return value
+    return None
 
 
 def _instruction(text: str, pieces: list[tuple[int, int]]) -> tuple[str, list[tuple[int, int]]]:

