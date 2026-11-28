@@ -820,3 +820,70 @@ def test_insecure_random_in_new_languages_needs_a_secret_name() -> None:
 def test_ruby_html_safe_predicate_is_not_a_sink() -> None:
     text = "def f(t)\n  t.html_safe? ? t : h(t)\n  t.html_safe\nend\n"
     assert _found("app/helpers/a_helper.rb", text) == [("xss-sink", 3)]
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "line"),
+    [
+        (
+            "src/main/java/a/Cors.java",
+            'class C { void m(CorsRegistry r) {\n  r.addMapping("/**").allowedOrigins("*")'
+            ".allowCredentials(true);\n} }\n",
+            2,
+        ),
+        (
+            "src/main/java/a/Cors.java",
+            'class C { void m(CorsRegistry r) {\n  r.addMapping("/**")\n   .allowedOrigins("*")\n'
+            "   .allowCredentials(true)\n   .maxAge(3600);\n} }\n",
+            3,
+        ),
+        (
+            "src/main/java/a/Cors.java",
+            "class C { CorsConfiguration c() {\n  CorsConfiguration c = new CorsConfiguration();\n"
+            '  c.setAllowedOrigins(List.of("*"));\n'
+            "  c.setAllowCredentials(true);\n  return c;\n} }\n",
+            3,
+        ),
+        (
+            "src/main/kotlin/a/Cors.kt",
+            "fun c() = CorsConfiguration().apply {\n"
+            '    allowedOrigins = listOf("*")\n    allowCredentials = true\n}\n',
+            2,
+        ),
+        (
+            "app/a/Cors.scala",
+            "object Cors {\n  def c(r: CorsRegistry) =\n"
+            '    r.addMapping("/**").allowedOrigins("*").allowCredentials(true)\n}\n',
+            3,
+        ),
+        (
+            "src/main/groovy/a/Cors.groovy",
+            "def c() {\n    def config = new CorsConfiguration()\n"
+            '    config.addAllowedOrigin("*")\n    config.allowCredentials = true\n    config\n}\n',
+            3,
+        ),
+        (
+            "src/main/java/a/Api.java",
+            '@CrossOrigin(origins = "*", allowCredentials = "true")\nclass Api {}\n',
+            1,
+        ),
+    ],
+)
+def test_spring_any_origin_with_credentials(path: str, text: str, line: int) -> None:
+    assert _found(path, text) == [("permissive-cors", line)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'class C { void m(CorsRegistry r) {\n  r.addMapping("/**").allowedOrigins("*")'
+        ".allowCredentials(false);\n} }\n",
+        "class C { CorsConfiguration c() {\n  CorsConfiguration c = new CorsConfiguration();\n"
+        '  c.addAllowedOrigin("*");\n  // c.setAllowCredentials(true);\n  return c;\n} }\n',
+        "class C { CorsConfiguration c() {\n  CorsConfiguration c = new CorsConfiguration();\n"
+        '  c.addAllowedOrigin("https://shop.example.com");\n  c.setAllowCredentials(true);\n'
+        "  return c;\n} }\n",
+    ],
+)
+def test_spring_origin_without_credentials_or_concrete_is_silent(text: str) -> None:
+    assert _found("src/main/java/a/Cors.java", text) == []

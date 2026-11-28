@@ -468,6 +468,42 @@ EXAMPLES = {
             'app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])\n',
             note="A public read-only API without credentials.",
         ),
+        bad(
+            "src/main/java/com/acme/web/CorsConfig.java",
+            "class CorsConfig implements WebMvcConfigurer {\n"
+            "  public void addCorsMappings(CorsRegistry registry) {\n"
+            '    registry.addMapping("/**").allowedOrigins("*").allowCredentials(true);  // expect\n'
+            "  }\n"
+            "}\n",
+            note="Spring: any origin and credentials in one chain.",
+        ),
+        good(
+            "src/main/java/com/acme/web/CorsConfig.java",
+            "class CorsConfig implements WebMvcConfigurer {\n"
+            "  public void addCorsMappings(CorsRegistry registry) {\n"
+            '    registry.addMapping("/**").allowedOrigins("*").allowCredentials(false);\n'
+            "  }\n"
+            "}\n",
+        ),
+        bad(
+            "src/main/kotlin/com/acme/web/CorsConfig.kt",
+            "fun corsSource(): CorsConfigurationSource {\n"
+            "    val config = CorsConfiguration()\n"
+            '    config.addAllowedOrigin("*")  // expect\n'
+            "    config.setAllowCredentials(true)\n"
+            '    return UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/**", config) }\n'
+            "}\n",
+            note="CorsConfiguration is built statement by statement; the file enables credentials.",
+        ),
+        good(
+            "src/main/kotlin/com/acme/web/CorsConfig.kt",
+            "fun corsSource(): CorsConfigurationSource {\n"
+            "    val config = CorsConfiguration()\n"
+            '    config.addAllowedOrigin("https://shop.example.com")\n'
+            "    config.setAllowCredentials(true)\n"
+            '    return UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/**", config) }\n'
+            "}\n",
+        ),
     ],
     "security/debug-enabled": [
         bad("app/settings.py", 'DEBUG = True  # expect\nALLOWED_HOSTS = ["*"]\n'),

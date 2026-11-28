@@ -4901,8 +4901,22 @@ def insecure_cookie(ctx: FileContext) -> Iterator[Hit]:
 # --- security/permissive-cors --------------------------------------------------------------------
 
 _CREDENTIALS = re.compile(
-    r"\b(?:credentials\s*:\s*true|supports_credentials\s*=\s*True|allow_credentials\s*=\s*True|AllowCredentials\s*:\s*true|allowCredentials\s*\(\s*true\s*\)|allowCredentials\s*=\s*\"true\"|allowCredentials\s*=\s*true)\b"
+    r"\b(?:(?:credentials\s*:\s*true|supports_credentials\s*=\s*True|allow_credentials\s*=\s*True|"
+    r"AllowCredentials\s*:\s*true|allowCredentials\s*=\s*true)\b|"
+    r"(?:set)?[aA]llowCredentials\s*\(\s*true\s*\)|allowCredentials\s*=\s*\"true\")"
 )
+"""Credentials switched on. Alternatives ending in ``)`` or ``"`` take no trailing ``\\b``, so
+``allowCredentials(true);`` at a statement or line end matches."""
+_JVM_CREDENTIALS = re.compile(r"\b(?:set)?[aA]llowCredentials\s*(?:\(\s*true\s*\)|=\s*true\b)")
+"""Spring ``CorsConfiguration`` credentials, as a call or a Kotlin/Groovy property."""
+
+
+def _jvm_file_credentials(f: _File, _view: _View, _m: re.Match[str]) -> bool:
+    """The file switches credentials on somewhere (``CorsConfiguration`` is set up statement by
+    statement)."""
+    return _JVM_CREDENTIALS.search(f.ctx.masked_code) is not None
+
+
 _REFLECT = re.compile(r"(?i:origin)")
 
 _CORS_PATS = (
@@ -4981,6 +4995,19 @@ _CORS_PATS = (
         "CORS allows every origin with credentials",
         view="text",
         requires=_CREDENTIALS,
+    ),
+    _Pat(
+        _JVM_ALL,
+        re.compile(
+            r"\baddAllowedOrigin(?:Pattern)?\s*\(\s*\"\*\"\s*\)|"
+            r"\bsetAllowedOrigin(?:Pattern)?s\s*\(\s*(?:List\s*\.\s*of|Arrays\s*\.\s*asList|listOf|"
+            r"mutableListOf|Collections\s*\.\s*singletonList|Seq|List)\s*\(\s*\"\*\"\s*\)\s*\)|"
+            r"\ballowedOrigin(?:Pattern)?s\s*=\s*(?:listOf|mutableListOf|List\s*\.\s*of|Seq|List|\[)"
+            r"\s*\(?\s*\"\*\"\s*[)\]]"
+        ),
+        "CORS allows every origin with credentials",
+        view="text",
+        check=_jvm_file_credentials,
     ),
     _Pat(
         _JVM_ALL,
@@ -5066,8 +5093,12 @@ def permissive_cors(ctx: FileContext) -> Iterator[Hit]:
     ``origin: true`` or a callback that accepts everything. Any origin plus
     credentials in one call: flask-cors ``supports_credentials=True`` without
     ``origins``, FastAPI ``allow_origins=["*"]`` with
-    ``allow_credentials=True``, rs/cors, Spring ``allowedOrigins("*")`` and
-    ``@CrossOrigin(allowCredentials = "true")``. Global switches: Django
+    ``allow_credentials=True``, rs/cors, Spring ``allowedOrigins("*")`` with
+    ``allowCredentials(true)`` in the same chain, ``CorsConfiguration``
+    ``addAllowedOrigin("*")``/``setAllowedOrigins(List.of("*"))`` in a file
+    that calls ``setAllowCredentials(true)`` (the configuration is built
+    statement by statement), and ``@CrossOrigin(allowCredentials = "true")``
+    without concrete origins (Java, Kotlin, Scala, Groovy). Global switches: Django
     ``CORS_ALLOW_ALL_ORIGINS = True``, gin ``AllowAllOrigins: true``.
 
     Ignores: a plain ``*`` without credentials (public APIs and assets),
