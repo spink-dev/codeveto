@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Existing rules catch the common idioms the probe found missing (391 misses across 114 causes), among them sink calls with a callback argument, TypeScript casts and call results, `child_process` under other names, SQL templates held in variables, ORM raw fragments, lower-case SQL in execute calls, TLS and `chmod 777` in Dockerfile `RUN` and workflow `run:` scripts, more untrusted workflow contexts and sinks, YAML aliases in workflows, registry settings in scripts and Dockerfiles, base64 and PuTTY private keys, other-language reviewer directives and more agent auto-approval flags.
-- Injection findings carry the sink's argument as evidence, so a rewritten argument is reported again; a changed assignment that feeds an unchanged sink is reported at the assignment.
+- Injection findings carry the sink's argument as evidence, so a rewritten argument is reported again; a changed assignment that feeds an unchanged sink is reported at the assignment. This includes the 0.2.0 languages' shell, eval, `html_safe`/`echo` and `chmod` sinks.
 - `hygiene/symlink-added` is an error for a link added, renamed or retargeted under a code, agent-config, workflow, manifest or lockfile path.
 - HTML `<script>` blocks and Astro frontmatter are reviewed as JavaScript or TypeScript; `Dockerfile-prod`, `.envrc`, `.command`, `SConstruct` and `uv`/`zx` shebang scripts get their language; agent-config paths are matched case-insensitively and cover more agents' instruction and tool-config files.
 
