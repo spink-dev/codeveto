@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import bisect
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 __all__ = [
     "MAX_BYTES",
@@ -231,6 +231,7 @@ class _Limit(Exception):
     """A global bound was hit; stop reading."""
 
 
+_ODD_BREAK = re.compile("\r(?!\n)|[\x85\u2028\u2029]")
 _KEY_INDICATOR = re.compile(r":(?:[ \t]|$)|[ \t]#")
 _RESERVED = frozenset("@`%")
 _FLOW_PLAIN_STOP = re.compile(r"[,\[\]{}]|:(?:[ \t,\[\]{}]|$)|[ \t]#")
@@ -1174,6 +1175,16 @@ def parse(text: str) -> YamlResult:
     ):
         return YamlResult(unsupported=(f"input over {MAX_BYTES} bytes; not read",))
     try:
-        return _Parser(text).parse()
+        result = _Parser(text).parse()
     except Exception as exc:  # a reader bug must not become a crash
         return YamlResult(unsupported=(f"internal reader error ({type(exc).__name__})",))
+    odd = _ODD_BREAK.search(text)
+    if odd is not None:
+        # PyYAML, libyaml and YamlDotNet break lines there, the yaml npm
+        # package does not: a comment or scalar may end early for a runner.
+        line = text.count("\n", 0, odd.start()) + 1
+        note = (
+            f"line {line}: line break U+{ord(odd.group()[0]):04X} other than LF; readers disagree"
+        )
+        result = replace(result, unsupported=(*result.unsupported, note))
+    return result

