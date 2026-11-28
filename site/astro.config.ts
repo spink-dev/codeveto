@@ -10,5 +10,12 @@ export default defineConfig({
   integrations: [react()],
   vite: {
     plugins: [tailwindcss()],
+    build: {
+      // Never inline scripts: Astro inlines small processed <script>s and Vite turns small
+      // `?url` scripts into data: URLs. With every script a file, the CSP's script-src needs
+      // a hash only for the inline theme script in Base.astro. Other assets keep Vite's
+      // default limit (undefined falls back to it).
+      assetsInlineLimit: (filePath) => (/\.[cm]?[jt]s$/.test(filePath) ? false : undefined),
+    },
   },
 });
