@@ -971,6 +971,24 @@ def _c_code(lines: list[str]) -> bool:
     return hard
 
 
+_TRIM = 3
+"""Prose lines at either end of a run that are tried without (a heading, a TODO)."""
+
+
+def _code_window(contents: list[str], python: bool) -> tuple[int, int] | None:
+    """The widest ``[lo, hi)`` slice of three or more lines that reads as code."""
+    size = len(contents)
+    for trim in range(min(2 * _TRIM, size - 3) + 1):
+        for lo in range(min(trim, _TRIM) + 1):
+            hi = size - (trim - lo)
+            if trim - lo > _TRIM or hi - lo < 3:
+                continue
+            part = contents[lo:hi]
+            if _python_code("\n".join(part)) if python else _c_code(part):
+                return lo, hi
+    return None
+
+
 @rule(
     id="hygiene/commented-out-code",
     severity="note",
@@ -990,9 +1008,10 @@ def commented_out_code(ctx: FileContext) -> Iterator[Hit]:
     Python: the uncommented lines parse as statements (not bare names,
     constants or ``Name: text`` annotations, which prose produces). C family:
     every line ends like a statement, holds an assignment or starts with a
-    keyword such as ``return``, at least one
-    ends with ``;``, ``{`` or ``}``, and none reads as a sentence. Doc
-    comments (``///``, ``/** */``), doctests and fenced examples never count.
+    keyword such as ``return``, at least one ends with ``;``, ``{`` or ``}``,
+    and none reads as a sentence. Up to three prose lines at either end of a
+    run (a heading, a TODO) are left out of it. Doc comments (``///``,
+    ``/** */``), doctests and fenced examples never count.
     """
     if not ctx.added_lines:
         return
@@ -1004,9 +1023,12 @@ def commented_out_code(ctx: FileContext) -> Iterator[Hit]:
         contents = [c for _, c in run]
         if any(c.lstrip().startswith((">>>", "```", "/", "!")) for c in contents):
             continue
-        if _python_code("\n".join(contents)) if python else _c_code(contents):
-            evidence = " ".join(" ".join(contents).split())[:300]
-            yield Hit(numbers[0], end_line=numbers[-1], evidence=evidence)
+        found = _code_window(contents, python)
+        if found is not None:
+            lo, hi = found
+            if any(n in ctx.added_lines for n in numbers[lo:hi]):
+                evidence = " ".join(" ".join(contents[lo:hi]).split())[:300]
+                yield Hit(numbers[lo], end_line=numbers[hi - 1], evidence=evidence)
 
 
 # --- Executable bit ------------------------------------------------------------------------
