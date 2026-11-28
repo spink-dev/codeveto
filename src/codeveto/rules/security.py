@@ -1133,6 +1133,10 @@ def _sql_shaped(text: str) -> bool:
     )
 
 
+# Type arguments of a generic call, two levels deep: TypeScript and Kotlin put them
+# after the method name (db.query<Row>(...)), Java before it (jdbc.<Row>query(...)).
+_TYPE_ARG = r"[^<>()\n]{0,200}"
+_TYPE_ARGS = f"<{_TYPE_ARG}(?:<{_TYPE_ARG}(?:<{_TYPE_ARG}>{_TYPE_ARG})?>{_TYPE_ARG})?>"
 _SQL_SINKS = {
     "python": re.compile(
         r"(?:\.\s*(execute|executemany|executescript|raw|read_sql|read_sql_query|exec_driver_sql)"
@@ -1141,17 +1145,18 @@ _SQL_SINKS = {
     "javascript": re.compile(
         r"\.\s*(query|execute|exec|raw|prepare|run|all|get|each|unsafe|\$queryRawUnsafe|"
         r"\$executeRawUnsafe|queryRawUnsafe|executeRawUnsafe|whereRaw|orderByRaw|havingRaw|"
-        r"joinRaw|fromRaw|selectRaw)\s*\("
+        r"joinRaw|fromRaw|selectRaw)\s*(?:" + _TYPE_ARGS + r"\s*)?\("
     ),
     "go": re.compile(
         r"\.\s*(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext|Prepare|"
         r"PrepareContext|Raw|Select|Get|MustExec|Queryx|QueryRowx|NamedExec|NamedQuery)\s*\("
     ),
     "java": re.compile(
-        r"\.\s*(executeQuery|executeUpdate|executeLargeUpdate|execute|addBatch|prepareStatement|"
+        r"\.\s*(?:" + _TYPE_ARGS + r"\s*)?"
+        r"(executeQuery|executeUpdate|executeLargeUpdate|execute|addBatch|prepareStatement|"
         r"prepareCall|createQuery|createNativeQuery|createSQLQuery|query|queryForObject|"
         r"queryForList|queryForMap|queryForRowSet|queryForStream|update|batchUpdate|rawQuery|"
-        r"execSQL)\s*\("
+        r"execSQL)\s*(?:" + _TYPE_ARGS + r"\s*)?\("
     ),
 }
 _SQL_SINKS["typescript"] = _SQL_SINKS["javascript"]
@@ -1346,7 +1351,8 @@ def sql_interpolation(ctx: FileContext) -> Iterator[Hit]:
     ``read_sql`` (Python), ``query``/``execute``/``raw``/``prepare``/``*RawUnsafe``
     (JS/TS), ``Exec``/``Query``/``QueryRow``/``Prepare`` and their ``Context``
     forms (Go), ``executeQuery``/``prepareStatement``/``createQuery``/
-    ``createNativeQuery``/JdbcTemplate methods (Java/Kotlin).
+    ``createNativeQuery``/JdbcTemplate methods (Java/Kotlin), also as generic
+    calls (``db.query<Row>(...)``, ``jdbc.<Row>query(...)``).
 
     Error when a value lands where SQL expects a value (after an operator, a
     quote, ``(``, ``,`` or ``WHERE``/``AND``/``LIKE``/``LIMIT``/``VALUES``/

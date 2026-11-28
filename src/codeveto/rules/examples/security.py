@@ -28,6 +28,19 @@ EXAMPLES = {
             "}\n",
         ),
         bad(
+            "src/db/users.ts",
+            "export async function byOrg(db: Pool, org: string) {\n"
+            "  return db.query<UserRow>(`SELECT * FROM users WHERE org = ${org}`);  // expect\n"
+            "}\n",
+            note="A typed query call: the type argument does not hide the sink.",
+        ),
+        bad(
+            "src/main/kotlin/com/acme/UserDao.kt",
+            "fun find(jdbc: JdbcTemplate, name: String) =\n"
+            '    jdbc.query<User>("SELECT * FROM users WHERE name = \'$name\'", mapper)  // expect\n',
+            note="A Kotlin generic call with a string template.",
+        ),
+        bad(
             "internal/store/users.go",
             "package store\n\n"
             "func (s *Store) Find(name string) (*sql.Rows, error) {\n"

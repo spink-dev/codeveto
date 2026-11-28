@@ -163,6 +163,25 @@ def test_sql_constant_and_parameterised_queries_are_silent(path: str, text: str)
     assert [r for r in _found(path, text) if r[0] == "sql-interpolation"] == []
 
 
+@pytest.mark.parametrize(
+    ("path", "call", "line"),
+    [
+        ("src/a.ts", "db.query<UserRow>(`SELECT * FROM t WHERE org = ${org}`)", 2),
+        ("src/a.tsx", "db.query<UserRow>(`SELECT * FROM t WHERE org = ${org}`)", 2),
+        ("src/a.ts", "db.query<Array<Row<string>>>(`SELECT * FROM t WHERE org = ${org}`)", 2),
+        ("src/a.ts", "knex.raw<Row[]>(`SELECT * FROM t WHERE id = ${id}`)", 2),
+        ("src/A.java", 'jdbc.<User>query("SELECT * FROM t WHERE n = \'" + n + "\'", m)', 2),
+        ("src/A.kt", "jdbc.query<User>(\"SELECT * FROM t WHERE n = '$n'\", m)", 2),
+    ],
+)
+def test_sql_generic_calls_are_sinks(path: str, call: str, line: int) -> None:
+    # Found while building the website demo: a type argument hid the sink.
+    text = f"function f() {{\n  return {call};\n}}\n"
+    assert _found(path, text) == [("sql-interpolation", line)]
+    parameterised = "db.query<UserRow>('SELECT * FROM t WHERE org = $1', [org])"
+    assert _found("src/a.ts", f"function f() {{\n  return {parameterised};\n}}\n") == []
+
+
 def test_sql_binding_in_another_block_does_not_leak() -> None:
     text = (
         "function a(db, id) {\n  const q = `SELECT * FROM t WHERE id = ${id}`;\n  return q;\n}\n"
