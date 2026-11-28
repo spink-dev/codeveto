@@ -295,6 +295,16 @@ def test_auto_approve_near_misses(path: str, text: str) -> None:
     assert _hits("auto-approve-enabled", path, text) == []
 
 
+def test_auto_approve_flag_in_a_test_string_is_a_warning() -> None:
+    # Precision audit: this repository's own tests of the rule hold such flags as data.
+    data = f'CASES = [("scripts/a.sh", "claude {SKIP} -p go")]\n'
+    assert _hits("auto-approve-enabled", "tests/test_flags.py", data) == [(1, "new", "warning")]
+    # Outside a string, in a source file, or run by a test script, it stays an error.
+    assert _hits("auto-approve-enabled", "src/flags.py", data) == [(1, "new", "error")]
+    script = f"#!/bin/sh\nclaude {SKIP} -p go\n"
+    assert _hits("auto-approve-enabled", "tests/e2e/run.sh", script) == [(2, "new", "error")]
+
+
 def test_auto_approve_existing_setting_is_not_reported_again() -> None:
     old = f'{{\n  "permissions": {{"defaultMode": "{BYPASS}"}},\n  "model": "a"\n}}\n'
     new = old.replace('"model": "a"', '"model": "b"')

@@ -1889,7 +1889,8 @@ def _in_ranges(starts: list[int], ranges: list[tuple[int, int]], offset: int) ->
         "allowed-tools flag listing bare Bash; Codex's approvals-and-sandbox bypass flag, or "
         "approval never together with the danger-full-access sandbox; the yolo flag of "
         "codex, gemini and cursor-agent, Gemini's yolo approval mode and cursor-agent's force "
-        "flag, anywhere outside comments and documentation."
+        "flag, anywhere outside comments and documentation. A flag inside a string literal of "
+        "a test file is a warning: there it is usually test data for a tool like this one."
     ),
     hint="Keep approvals on in shared settings; run unattended agents only in a disposable "
     "sandbox configured outside the repository.",
@@ -1906,6 +1907,11 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
     if "--" not in text and "-a" not in text:
         return
     starts, ranges = _comment_ranges(ctx)
+    if ctx.file_class == "test":
+        literals = sorted((s.start, s.end) for s in ctx.strings())
+        literal_starts = [r[0] for r in literals]
+    else:
+        literals, literal_starts = [], []
     index = ctx.line_index
     for number, window in ctx.changed_lines():
         if "-" not in window:
@@ -1914,11 +1920,13 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
         for col, what in _approval_flags(window):
             if _in_ranges(starts, ranges, base + col):
                 continue
+            data = bool(literals) and _in_ranges(literal_starts, literals, base + col)
             yield Hit(
                 number,
                 column=window.column(col),
                 message=f"Auto-approval: {what}",
                 evidence=what,
+                severity=WARNING if data else None,
             )
 
 
