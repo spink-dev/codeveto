@@ -1,20 +1,25 @@
-"""Rule regexes have no nested unbounded quantifiers (SPEC 5.3).
+"""Rule and core regexes have no nested unbounded quantifiers (SPEC 5.3).
 
-Every compiled pattern of a pack module (at module level, or inside a
-module-level container or dataclass) is parsed, and an unbounded repeat
+Every compiled pattern of a pack module, and of every ``codeveto`` module
+outside ``codeveto.rules`` (at module level, or inside a module-level
+container or dataclass) is parsed, and an unbounded repeat
 (``*``, ``+``, ``{n,}``) inside another unbounded repeat is rejected: such
 patterns can backtrack exponentially on hostile input.
 
 Two unbounded repeats next to each other that can split one run of
 characters between them (``\\s*&?\\s*``) are rejected too: they backtrack
-quadratically from one start position, cubically under ``search``.
+quadratically from one start position, cubically under ``search``. A
+possessive repeat (``\\s*+``) never gives characters back, so it cannot split
+a run with the repeat after it.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import importlib
+import pkgutil
 import re
+import sys
 import time
 from re import _compiler as sre_compile  # type: ignore[attr-defined]
 from re import _constants as sre  # type: ignore[attr-defined]
@@ -22,9 +27,11 @@ from re import _parser as sre_parse  # type: ignore[attr-defined]
 
 import pytest
 
+import codeveto
 from codeveto.rules import pack_names
 
-_REPEATS = {sre.MAX_REPEAT, sre.MIN_REPEAT, getattr(sre, "POSSESSIVE_REPEAT", sre.MAX_REPEAT)}
+_POSSESSIVE = getattr(sre, "POSSESSIVE_REPEAT", None)
+_REPEATS = {sre.MAX_REPEAT, sre.MIN_REPEAT, _POSSESSIVE or sre.MAX_REPEAT}
 
 
 def nested_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
@@ -211,6 +218,8 @@ def adjacent_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
                 if high >= 2:
                     check(inner.tails, inner.heads)
                 info.heads, info.tails = inner.heads, inner.tails
+            if op is _POSSESSIVE:
+                info.tails = []  # gives nothing back to what follows
             return info
         if op is sre.SUBPATTERN:
             group, add, delete, sub = av  # type: ignore[misc]
@@ -263,6 +272,7 @@ def adjacent_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
         (r"(?:ab)+(?:ab)+", True),
         (r"(?:\s*,?){2}", True),
         (r"(\s*)\1\s*", True),
+        (r"\s*\s*+", True),
         (r"\s*(?:&\s*)?", False),
         (r"\s*,\s*", False),
         (r"\d+\.\d+", False),
@@ -271,6 +281,8 @@ def adjacent_unbounded(pattern: str | bytes, flags: int = 0) -> bool:
         (r".*\n*", False),
         (r"[^\n]*\n+", False),
         (r"\s*+x\s*", False),
+        (r"\s*+\s*", False),
+        (r"[ \t]*+\w{0,9}[ \t]+", False),
         (r"(\w+)\s*\1\s*\(", False),
         (rb"[\x00-\x7f]+[\x80-\xff]+", False),
     ],
@@ -279,48 +291,130 @@ def test_adjacent_checker(pattern: str | bytes, adjacent: bool) -> None:
     assert adjacent_unbounded(pattern) is adjacent
 
 
-def _patterns() -> list[tuple[str, str, re.Pattern[str] | re.Pattern[bytes]]]:
-    found = []
+Found = list[tuple[str, str, re.Pattern[str] | re.Pattern[bytes]]]
 
-    def collect(pack: str, name: str, value: object, depth: int) -> None:
+
+def _module_patterns(label: str, module: object, found: Found) -> None:
+    """Add every compiled pattern of ``module`` (also in containers and dataclasses)."""
+
+    def collect(name: str, value: object, depth: int) -> None:
         if isinstance(value, re.Pattern):
-            found.append((pack, name, value))
+            found.append((label, name, value))
         elif depth < 4 and isinstance(value, dict):
             for key, item in value.items():
-                collect(pack, f"{name}[{key!r}]", item, depth + 1)
+                collect(f"{name}[{key!r}]", item, depth + 1)
         elif depth < 4 and isinstance(value, (list, tuple, set, frozenset)):
             items = sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value
             for index, item in enumerate(items):
-                collect(pack, f"{name}[{index}]", item, depth + 1)
+                collect(f"{name}[{index}]", item, depth + 1)
         elif depth < 4 and dataclasses.is_dataclass(value) and not isinstance(value, type):
             for item in dataclasses.fields(value):
-                collect(pack, f"{name}.{item.name}", getattr(value, item.name), depth + 1)
+                collect(f"{name}.{item.name}", getattr(value, item.name), depth + 1)
 
+    for name, value in sorted(vars(module).items()):
+        collect(name, value, 0)
+
+
+def _patterns() -> Found:
+    found: Found = []
     for pack in pack_names():
-        module = importlib.import_module(f"codeveto.rules.{pack}")
-        for name, value in sorted(vars(module).items()):
-            collect(pack, name, value, 0)
+        _module_patterns(pack, importlib.import_module(f"codeveto.rules.{pack}"), found)
     return found
 
 
-def test_rule_regexes_are_bounded() -> None:
-    nested = [
-        f"{pack}.{name}"
-        for pack, name, pattern in _patterns()
-        if nested_unbounded(pattern.pattern, pattern.flags & ~re.UNICODE)
+def _core_modules() -> list[str]:
+    """Every ``codeveto`` module outside ``codeveto.rules`` (``__main__`` would run the CLI)."""
+    return [
+        info.name
+        for info in pkgutil.walk_packages(codeveto.__path__, "codeveto.")
+        if info.name != "codeveto.rules"
+        and not info.name.startswith("codeveto.rules.")
+        and info.name.rpartition(".")[2] != "__main__"
     ]
+
+
+def _core_patterns() -> Found:
+    """The patterns of the core modules; ones imported from ``codeveto.rules`` are not theirs."""
+    found: Found = []
+    for name in _core_modules():
+        _module_patterns(name, importlib.import_module(name), found)
+    rules: Found = []
+    for name, module in sorted(sys.modules.items()):
+        if module is not None and (name == "codeveto.rules" or name.startswith("codeveto.rules.")):
+            _module_patterns(name, module, rules)
+    imported = {id(pattern) for _, _, pattern in rules}
+    return [entry for entry in found if id(entry[2]) not in imported]
+
+
+# Core patterns the checks flag that are safe anyway, keyed by module and name.
+# Keep this as small as possible: rewrite a pattern into a linear form instead
+# whenever its input is not bounded.
+_CORE_ALLOWED = {
+    ("codeveto.git", "_REVISION"): (
+        "GitRepo.resolve rejects a revision over 1024 characters before matching"
+    ),
+    ("codeveto.git", "_LFS_POINTER"): (
+        "only matched on blobs of at most _LFS_MAX_BYTES (1024) bytes"
+    ),
+    # Lexer patterns: each iteration starts with a delimiter (a backslash or a
+    # dot or comma) the inner repeat cannot consume, so iterations cannot split;
+    # a lookahead rewrite is not trivially equivalent here and is left to review.
+    ("codeveto.lexers", "_C_BLOCK_END"): "unrolled loop on a backslash; lexer, left to review",
+    ("codeveto.lexers", "_C_SPLICES"): "unrolled loop on a backslash; lexer, left to review",
+    ("codeveto.lexers", "_GSTRING_PATH"): "unrolled loop on a dot; lexer, left to review",
+    ("codeveto.lexers", "_RB_LVAR_PATTERNS[1]"): "unrolled loop on a comma; lexer, left to review",
+}
+
+
+def _flagged(patterns: Found, check: object) -> list[str]:
+    return [
+        f"{module}.{name}"
+        for module, name, pattern in patterns
+        if check(pattern.pattern, pattern.flags & ~re.UNICODE)  # type: ignore[operator]
+    ]
+
+
+def test_rule_regexes_are_bounded() -> None:
+    nested = _flagged(_patterns(), nested_unbounded)
     assert not nested, f"rule regexes nest unbounded quantifiers: {nested}"
 
 
 def test_rule_regexes_do_not_split_runs() -> None:
-    adjacent = [
-        f"{pack}.{name}"
-        for pack, name, pattern in _patterns()
-        if adjacent_unbounded(pattern.pattern, pattern.flags & ~re.UNICODE)
-    ]
+    adjacent = _flagged(_patterns(), adjacent_unbounded)
     assert not adjacent, (
         f"rule regexes split one run between adjacent unbounded repeats: {adjacent}"
     )
+
+
+def _core_unallowed() -> Found:
+    return [entry for entry in _core_patterns() if entry[:2] not in _CORE_ALLOWED]
+
+
+def test_core_scan_covers_the_core_modules() -> None:
+    modules = {module for module, _, _ in _core_patterns()}
+    for name in ("lexers", "statements", "languages", "yamlish", "engine", "git", "config"):
+        assert f"codeveto.{name}" in modules
+    assert any(module.startswith("codeveto.render") for module in modules)
+    assert not any(module.startswith("codeveto.rules") for module in modules)
+
+
+def test_core_regexes_are_bounded() -> None:
+    nested = _flagged(_core_unallowed(), nested_unbounded)
+    assert not nested, f"core regexes nest unbounded quantifiers: {nested}"
+
+
+def test_core_regexes_do_not_split_runs() -> None:
+    adjacent = _flagged(_core_unallowed(), adjacent_unbounded)
+    assert not adjacent, (
+        f"core regexes split one run between adjacent unbounded repeats: {adjacent}"
+    )
+
+
+def test_core_allow_list_is_needed() -> None:
+    allowed = [entry for entry in _core_patterns() if entry[:2] in _CORE_ALLOWED]
+    assert {entry[:2] for entry in allowed} == set(_CORE_ALLOWED)
+    needed = set(_flagged(allowed, nested_unbounded)) | set(_flagged(allowed, adjacent_unbounded))
+    assert needed == {f"{module}.{name}" for module, name in _CORE_ALLOWED}
 
 
 @pytest.mark.parametrize(
@@ -337,4 +431,25 @@ def test_split_run_rewrites_are_linear(module: str, name: str, text: str) -> Non
     pattern = value[0].regex if isinstance(value, tuple) else value
     start = time.perf_counter()
     assert pattern.search(text) is None
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # was [ \t]*(?P<rule>[^\s]{0,200})(?:[ \t]+--...)?: the blanks could split
+        "codeveto-ignore" + " " * 100_000,
+        "codeveto-ignore:" + " \t" * 50_000,
+    ],
+)
+def test_ignore_comment_is_linear(text: str) -> None:
+    from codeveto.engine import _IGNORE
+
+    start = time.perf_counter()
+    for _ in range(10):
+        match = _IGNORE.match(text)
+        assert match is not None
+        assert match.group("rule") == ""
+        assert match.group("reason") is None
+        assert _IGNORE.search(text) is not None
     assert time.perf_counter() - start < 1.0
