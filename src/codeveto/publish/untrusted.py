@@ -6,7 +6,8 @@ accepts a report only when all of these hold, and refuses it with a
 
 1. at most :data:`MAX_REPORT_BYTES` bytes, UTF-8, strict JSON (no duplicate
    keys, no ``NaN``/``Infinity``), an object;
-2. valid against ``data/report-v1.schema.json``;
+2. valid against ``data/report-v1.schema.json``, every number a JSON integer
+   (``1.0`` is not one);
 3. a ``range`` review whose ``target.head`` (and ``target.base`` when the
    event names one) are the event's commit IDs;
 4. consistent: ``exit_code`` matches ``verdict``; ``vetoed`` if and only if a
@@ -49,7 +50,29 @@ def load_report(path: str, *, cap: int | None = None) -> dict[str, Any]:
         raise ReportRejected(
             f"the report does not match the report v1 schema ({len(errors)} error(s))"
         )
+    if _has_float(report):
+        raise ReportRejected("the report has a JSON float where an integer is required")
     return report
+
+
+def _has_float(value: object) -> bool:
+    """Does ``value`` hold a float anywhere?
+
+    Every number in the report schema is an integer (a test keeps it so), but
+    the schema validator, like JSON Schema, accepts an integral float such as
+    ``1.0``; an untrusted report must use real integers (``type(x) is int``).
+    Booleans are not numbers there, so the schema already rejects them.
+    """
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            return True
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
 
 
 def check_report(report: Mapping[str, Any], *, head: str, base: str | None) -> None:

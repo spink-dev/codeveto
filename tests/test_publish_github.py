@@ -342,6 +342,35 @@ def test_report_checks_reject(run: Run, change: Any, reason: str) -> None:
     assert reason in run.summary
 
 
+@pytest.mark.parametrize("field", ["line", "end_line", "column"])
+@pytest.mark.parametrize(
+    ("number", "reason"),
+    [(1.0, "JSON float where an integer is required"), (True, "schema")],
+    ids=["float", "bool"],
+)
+def test_integer_fields_take_only_real_integers(
+    run: Run, field: str, number: object, reason: str
+) -> None:
+    run.report["findings"][0][field] = number
+    body = _rejected(run)
+    assert "report rejected" in body
+    assert reason in run.summary
+
+
+def test_integral_float_anywhere_is_rejected(run: Run) -> None:
+    run.report["summary"]["files"] = float(run.report["summary"]["files"])
+    run.report["exit_code"] = 1.0
+    _rejected(run)
+    assert "JSON float" in run.summary
+
+
+def test_report_schema_has_only_integer_numbers() -> None:
+    # The float check in publish relies on it: a "number" field would need a schema-aware check.
+    from codeveto.report import load_schema
+
+    assert '"number"' not in json.dumps(load_schema())
+
+
 def test_clear_report_with_an_incomplete_issue_is_rejected(run: Run) -> None:
     report = run.report
     report["findings"] = []
