@@ -248,7 +248,9 @@ def run_cli(repo: Path, env: Mapping[str, str], args: Sequence[str]) -> tuple[in
         capture_output=True,
         check=False,
     )
-    stdout = proc.stdout.decode("utf-8")
+    # Text-mode stdout writes CRLF on Windows; the parsers and the generated
+    # files expect LF on every platform.
+    stdout = proc.stdout.decode("utf-8").replace("\r\n", "\n")
     if proc.returncode not in (0, 1):
         stderr = proc.stderr.decode("utf-8", "replace").strip()
         raise SiteDataError(f"codeveto {' '.join(args)} exited {proc.returncode}: {stderr}")
