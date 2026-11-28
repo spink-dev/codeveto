@@ -258,7 +258,13 @@ def test_e4_coverage_by_kind() -> None:
 def test_e19_binaries_without_image_magic_are_incomplete(
     path: str, mode: str, flags: tuple[str, ...]
 ) -> None:
-    result = run(cs(_bin(path, new_mode=mode, new_size=50000, flags=flags)), load_rules())
+    # The real packs minus the rules that handle binaries (hygiene/binary-file and
+    # hygiene/debug-artifact), which would make the file checked.
+    registry = Registry()
+    for entry in load_rules().all():
+        if FileKind.BINARY not in entry.meta.kinds:
+            registry.register(entry)
+    result = run(cs(_bin(path, new_mode=mode, new_size=50000, flags=flags)), registry)
     assert result.verdict is Verdict.INCOMPLETE
     assert result.coverage[0].reasons == ("binary file",)
 
