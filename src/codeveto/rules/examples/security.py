@@ -263,6 +263,37 @@ EXAMPLES = {
             "export function poll(name) {\n  setTimeout(() => refresh(name), 1000);\n}\n",
             note="A function, not a string, is scheduled.",
         ),
+        bad(
+            "src/main/java/com/acme/RuleController.java",
+            "import org.springframework.expression.ExpressionParser;\n"
+            "import org.springframework.expression.spel.standard.SpelExpressionParser;\n\n"
+            "class RuleController {\n"
+            "  private final ExpressionParser parser = new SpelExpressionParser();\n\n"
+            "  Object apply(HttpServletRequest request, Object order) {\n"
+            '    return parser.parseExpression(request.getParameter("rule"))  // expect\n'
+            "        .getValue(order);\n"
+            "  }\n"
+            "}\n",
+            note="A SpEL expression from the request can call T(java.lang.Runtime).",
+        ),
+        bad(
+            "src/main/kotlin/com/acme/Scripts.kt",
+            "class Scripts(private val shell: GroovyShell) {\n"
+            "    fun total(field: String): Any =\n"
+            '        shell.evaluate("order." + field + " * 2")  // expect\n'
+            "}\n",
+            note="Groovy evaluates a script built by concatenation.",
+        ),
+        good(
+            "src/main/java/com/acme/RuleController.java",
+            "import org.springframework.expression.ExpressionParser;\n\n"
+            "class RuleController {\n"
+            "  Object name(ExpressionParser parser, Object order) {\n"
+            '    return parser.parseExpression("#root.customer.name").getValue(order);\n'
+            "  }\n"
+            "}\n",
+            note="A literal expression.",
+        ),
     ],
     "security/unsafe-deserialization": [
         bad(
@@ -1039,6 +1070,217 @@ EXAMPLES = {
             "app.get('/files', (req, res) => {\n"
             "  res.sendFile(path.basename(req.query.name), { root: ROOT });\n"
             "});\n",
+        ),
+    ],
+    "security/ssrf": [
+        bad(
+            "app/preview.py",
+            "import requests\nfrom flask import request\n\n\n"
+            "def preview():\n"
+            '    resp = requests.get(request.args["url"], timeout=5)  # expect\n'
+            "    return resp.text[:200]\n",
+        ),
+        bad(
+            "src/proxy.js",
+            "app.get('/proxy', async (req, res) => {\n"
+            "  const target = req.query.target;\n"
+            "  const upstream = await fetch(target);  // expect\n"
+            "  res.send(await upstream.text());\n"
+            "});\n",
+            note="The request value reaches fetch through a variable.",
+        ),
+        bad(
+            "internal/hooks/ping.go",
+            'package hooks\n\nimport "net/http"\n\n'
+            "func Ping(w http.ResponseWriter, r *http.Request) {\n"
+            '\tresp, err := http.Get(r.URL.Query().Get("callback"))  // expect\n'
+            "\tif err == nil {\n\t\tresp.Body.Close()\n\t}\n}\n",
+        ),
+        good(
+            "app/users.py",
+            "import requests\nfrom flask import request\n\n\n"
+            "def profile():\n"
+            "    user = request.args['user']\n"
+            '    return requests.get(f"https://api.github.com/users/{user}", timeout=5).json()\n',
+            note="The literal start fixes scheme and host; the value only picks a path.",
+        ),
+        good(
+            "src/items.js",
+            "app.get('/items/:id', async (req, res) => {\n"
+            "  res.json(await (await fetch(`${API_BASE}/items/${req.params.id}`)).json());\n"
+            "});\n",
+            note="A constant base URL followed by a path.",
+        ),
+        good(
+            "app/fetch.py",
+            "import requests\nfrom flask import abort, request\n"
+            "from urllib.parse import urlparse\n\n\n"
+            "def fetch():\n"
+            '    url = request.args["url"]\n'
+            "    if urlparse(url).hostname not in ALLOWED_HOSTS:\n"
+            "        abort(400)\n"
+            "    return requests.get(url, timeout=5).text\n",
+            note="An allowlist check on the name earlier in the function.",
+        ),
+    ],
+    "security/open-redirect": [
+        bad(
+            "app/auth.py",
+            "from flask import redirect, request\n\n\n"
+            "def after_login():\n"
+            '    return redirect(request.args.get("next"))  # expect\n',
+        ),
+        bad(
+            "src/auth.js",
+            "app.get('/logout', (req, res) => {\n"
+            "  req.session.destroy();\n"
+            "  res.redirect(302, req.query.returnTo);  // expect\n"
+            "});\n",
+            note="The last argument that is not a status code is the target.",
+        ),
+        bad(
+            "src/main/java/com/acme/LoginController.java",
+            "class LoginController {\n"
+            "  String done(HttpServletRequest request) {\n"
+            '    String next = request.getParameter("next");\n'
+            '    return "redirect:" + next;  // expect\n'
+            "  }\n"
+            "}\n",
+            note="A Spring view name that redirects.",
+        ),
+        good(
+            "app/auth.py",
+            "from django.utils.http import url_has_allowed_host_and_scheme\n\n\n"
+            "def after_login(request):\n"
+            '    nxt = request.GET.get("next", "/")\n'
+            "    if not url_has_allowed_host_and_scheme(nxt, allowed_hosts={request.get_host()}):\n"
+            '        nxt = "/"\n'
+            "    return HttpResponseRedirect(nxt)\n",
+        ),
+        good(
+            "src/auth.js",
+            "app.get('/users/:id', (req, res) => {\n"
+            "  res.redirect(`/profiles/${req.params.id}`);\n"
+            "});\n",
+            note="A relative path cannot leave the site.",
+        ),
+    ],
+    "security/nosql-injection": [
+        bad(
+            "src/login.js",
+            "app.post('/login', async (req, res) => {\n"
+            "  const user = await User.findOne({ pin: req.body.pin });  // expect\n"
+            "  res.json({ ok: Boolean(user) });\n"
+            "});\n",
+            note='A JSON body can send {"$ne": null} as the PIN (warning).',
+        ),
+        bad(
+            "app/reports.py",
+            "def older_than(db, age):\n"
+            '    return db.users.find({"$where": f"this.age > {age}"})  # expect\n',
+            note="$where runs JavaScript built from data on the server (error).",
+        ),
+        bad(
+            "app/search.py",
+            "from flask import request\n\n\n"
+            "def search(db):\n"
+            "    return list(db.items.find(request.get_json()))  # expect\n",
+            note="The whole JSON body is the filter (warning).",
+        ),
+        good(
+            "src/login.js",
+            "app.post('/login', async (req, res) => {\n"
+            "  const user = await User.findOne({ email: String(req.body.email) });\n"
+            "  res.json({ ok: Boolean(user) });\n"
+            "});\n",
+        ),
+        good(
+            "app/reports.py",
+            'def older_than(db, age):\n    return db.users.find({"age": {"$gt": int(age)}})\n',
+        ),
+    ],
+    "security/mass-assignment": [
+        bad(
+            "src/users.js",
+            "app.put('/users/:id', async (req, res) => {\n"
+            "  const id = Number(req.params.id);\n"
+            "  await prisma.user.update({ where: { id }, data: req.body });  // expect\n"
+            "  res.sendStatus(204);\n"
+            "});\n",
+        ),
+        bad(
+            "app/users.py",
+            "from flask import request\n\n\n"
+            "def create_user():\n"
+            "    user = User(**request.get_json())  # expect\n"
+            "    db.session.add(user)\n",
+        ),
+        bad(
+            "src/users.ts",
+            "app.post('/users', async (req, res) => {\n"
+            "  const { id, ...fields } = req.body;\n"
+            "  await repo.update(id, fields);  // expect\n"
+            "});\n",
+            note="A rest element still holds every other field the client sent.",
+        ),
+        good(
+            "src/users.js",
+            "app.put('/users/:id', async (req, res) => {\n"
+            "  const { name, bio } = req.body;\n"
+            "  const id = Number(req.params.id);\n"
+            "  await prisma.user.update({ where: { id }, data: { name, bio } });\n"
+            "});\n",
+            note="Only named fields are written.",
+        ),
+        good(
+            "app/users.py",
+            "from flask import request\n\n\n"
+            "def update_user(user):\n"
+            "    data = UserUpdate.model_validate(request.get_json())\n"
+            "    user.name = data.name\n",
+        ),
+    ],
+    "security/template-injection": [
+        bad(
+            "app/greet.py",
+            "from flask import render_template_string\n\n\n"
+            "def greet(name):\n"
+            '    return render_template_string(f"<h1>Hello {name}</h1>")  # expect\n',
+            note="The value becomes template code: {{ config }} or worse (error).",
+        ),
+        bad(
+            "src/render.js",
+            "app.post('/render', (req, res) => {\n"
+            "  res.send(ejs.render(req.body.template, { user: req.user }));  // expect\n"
+            "});\n",
+            note="A template taken from the request (error).",
+        ),
+        bad(
+            "app/mail.py",
+            "from jinja2 import Environment\n\nenv = Environment()\n\n\n"
+            "def render(source, context):\n"
+            "    return env.from_string(source).render(context)  # expect\n",
+            note="A template from a parameter: a warning, it may be admin-edited.",
+        ),
+        good(
+            "app/greet.py",
+            "from flask import render_template_string\n\n\n"
+            "def greet(name):\n"
+            '    return render_template_string("<h1>Hello {{ name }}</h1>", name=name)\n',
+            note="The value is a template variable, not template code.",
+        ),
+        good(
+            "src/render.js",
+            "app.post('/render', (req, res) => {\n"
+            "  res.send(ejs.render(PAGE_TEMPLATE, { user: req.body.name }));\n"
+            "});\n",
+        ),
+        good(
+            "app/mail.py",
+            "from jinja2.sandbox import SandboxedEnvironment\n\nenv = SandboxedEnvironment()\n\n\n"
+            "def render(source, context):\n"
+            "    return env.from_string(source).render(context)\n",
+            note="A sandboxed environment is meant for user-editable templates.",
         ),
     ],
 }
