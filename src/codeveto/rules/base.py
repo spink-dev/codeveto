@@ -37,6 +37,7 @@ from codeveto import languages as _languages
 from codeveto import lexers as _lexers
 from codeveto import statements as _statements
 from codeveto import yamlish as _yamlish
+from codeveto import yamltemplate as _yamltemplate
 from codeveto.embedded import Embedded
 from codeveto.lexers import CommentSpan, LexResult, LineIndex, StringSpan
 from codeveto.model import (
@@ -567,21 +568,48 @@ class FileContext:
         return LineIndex(self._change.new_text or "")
 
     @cached_property
+    def yaml_template(self) -> bool:
+        """Is the new side a YAML template, such as a Helm chart template (SPEC 14.6)?"""
+        return _yamltemplate.is_yaml_template(
+            self._change.path, self._language, self._file_class, self._change.new_text
+        )
+
+    @cached_property
+    def old_yaml_template(self) -> bool:
+        """Is the old side a YAML template (judged at the old path)?"""
+        return _yamltemplate.is_yaml_template(
+            self._change.old_path or self._change.path,
+            self._language,
+            self._file_class,
+            self._change.old_text,
+        )
+
+    @cached_property
     def _yaml(self) -> YamlResult | None:
         text = self._change.new_text
-        return None if text is None else _yamlish.parse(text.removeprefix("\ufeff"))
+        if text is None:
+            return None
+        if self.yaml_template:
+            return YamlResult()
+        return _yamlish.parse(text.removeprefix("\ufeff"))
 
     @cached_property
     def _old_yaml(self) -> YamlResult | None:
         text = self._change.old_text
-        return None if text is None else _yamlish.parse(text.removeprefix("\ufeff"))
+        if text is None:
+            return None
+        if self.old_yaml_template:
+            return YamlResult()
+        return _yamlish.parse(text.removeprefix("\ufeff"))
 
     @property
     def yaml(self) -> YamlResult | None:
         """``yamlish`` reading of the new side (``None`` for a deletion).
 
         Documents with a hard error or an unsupported construct are left out;
-        see ``yaml_error`` and ``YamlResult.unsupported``.
+        see ``yaml_error`` and ``YamlResult.unsupported``. A YAML template
+        (``yaml_template``) is not YAML: its reading is empty, with no
+        document, error, duplicate or unsupported construct.
         """
         return self._yaml
 
@@ -666,10 +694,13 @@ class FileContext:
         """Why the text layer covered this file only partly (lexer, YAML reader).
 
         Empty when coverage is complete; the engine turns a non-empty value
-        into ``partial`` coverage.
+        into ``partial`` coverage. A YAML template has the single YAML reason
+        ``yaml template`` (benign, SPEC 14.6) instead of the reader's notes.
         """
         issues = [f"lexer: {issue}" for issue in self.spans.issues] if self.spans.partial else []
-        if self._language == "yaml" and self._yaml is not None:
+        if self.yaml_template:
+            issues.append(_yamltemplate.REASON_YAML_TEMPLATE)
+        elif self._language == "yaml" and self._yaml is not None:
             issues.extend(f"yaml: {note}" for note in self._yaml.unsupported)
         return tuple(issues)
 

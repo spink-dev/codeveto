@@ -11,13 +11,15 @@ resources that embed a pod template (Argo Rollouts, Knative). Hits land on
 the line of the deciding key or list item, so editing a neighbouring line
 does not report it again.
 
-Helm chart templates are Go templates, not YAML: ``{{ ... }}`` actions in
-block position (``{{- if }}``, ``{{ toYaml ... | indent }}``) make the YAML
-reader drop the document and report it as unsupported, which the engine
-already turns into ``partial`` coverage for the file. The pack checks the
-documents the reader could read, and skips image references that are
-templates (``{{ .Values.image }}``, ``${IMAGE}``) since the rendered value
-is unknown. Only the ``config`` class is checked: manifests under test
+Helm chart templates are Go templates, not YAML (SPEC 14.6): for a file
+under a ``templates/`` directory with a template action outside quoted
+scalars ``ctx.yaml`` is empty, so the pack does not run on it, and the
+engine marks the file ``partial`` with the benign reason ``yaml template``.
+Elsewhere ``{{ ... }}`` actions in block position make the YAML reader drop
+the document and report it as unsupported (``partial`` coverage). The pack
+checks the documents the reader could read, and skips image references that
+are templates (``{{ .Values.image }}``, ``${IMAGE}``) since the rendered
+value is unknown. Only the ``config`` class is checked: manifests under test
 directories are fixtures, and vendored charts are not the change's own.
 """
 
