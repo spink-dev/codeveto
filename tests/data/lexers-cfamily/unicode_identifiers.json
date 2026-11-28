@@ -1,0 +1,65 @@
+{
+ "input": "def s = \"$\u00e9t\u00e9 ${\u540d\u524d}\" + /\u00fc$x/\n",
+ "issues": [],
+ "language": "groovy",
+ "masked": "def s = \" \u00e9t\u00e9   \u540d\u524d \" + /  x/\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    8,
+    20
+   ],
+   "content": [
+    9,
+    19
+   ],
+   "interpolations": [
+    {
+     "at": [
+      10,
+      13
+     ],
+     "spans": [],
+     "text": "\u00e9t\u00e9"
+    },
+    {
+     "at": [
+      16,
+      18
+     ],
+     "spans": [],
+     "text": "\u540d\u524d"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"$\u00e9t\u00e9 ${\u540d\u524d}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    23,
+    28
+   ],
+   "content": [
+    24,
+    27
+   ],
+   "interpolations": [
+    {
+     "at": [
+      26,
+      27
+     ],
+     "spans": [],
+     "text": "x"
+    }
+   ],
+   "kind": "raw",
+   "text": "/\u00fc$x/",
+   "type": "string"
+  }
+ ]
+}

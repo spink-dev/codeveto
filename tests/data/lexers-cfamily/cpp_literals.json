@@ -1,0 +1,63 @@
+{
+ "input": "auto r = R\"sql(SELECT \"a\" -- not)sql\"; auto c = L'x';\nstd::vector<int> v{1'000, 2}; /** doc */ // end\n",
+ "issues": [],
+ "language": "cpp",
+ "masked": "auto r = R\"sql(                 )sql\"; auto c = L' ';\nstd::vector<int> v{1'000, 2}; /**     */ //    \n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    9,
+    37
+   ],
+   "content": [
+    15,
+    32
+   ],
+   "kind": "raw",
+   "text": "R\"sql(SELECT \"a\" -- not)sql\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    48,
+    52
+   ],
+   "content": [
+    50,
+    51
+   ],
+   "kind": "char",
+   "text": "L'x'",
+   "type": "string"
+  },
+  {
+   "at": [
+    84,
+    94
+   ],
+   "content": [
+    87,
+    92
+   ],
+   "kind": "doc",
+   "text": "/** doc */",
+   "type": "comment"
+  },
+  {
+   "at": [
+    95,
+    101
+   ],
+   "content": [
+    97,
+    101
+   ],
+   "kind": "line",
+   "text": "// end",
+   "type": "comment"
+  }
+ ]
+}

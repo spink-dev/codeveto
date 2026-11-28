@@ -1,0 +1,105 @@
+{
+ "input": "var a = 'b $c ${d + \"e\"}' + r'f $g' + '''h\n$i''';\n/* j /* k */ */\n",
+ "issues": [],
+ "language": "dart",
+ "masked": "var a = '   c   d + \" \" ' + r'    ' + ''' \n i''';\n/*           */\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    8,
+    25
+   ],
+   "content": [
+    9,
+    24
+   ],
+   "interpolations": [
+    {
+     "at": [
+      12,
+      13
+     ],
+     "spans": [],
+     "text": "c"
+    },
+    {
+     "at": [
+      16,
+      23
+     ],
+     "spans": [
+      {
+       "at": [
+        20,
+        23
+       ],
+       "content": [
+        21,
+        22
+       ],
+       "kind": "plain",
+       "text": "\"e\"",
+       "type": "string"
+      }
+     ],
+     "text": "d + \"e\""
+    }
+   ],
+   "kind": "plain",
+   "text": "'b $c ${d + \"e\"}'",
+   "type": "string"
+  },
+  {
+   "at": [
+    28,
+    35
+   ],
+   "content": [
+    30,
+    34
+   ],
+   "kind": "raw",
+   "text": "r'f $g'",
+   "type": "string"
+  },
+  {
+   "at": [
+    38,
+    48
+   ],
+   "content": [
+    41,
+    45
+   ],
+   "interpolations": [
+    {
+     "at": [
+      44,
+      45
+     ],
+     "spans": [],
+     "text": "i"
+    }
+   ],
+   "kind": "plain",
+   "text": "'''h\n$i'''",
+   "type": "string"
+  },
+  {
+   "at": [
+    50,
+    65
+   ],
+   "content": [
+    52,
+    63
+   ],
+   "kind": "block",
+   "text": "/* j /* k */ */",
+   "type": "comment"
+  }
+ ]
+}

@@ -1207,6 +1207,1431 @@ class _CLexer(_Base):
                     self.issue(fr.start, "unterminated JSX element")
 
 
+# --- C family (0.2.0): C, C++, Objective-C, C#, Swift, Dart, Scala, Groovy ----------------
+
+_CX_LANGUAGES = frozenset({"c", "cpp", "objc", "csharp", "swift", "dart", "scala", "groovy"})
+_PREPROCESSED = frozenset({"c", "cpp", "objc"})
+_SHEBANG_LANGUAGES = frozenset({"csharp", "swift", "dart", "scala", "groovy"})
+_TRIPLE_SLASH_DOC = frozenset({"c", "cpp", "objc", "csharp", "swift", "dart"})
+_C_PREFIXES = frozenset({"u8", "u", "U", "L"})
+_C_RAW_PREFIXES = frozenset({"R", "u8R", "uR", "UR", "LR"})
+_C_RAW_DELIM = re.compile(r'[^ ()\\\t\v\f\r\n"]{0,16}\(')
+_C_BLOCK_END = re.compile(r"\*(?:\\\r?\n)*/")
+_C_SPLICES = re.compile(r"(?:\\\r?\n)+")
+_PP_NUMBER_REST = re.compile(
+    r"(?:'[A-Za-z0-9_\x80-\U0010ffff]|[A-Za-z0-9_.\x80-\U0010ffff]|(?<=[eEpP])[+-])*"
+)
+_PP_NAME = re.compile(r"[ \t]*([A-Za-z_]+)")
+_HEADER_DIRECTIVES = frozenset({"include", "include_next", "import"})
+_CS_MESSAGE_DIRECTIVES = frozenset({"region", "endregion", "error", "warning"})
+_CS_CONDITIONAL = re.compile(r"^[ \t]*#[ \t]*(if|elif|else|endif)(?![A-Za-z0-9_])", re.MULTILINE)
+_HASH_RUN = re.compile(r"#+")
+_QUOTE_RUN = re.compile(r'"+')
+_OPEN_RUN = re.compile(r"\{+")
+_CLOSE_RUN = re.compile(r"\}+")
+_WORD_IDENT = re.compile(r"[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*")
+_GSTRING_PATH = re.compile(_WORD_IDENT.pattern + r"(?:\." + _WORD_IDENT.pattern + r")*")
+_SWIFT_REGEX_BODY = re.compile(r"[\\/\n]")
+_SWIFT_PARENS = re.compile(r"[\\()]")
+_SLASHY_SCAN = re.compile(r"[\\/$]")
+_SWIFT_UNBOUND = frozenset(" \t\r\n\f\v([{,;:")
+# Words after which a Swift "/" or a Groovy "/" starts a regex or slashy string.
+_SWIFT_EXPR_WORDS = frozenset(
+    {
+        "return",
+        "case",
+        "in",
+        "try",
+        "await",
+        "throw",
+        "where",
+        "if",
+        "guard",
+        "while",
+        "else",
+        "repeat",
+        "switch",
+        "for",
+        "do",
+        "is",
+        "as",
+        "yield",
+        "some",
+        "any",
+        "defer",
+    }
+)
+# Groovy's lexer allows a slashy string after every keyword but "this" and the
+# null and boolean literals (GroovyLexer.isRegexAllowed).
+_GROOVY_KEYWORDS = frozenset(
+    {
+        "abstract",
+        "as",
+        "assert",
+        "boolean",
+        "break",
+        "byte",
+        "case",
+        "catch",
+        "char",
+        "class",
+        "const",
+        "continue",
+        "def",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extends",
+        "final",
+        "finally",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "implements",
+        "import",
+        "in",
+        "instanceof",
+        "int",
+        "interface",
+        "long",
+        "native",
+        "new",
+        "package",
+        "permits",
+        "private",
+        "protected",
+        "public",
+        "record",
+        "return",
+        "sealed",
+        "short",
+        "static",
+        "strictfp",
+        "super",
+        "switch",
+        "synchronized",
+        "throw",
+        "throws",
+        "trait",
+        "transient",
+        "try",
+        "var",
+        "void",
+        "volatile",
+        "while",
+        "yield",
+    }
+)
+# A keyword right before a quote is not a Scala interpolator.
+_SCALA_KEYWORDS = frozenset(
+    {
+        "case",
+        "do",
+        "else",
+        "if",
+        "match",
+        "return",
+        "then",
+        "throw",
+        "with",
+        "yield",
+    }
+)
+_CX_CODE_CHARS = {
+    "c": "/'\"#",
+    "cpp": "/'\"#",
+    "objc": "/'\"#",
+    "csharp": "/'\"#",
+    "swift": '/"#`',
+    "dart": "/'\"",
+    "scala": "/'\"`",
+    "groovy": "/'\"$()[]{}",
+}
+
+
+class _XCode(_CCode):
+    __slots__ = ("brackets", "closer", "nbraces")
+
+    def __init__(
+        self, kind: str, spans: list[Span], start: int, closer: str = "}", nbraces: int = 1
+    ) -> None:
+        super().__init__(kind, spans, start)
+        # An interpolation ends at "}" (C# also at a ":" format clause, a raw
+        # string at ``nbraces`` braces) or, in Swift, at ")", once the brackets
+        # opened inside it are closed.
+        self.closer = closer
+        self.nbraces = nbraces
+        self.brackets: list[str] = []
+
+
+class _XStr(_CStr):
+    __slots__ = ("fmt", "hashes", "line", "q", "quotes")
+
+    def __init__(
+        self,
+        kind: StringKind,
+        start: int,
+        cstart: int,
+        style: str,
+        *,
+        dollars: int = 1,
+        hashes: str = "",
+        quotes: int = 1,
+        q: str = '"',
+        line: bool = False,
+    ) -> None:
+        super().__init__(kind, start, cstart, style, dollars)
+        self.hashes = hashes  # Swift extended delimiter ("#", "##", ...)
+        self.quotes = quotes  # C# raw string: the closing quote count
+        self.q = q  # Dart: the quote character
+        self.line = line  # C# raw string that must close on its first line
+        self.fmt = False  # C#: inside a format clause
+
+
+class _CxLexer(_CLexer):
+    """C, C++, Objective-C, C#, Swift, Dart, Scala and Groovy (SPEC 14.2).
+
+    String styles of :class:`_XStr`: ``cs`` (C# ``$"..."``), ``csv`` (``$@"..."``),
+    ``csr`` (interpolated raw strings), ``sw``/``sw3`` (Swift single- and
+    multi-line), ``da``/``da3`` (Dart), ``sc``/``sc3`` (Scala interpolators),
+    ``gr``/``gr3`` (Groovy GStrings), ``grs`` (slashy) and ``grd`` (dollar-slashy).
+    """
+
+    def __init__(self, text: str, start: int, end: int, index: LineIndex | None, lang: str) -> None:
+        super().__init__(text, start, end, index, lang)
+        self.cpp = lang in _PREPROCESSED
+        self.nested = lang in ("swift", "dart", "scala")
+        self.slashy = lang in ("swift", "groovy")
+        code = _CX_CODE_CHARS[lang]
+        self.code_rx = _rx(code)
+        self.interp_rx = _rx(code + "()[]{}" + (":" if lang == "csharp" else ""))
+        self.op_words = _SWIFT_EXPR_WORDS if lang == "swift" else _GROOVY_KEYWORDS
+        self._eol_from = 0
+        self._eol_at = -1
+
+    def _line_end(self, pos: int) -> int:
+        """:meth:`eol`, cached for the line of the last call (scanning only moves on)."""
+        if not self._eol_from <= pos <= self._eol_at:
+            self._eol_from, self._eol_at = pos, self.eol(pos)
+        return self._eol_at
+
+    def _ends_line(self, pos: int) -> bool:
+        """Is the rest of the line from ``pos`` blank?"""
+        k = _HSPACE.match(self.text, pos, self.end).end()  # type: ignore[union-attr]
+        return k >= self.end or self.text[k] in "\r\n"
+
+    def run(self) -> LexResult:
+        top = _XCode("top", self.out, self.start)
+        stack: list[_CFrame] = [top]
+        begin = self.start
+        if self.lang in _SHEBANG_LANGUAGES and self.text.startswith("#!", begin):
+            span = self.line_comment(begin, 2)
+            self.out.append(span)
+            begin = top.fence = span.end
+        try:
+            self._loop(stack, begin)
+            self._finish(stack, self.end, report=True)
+        except _Abort as stop:
+            self.issue(stop.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
+            self._finish(stack, stop.pos, report=False)
+        if self.cpp:
+            self._trigraphs()
+        elif self.lang == "csharp":
+            self._cs_conditionals()
+        elif self.lang == "scala":
+            self._unicode_escapes()
+        return self.result()
+
+    # --- Code -------------------------------------------------------------------------
+
+    def _code(self, stack: list[_CFrame], fr: _CCode, pos: int) -> int:
+        xf = cast("_XCode", fr)
+        text, end = self.text, self.end
+        m = (self.code_rx if xf.kind == "top" else self.interp_rx).search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "/":
+            return self._x_slash(stack, xf, pos)
+        if c == '"':
+            return self._x_dquote(stack, xf, pos)
+        if c == "'":
+            return self._x_squote(stack, xf, pos)
+        if c == "#":
+            return self._x_hash(stack, xf, pos)
+        if c == "`":
+            return self._backtick(pos)
+        if c == "$":
+            return self._dollar_slashy(stack, pos)
+        if c in "([{":
+            xf.brackets.append(c)
+            return pos + 1
+        return self._x_close(stack, xf, pos)
+
+    def _xpush(self, stack: list[_CFrame], frame: _XCode | _XStr) -> None:
+        # The nesting limit stops at the frame's own start, so every frame
+        # closed by _finish ends at or after the code it holds.
+        at = frame.cstart if isinstance(frame, _XStr) else (frame.interp_start or 0)
+        self._push(stack, frame, at)
+
+    def _x_close(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        """``)``, ``]``, ``}`` or a C# ``:``: close a bracket or the interpolation."""
+        text = self.text
+        c = text[pos]
+        if fr.kind != "interp" or fr.brackets:
+            if fr.brackets and c != ":":
+                fr.brackets.pop()
+            return pos + 1
+        if c == ":":
+            if text.startswith("::", pos):
+                return pos + 2  # global::Name
+            self._close_interp(stack, fr, pos)
+            cast("_XStr", stack[-1]).fmt = True
+            return pos + 1
+        if c != fr.closer[0]:
+            return pos + 1  # a stray closing bracket
+        n = 1
+        if fr.nbraces > 1:
+            run = _CLOSE_RUN.match(text, pos, self.end)
+            n = min(run.end() - pos, fr.nbraces) if run is not None else 1
+            if n < fr.nbraces:
+                self.issue(pos, "interpolation closed by fewer braces than opened it")
+        self._close_interp(stack, fr, pos)
+        return pos + n
+
+    def _close_interp(self, stack: list[_CFrame], fr: _XCode, pos: int) -> None:
+        stack.pop()
+        owner = cast("_CStr", stack[-1])
+        owner.interps.append(Interp(fr.interp_start or 0, pos, tuple(fr.spans)))
+
+    def _x_comment(self, fr: _XCode, span: CommentSpan) -> int:
+        # Comments are transparent to the regex and slashy-string decision.
+        if self.slashy:
+            fr.fence_prev = self._xprev(fr, span.start)
+        fr.fence = span.end
+        fr.spans.append(span)
+        return span.end
+
+    def _x_slash(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        text, end = self.text, self.end
+        nxt = text[pos + 1 : pos + 2]
+        if nxt == "/":
+            kind: CommentKind = "line"
+            marker = 2
+            if (
+                self.lang in _TRIPLE_SLASH_DOC
+                and text.startswith("///", pos)
+                and not text.startswith("////", pos)
+            ):
+                kind, marker = "doc", 3
+            if self.cpp:
+                # A backslash at the end of the line splices the next one in.
+                e = self.trim_cr(pos, self._c_line_end(pos, pos + 2))
+                return self._x_comment(fr, CommentSpan(kind, pos, e, pos + marker, e))
+            return self._x_comment(fr, self.line_comment(pos, marker, kind))
+        if nxt == "*":
+            kind = "block"
+            marker = 2
+            if text.startswith("/**", pos) and not text.startswith("/**/", pos):
+                kind, marker = "doc", 3
+            close: tuple[int, int] | None = None
+            if self.cpp:
+                m = _C_BLOCK_END.search(text, pos + 2, end)
+                if m is not None:
+                    close = (m.start(), m.end())
+            else:
+                b = self._block_end(pos)
+                if b is not None:
+                    close = (b, b + 2)
+            if close is None:
+                self.issue(pos, "unterminated block comment")
+                span = CommentSpan(kind, pos, end, min(pos + marker, end), end)
+            else:
+                span = CommentSpan(kind, pos, close[1], pos + marker, close[0])
+            return self._x_comment(fr, span)
+        if self.cpp:
+            if nxt == "\\":
+                m = _C_SPLICES.match(text, pos + 1, end)
+                if m is not None and text[m.end() : m.end() + 1] in ("/", "*"):
+                    self.issue(pos, "line splice inside a comment marker")
+            return pos + 1
+        if self.lang == "swift":
+            return self._swift_slash(fr, pos)
+        if self.lang == "groovy":
+            return self._slashy(stack, fr, pos)
+        return pos + 1
+
+    def _xprev(self, fr: _XCode, pos: int) -> str:
+        """``"op"`` where a Swift regex or a Groovy slashy string may start, else ``"value"``."""
+        text = self.text
+        k = pos - 1
+        fence = fr.fence
+        newline = False
+        while k >= fence and text[k] in " \t\r\n\f\v":
+            newline = newline or text[k] == "\n"
+            k -= 1
+        if newline and (self.lang == "swift" or not fr.brackets or fr.brackets[-1] == "{"):
+            # A new statement (Groovy: a newline token, which ( and [ hide).
+            return "op"
+        if k < fence:
+            return fr.fence_prev
+        c = text[k]
+        if _is_word(c) or c == "$":
+            s = k
+            while s > fence and (_is_word(text[s - 1]) or text[s - 1] == "$"):
+                s -= 1
+            if s > fence and text[s - 1] == ".":
+                return "value"
+            return "op" if text[s : k + 1] in self.op_words else "value"
+        if c in ")]}":
+            return "value"
+        if c in "+-" and k > fence and text[k - 1] == c:
+            return "value"
+        return "op"
+
+    def _backtick(self, pos: int) -> int:
+        # Swift and Scala backtick identifiers are code; skip to the closing one.
+        text = self.text
+        close = text.find("`", pos + 1, self.end)
+        if close < 0 or text.find("\n", pos + 1, close) >= 0:
+            return pos + 1
+        return close + 1
+
+    def _scan_line(self, pos: int, quote: str) -> tuple[int, int, bool]:
+        """A single-line string body: a backslash cannot continue it on the next line."""
+        text, end = self.text, self.end
+        rx = _rx(quote + "\\\n")
+        i = pos
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                return end, end, False
+            j = m.start()
+            c = text[j]
+            if c == "\\":
+                i = j + 1 if text[j + 1 : j + 2] in ("\n", "\r") else j + 2
+                continue
+            if c == "\n":
+                e = self.trim_cr(pos, j)
+                return e, e, False
+            return j, j + len(quote), True
+
+    def _unterminated_line(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
+        self.issue(s.start, "unterminated string")
+        e = self.trim_cr(s.cstart, pos)
+        self._close_str(stack, e, e)
+        return pos
+
+    def _x_dquote(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        lang = self.lang
+        if self.cpp:
+            return self._c_dquote(fr, pos)
+        if lang == "csharp":
+            return self._cs_dquote(stack, fr, pos)
+        if lang == "swift":
+            return self._swift_string(stack, pos, pos, "")
+        if lang == "dart":
+            return self._dart_quote(stack, fr, pos)
+        if lang == "scala":
+            return self._scala_dquote(stack, fr, pos)
+        # Groovy GStrings.
+        if self.text.startswith('"""', pos):
+            self._xpush(stack, _XStr("plain", pos, pos + 3, "gr3"))
+            return pos + 3
+        self._xpush(stack, _XStr("plain", pos, pos + 1, "gr"))
+        return pos + 1
+
+    def _x_squote(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        if self.cpp:
+            return self._c_squote(fr, pos)
+        lang = self.lang
+        if lang == "dart":
+            return self._dart_quote(stack, fr, pos)
+        if lang == "scala":
+            return self._scala_squote(fr, pos)
+        if lang == "groovy":
+            if self.text.startswith("'''", pos):
+                return self._triple(fr, pos, pos + 3, "'''", escapes=True)
+            cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False)
+            if not ok:
+                self.issue(pos, "unterminated string")
+            return self._emit(fr, StringSpan("plain", pos, e, pos + 1, cend))
+        cend, e, ok = self._scan_line(pos + 1, "'")  # C#
+        if not ok:
+            self.issue(pos, "unterminated character literal")
+        return self._emit(fr, StringSpan("char", pos, e, pos + 1, cend))
+
+    def _triple(self, fr: _XCode, start: int, cstart: int, delim: str, *, escapes: bool) -> int:
+        """A triple-quoted string without interpolation."""
+        text, end = self.text, self.end
+        rx = _rx(delim[0] + ("\\" if escapes else ""))
+        kind: StringKind = "plain" if escapes else "raw"
+        i = cstart
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                self.issue(start, "unterminated string")
+                return self._emit(fr, StringSpan(kind, start, end, cstart, end))
+            j = m.start()
+            if text[j] == "\\":
+                i = self.esc_skip(j)
+            elif text.startswith(delim, j):
+                return self._emit(fr, StringSpan(kind, start, j + 3, cstart, j))
+            else:
+                i = j + 1
+
+    def _x_hash(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        text, end = self.text, self.end
+        if self.lang == "swift":
+            run = _HASH_RUN.match(text, pos, end)
+            stop = pos + 1 if run is None else run.end()
+            nxt = text[stop : stop + 1]
+            if nxt == '"':
+                return self._swift_string(stack, stop, pos, text[pos:stop])
+            if nxt == "/":
+                return self._swift_hash_regex(fr, pos, stop + 1, text[pos:stop])
+            return stop
+        if not self._at_line_start(pos):
+            return pos + 1
+        m = _PP_NAME.match(text, pos + 1, end)
+        if m is None:
+            return pos + 1
+        name = m.group(1)
+        if self.lang == "csharp":
+            if name in _CS_MESSAGE_DIRECTIVES:
+                return self.eol(pos)  # #region, #error and the like take message text
+            return m.end()
+        if name in _HEADER_DIRECTIVES:
+            j = _HSPACE.match(text, m.end(), end).end()  # type: ignore[union-attr]
+            if text.startswith("<", j):
+                close = text.find(">", j + 1, self.eol(j))
+                if close >= 0:
+                    return close + 1  # a header name is not a string
+        return m.end()
+
+    def _at_line_start(self, pos: int) -> bool:
+        text = self.text
+        k = pos - 1
+        while k >= self.start and text[k] in " \t\f\v":
+            k -= 1
+        return k < self.start or text[k] == "\n"
+
+    # --- C, C++, Objective-C --------------------------------------------------------------
+
+    def _c_line_end(self, pos: int, floor: int) -> int:
+        """The line break ending the logical line at ``pos`` (after line splices)."""
+        text, end = self.text, self.end
+        e = self.eol(pos)
+        while e < end:
+            k = e - 1
+            if k >= floor and text[k] == "\r":
+                k -= 1
+            j = k
+            while j >= floor and text[j] in " \t\f\v":
+                j -= 1
+            if j < floor or text[j] != "\\":
+                break
+            if j != k:
+                self.issue(j, "backslash and line break separated by whitespace")
+            floor = e + 1
+            e = self.eol(e + 1)
+        return e
+
+    def _c_dquote(self, fr: _XCode, pos: int) -> int:
+        text, end = self.text, self.end
+        s = pos
+        while s > self.start and _is_word(text[s - 1]):
+            s -= 1
+        word = text[s:pos]
+        if word in _C_RAW_PREFIXES:
+            m = _C_RAW_DELIM.match(text, pos + 1, end)
+            if m is not None:
+                closer = ")" + text[pos + 1 : m.end() - 1] + '"'
+                close = text.find(closer, m.end(), end)
+                if close < 0:
+                    self.issue(s, "unterminated raw string")
+                    return self._emit(fr, StringSpan("raw", s, end, m.end(), end))
+                return self._emit(fr, StringSpan("raw", s, close + len(closer), m.end(), close))
+            self.issue(s, "raw string without a valid delimiter")
+        start = s if word in _C_PREFIXES else pos
+        if start == pos and self.lang == "objc" and pos > self.start and text[pos - 1] == "@":
+            start = pos - 1
+        cend, e, ok = _scan_quoted(self, pos + 1, '"', escapes=True, multiline=False)
+        if not ok:
+            self.issue(start, "unterminated string")
+        return self._emit(fr, StringSpan("plain", start, e, pos + 1, cend))
+
+    def _c_squote(self, fr: _XCode, pos: int) -> int:
+        text, end = self.text, self.end
+        s = pos
+        while s > self.start and (_is_word(text[s - 1]) or text[s - 1] == "."):
+            s -= 1
+        kind, tok = self._pp_last_token(s, pos)
+        if kind == "num" and pos + 1 < end and _is_word(text[pos + 1]):
+            # A digit separator (C++14, C23): 1'000'000, 0x1'FF.
+            m = _PP_NUMBER_REST.match(text, pos, end)
+            return pos + 1 if m is None else max(m.end(), pos + 1)
+        start = tok if kind == "ident" and text[tok:pos] in _C_PREFIXES else pos
+        cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=False)
+        if ok:
+            return self._emit(fr, StringSpan("char", start, e, pos + 1, cend))
+        # GCC and Clang read a ' without a closing quote on its line as one
+        # stray token up to the line break (prose in #if 0 blocks and #error
+        # lines), so it is not a span and the rest of the line is skipped.
+        if text.find("/*", pos, e) >= 0:
+            self.issue(pos, "unclosed ' before /* on the line: compilers may disagree")
+        return e
+
+    def _pp_last_token(self, s: int, pos: int) -> tuple[str, int]:
+        """Kind (``num``, ``ident``, ``dot`` or empty) and start of the token ending at ``pos``."""
+        text = self.text
+        i = s
+        kind = ""
+        tok = s
+        while i < pos:
+            c = text[i]
+            tok = i
+            i += 1
+            if "0" <= c <= "9" or (c == "." and i < pos and "0" <= text[i] <= "9"):
+                while i < pos and (_is_word(text[i]) or text[i] == "."):
+                    i += 1
+                kind = "num"
+            elif c == ".":
+                kind = "dot"
+            else:
+                while i < pos and _is_word(text[i]):
+                    i += 1
+                kind = "ident"
+        return kind, tok
+
+    def _trigraphs(self) -> None:
+        """``??/`` is a backslash where trigraphs are on (C before C23, ``-trigraphs``)."""
+        text = self.text
+        i = text.find("??/", self.start, self.end)
+        reported = 0
+        while i >= 0 and reported < 3:
+            if text[i + 3 : i + 4] in ("\n", "\r", '"', "'"):
+                self.issue(i, "trigraph ??/ is a backslash where trigraphs are enabled")
+                reported += 1
+            i = text.find("??/", i + 3, self.end)
+
+    # --- C# -------------------------------------------------------------------------------
+
+    def _cs_dquote(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        text, end = self.text, self.end
+        k = pos
+        while k > self.start and text[k - 1] in "$@":
+            k -= 1
+        prefix = text[k:pos]
+        dollars = prefix.count("$")
+        if "@" in prefix:
+            if dollars:
+                self._xpush(stack, _XStr("template", k, pos + 1, "csv"))
+                return pos + 1
+            return self._cs_verbatim(fr, k, pos + 1)
+        run = _QUOTE_RUN.match(text, pos, end)
+        quotes = 1 if run is None else run.end() - pos
+        if quotes >= 3:
+            cstart = pos + quotes
+            single = not self._ends_line(cstart)
+            if dollars:
+                frame = _XStr(
+                    "template", k, cstart, "csr", dollars=dollars, quotes=quotes, line=single
+                )
+                self._xpush(stack, frame)
+                return cstart
+            cend, e, ok = self._cs_raw_end(cstart, quotes, single)
+            if not ok:
+                self.issue(k, "unterminated raw string")
+            return self._emit(fr, StringSpan("raw", k, e, cstart, cend))
+        if dollars:
+            self._xpush(stack, _XStr("template", k, pos + 1, "cs"))
+            return pos + 1
+        cend, e, ok = self._scan_line(pos + 1, '"')
+        if not ok:
+            self.issue(pos, "unterminated string")
+        return self._emit(fr, StringSpan("plain", pos, e, pos + 1, cend))
+
+    def _cs_verbatim(self, fr: _XCode, start: int, cstart: int) -> int:
+        text, end = self.text, self.end
+        i = cstart
+        while True:
+            j = text.find('"', i, end)
+            if j < 0:
+                self.issue(start, "unterminated verbatim string")
+                return self._emit(fr, StringSpan("raw", start, end, cstart, end))
+            if text.startswith('""', j):
+                i = j + 2
+                continue
+            return self._emit(fr, StringSpan("raw", start, j + 1, cstart, j))
+
+    def _cs_raw_end(self, i: int, quotes: int, single: bool) -> tuple[int, int, bool]:
+        text, end = self.text, self.end
+        rx = _rx('"\n') if single else _rx('"')
+        lo = i
+        while True:
+            m = rx.search(text, i, end)
+            if m is None:
+                return end, end, False
+            j = m.start()
+            if text[j] == "\n":
+                e = self.trim_cr(lo, j)
+                return e, e, False
+            run = _QUOTE_RUN.match(text, j, end)
+            n = 1 if run is None else run.end() - j
+            if n >= quotes:
+                if n > quotes:
+                    self.issue(j, "raw string closed by more quotes than opened it")
+                return j, j + n, True
+            i = j + n
+
+    def _cs_template(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
+        text, end = self.text, self.end
+        style = s.style
+        if s.fmt:
+            chars = "}" + ("\\\n" if style == "cs" else "\n" if s.line else "")
+        elif style == "cs":
+            chars = '"\\{}\n'
+        elif style == "csv":
+            chars = '"{}'
+        else:
+            chars = '"{' + ("\n" if s.line else "")
+        m = _rx(chars).search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "\\":
+            return pos + 1 if text[pos + 1 : pos + 2] in ("\n", "\r") else self.esc_skip(pos)
+        if c == "\n":
+            return self._unterminated_line(stack, s, pos)
+        if c == "}":
+            if s.fmt:
+                s.fmt = False
+                if style == "csr":
+                    run = _CLOSE_RUN.match(text, pos, end)
+                    return pos + (1 if run is None else min(run.end() - pos, s.dollars))
+                return pos + 1
+            return pos + 2 if text.startswith("}}", pos) else pos + 1
+        if c == "{":
+            if style == "csr":
+                run = _OPEN_RUN.match(text, pos, end)
+                n = 1 if run is None else run.end() - pos
+                if n < s.dollars:
+                    return pos + n
+                if n >= 2 * s.dollars:
+                    self.issue(pos, "more braces than the raw string's $ count allows")
+                    return pos + n
+                hole = pos + n
+                self._xpush(stack, _XCode("interp", [], hole, "}:", s.dollars))
+                return hole
+            if text.startswith("{{", pos):
+                return pos + 2
+            self._xpush(stack, _XCode("interp", [], pos + 1, "}:"))
+            return pos + 1
+        if style == "csv":
+            if text.startswith('""', pos):
+                return pos + 2
+        elif style == "csr":
+            run = _QUOTE_RUN.match(text, pos, end)
+            n = 1 if run is None else run.end() - pos
+            if n < s.quotes:
+                return pos + n
+            if n > s.quotes:
+                self.issue(pos, "raw string closed by more quotes than opened it")
+            self._close_str(stack, pos, pos + n)
+            return pos + n
+        self._close_str(stack, pos, pos + 1)
+        return pos + 1
+
+    def _cs_conditionals(self) -> None:
+        """Roslyn skips disabled ``#if`` sections as plain text, comments included.
+
+        A multi-line comment or string that crosses an ``#else``, ``#elif`` or
+        ``#endif`` of its own level therefore ends where the build's symbols
+        decide, which the lexer cannot know.
+        """
+        text = self.text
+        for span in self.out:
+            nl = text.find("\n", span.start, span.end)
+            if nl < 0:
+                continue
+            depth = 0
+            crossed: re.Match[str] | None = None
+            for m in _CS_CONDITIONAL.finditer(text, nl + 1, span.end):
+                name = m.group(1)
+                if name == "if":
+                    depth += 1
+                elif depth and name == "endif":
+                    depth -= 1
+                elif not depth:
+                    crossed = m
+                    break
+            if crossed is not None or depth:
+                at = crossed.start(1) if crossed is not None else span.start
+                self.issue(at, "a comment or string crosses an #if section boundary")
+
+    # --- Swift ----------------------------------------------------------------------------
+
+    def _swift_string(self, stack: list[_CFrame], qpos: int, start: int, hashes: str) -> int:
+        kind: StringKind = "raw" if hashes else "plain"
+        if self.text.startswith('"""', qpos):
+            self._xpush(stack, _XStr(kind, start, qpos + 3, "sw3", hashes=hashes))
+            return qpos + 3
+        self._xpush(stack, _XStr(kind, start, qpos + 1, "sw", hashes=hashes))
+        return qpos + 1
+
+    def _swift_template(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
+        text, end = self.text, self.end
+        single = s.style == "sw"
+        m = _rx('"\\\n' if single else '"\\').search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "\n":
+            return self._unterminated_line(stack, s, pos)
+        h = s.hashes
+        if c == "\\":
+            j = pos + 1
+            if h:
+                if not text.startswith(h, j):
+                    return j  # a plain backslash in an extended string
+                j += len(h)
+            if text.startswith("(", j):
+                self._xpush(stack, _XCode("interp", [], j + 1, ")"))
+                return j + 1
+            nxt = text[j : j + 1]
+            if not nxt or (single and nxt in "\r\n"):
+                return j
+            return j + 2 if text.startswith("\r\n", j) else j + 1
+        if single:
+            close = pos + 1
+        elif text.startswith('"""', pos):
+            close = pos + 3
+        else:
+            return pos + 1
+        if h:
+            if not text.startswith(h, close):
+                return pos + 1
+            close += len(h)
+        self._close_str(stack, pos, close)
+        return close
+
+    def _swift_hash_regex(self, fr: _XCode, start: int, body: int, hashes: str) -> int:
+        """An extended regex literal ``#/.../#``; multi-line when ``#/`` ends its line."""
+        text, end = self.text, self.end
+        delim = "/" + hashes
+        stop = end if self._ends_line(body) else self._line_end(body)
+        close = text.find(delim, body, stop)
+        if close < 0:
+            self.issue(start, "unterminated regex literal")
+            stop = self.trim_cr(body, stop)
+            return self._emit(fr, StringSpan("regex", start, stop, body, stop))
+        return self._emit(fr, StringSpan("regex", start, close + len(delim), body, close))
+
+    def _swift_slash(self, fr: _XCode, pos: int) -> int:
+        """A bare ``/.../`` regex literal, where Swift's lexer would try one."""
+        text = self.text
+        if pos > self.start and text[pos - 1] not in _SWIFT_UNBOUND:
+            return pos + 1  # left-bound: an infix or postfix operator
+        nxt = text[pos + 1 : pos + 2]
+        if nxt in ("", " ", "\t", "\r", "\n", "\f", "\v") or pos < self.no_regex_before:
+            return pos + 1
+        close = self._swift_regex_end(pos)
+        if close is None:
+            self.no_regex_before = self.eol(pos)
+            return pos + 1
+        if text[close - 1] in " \t" or not self._balanced(pos + 1, close):
+            return pos + 1  # Swift reads these as operators
+        if self._xprev(fr, pos) == "value":
+            self.issue(pos, "'/' after a value: regex literal or operator")
+            return pos + 1
+        return self._emit(fr, StringSpan("regex", pos, close + 1, pos + 1, close))
+
+    def _swift_regex_end(self, pos: int) -> int | None:
+        text, end = self.text, self.end
+        i = pos + 1
+        while True:
+            m = _SWIFT_REGEX_BODY.search(text, i, end)
+            if m is None:
+                return None
+            j = m.start()
+            c = text[j]
+            if c == "\\":
+                if text[j + 1 : j + 2] in ("\n", "\r", ""):
+                    return None
+                i = j + 2
+            elif c == "\n":
+                return None
+            else:
+                return j
+
+    def _balanced(self, a: int, b: int) -> bool:
+        """No unbalanced ``)`` in a regex candidate (Swift then reads an operator)."""
+        text = self.text
+        depth = 0
+        i = a
+        while True:
+            m = _SWIFT_PARENS.search(text, i, b)
+            if m is None:
+                return True
+            j = m.start()
+            c = text[j]
+            if c == "\\":
+                i = j + 2
+                continue
+            if c == "(":
+                depth += 1
+            elif depth:
+                depth -= 1
+            else:
+                return False
+            i = j + 1
+
+    # --- Dart -----------------------------------------------------------------------------
+
+    def _dart_quote(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        text, end = self.text, self.end
+        q = text[pos]
+        raw = (
+            pos > self.start
+            and text[pos - 1] == "r"
+            and (pos - 1 == self.start or not (_is_word(text[pos - 2]) or text[pos - 2] == "$"))
+        )
+        start = pos - 1 if raw else pos
+        triple = text.startswith(q * 3, pos)
+        cstart = pos + (3 if triple else 1)
+        if raw:
+            if triple:
+                close = text.find(q * 3, cstart, end)
+                if close < 0:
+                    self.issue(start, "unterminated string")
+                    return self._emit(fr, StringSpan("raw", start, end, cstart, end))
+                return self._emit(fr, StringSpan("raw", start, close + 3, cstart, close))
+            cend, e, ok = _scan_quoted(self, cstart, q, escapes=False, multiline=False)
+            if not ok:
+                self.issue(start, "unterminated string")
+            return self._emit(fr, StringSpan("raw", start, e, cstart, cend))
+        frame = _XStr("plain", start, cstart, "da3" if triple else "da", q=q)
+        self._xpush(stack, frame)
+        return cstart
+
+    def _dart_template(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
+        text, end = self.text, self.end
+        q = s.q
+        triple = s.style == "da3"
+        m = _rx(q + "\\$" + ("" if triple else "\n")).search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "\n":
+            return self._unterminated_line(stack, s, pos)
+        if c == "\\":
+            if not triple and text[pos + 1 : pos + 2] in ("\n", "\r"):
+                return pos + 1
+            return self.esc_skip(pos)
+        if c == "$":
+            if text.startswith("{", pos + 1):
+                self._xpush(stack, _XCode("interp", [], pos + 2))
+                return pos + 2
+            m2 = _KOTLIN_IDENT.match(text, pos + 1, end)
+            if m2 is not None:
+                s.interps.append(Interp(pos + 1, m2.end()))
+                return m2.end()
+            return pos + 1
+        if triple:
+            if not text.startswith(q * 3, pos):
+                return pos + 1
+            self._close_str(stack, pos, pos + 3)
+            return pos + 3
+        self._close_str(stack, pos, pos + 1)
+        return pos + 1
+
+    # --- Scala ----------------------------------------------------------------------------
+
+    def _scala_dquote(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        text, end = self.text, self.end
+        k = pos
+        while k > self.start and _is_word(text[k - 1]):
+            k -= 1
+        word = text[k:pos]
+        interpolator = bool(word) and not ("0" <= word[0] <= "9") and word not in _SCALA_KEYWORDS
+        triple = text.startswith('"""', pos)
+        cstart = pos + (3 if triple else 1)
+        if interpolator:
+            frame = _XStr("template", k, cstart, "sc3" if triple else "sc")
+            self._xpush(stack, frame)
+            return cstart
+        if triple:
+            close = text.find('"""', cstart, end)
+            if close < 0:
+                self.issue(pos, "unterminated string")
+                return self._emit(fr, StringSpan("raw", pos, end, cstart, end))
+            run = _QUOTE_RUN.match(text, close, end)
+            stop = close + 3 if run is None else run.end()
+            return self._emit(fr, StringSpan("raw", pos, stop, cstart, stop - 3))
+        cend, e, ok = self._scan_line(cstart, '"')
+        if not ok:
+            self.issue(pos, "unterminated string")
+        return self._emit(fr, StringSpan("plain", pos, e, cstart, cend))
+
+    def _scala_squote(self, fr: _XCode, pos: int) -> int:
+        text = self.text
+        nxt = text[pos + 1 : pos + 2]
+        if nxt not in ("\\", "", "\n", "\r") and text[pos + 2 : pos + 3] == "'":
+            return self._emit(fr, StringSpan("char", pos, pos + 3, pos + 1, pos + 2))
+        if nxt in ("{", "[") or (nxt and _is_word(nxt) and not "0" <= nxt <= "9"):
+            return pos + 1  # a Scala 2 symbol ('name) or a Scala 3 quote ('{...}, 'x)
+        cend, e, ok = self._scan_line(pos + 1, "'")
+        if not ok:
+            self.issue(pos, "unterminated character literal")
+        return self._emit(fr, StringSpan("char", pos, e, pos + 1, cend))
+
+    def _scala_template(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
+        text, end = self.text, self.end
+        triple = s.style == "sc3"
+        m = _rx('"$' if triple else '"$\\\n').search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "\n":
+            return self._unterminated_line(stack, s, pos)
+        if c == "\\":
+            # Only \" and \\ are read as a pair by the scanner of interpolations.
+            return pos + 2 if text[pos + 1 : pos + 2] in ('"', "\\") else pos + 1
+        if c == "$":
+            nxt = text[pos + 1 : pos + 2]
+            if nxt in ("$", '"'):
+                return pos + 2
+            if nxt == "{":
+                self._xpush(stack, _XCode("interp", [], pos + 2))
+                return pos + 2
+            m2 = _WORD_IDENT.match(text, pos + 1, end)
+            if m2 is not None:
+                s.interps.append(Interp(pos + 1, m2.end()))
+                return m2.end()
+            return pos + 1
+        if not triple:
+            self._close_str(stack, pos, pos + 1)
+            return pos + 1
+        if not text.startswith('"""', pos):
+            return pos + 1
+        run = _QUOTE_RUN.match(text, pos, end)
+        stop = pos + 3 if run is None else run.end()
+        self._close_str(stack, stop - 3, stop)
+        return stop
+
+    # --- Groovy ---------------------------------------------------------------------------
+
+    def _slashy(self, stack: list[_CFrame], fr: _XCode, pos: int) -> int:
+        """A slashy string ``/.../`` where Groovy's lexer allows one, else division."""
+        if pos < self.no_regex_before or self._xprev(fr, pos) == "value":
+            return pos + 1
+        if not self._slashy_closes(pos + 1):
+            # The lexer falls back to division when no slashy string can
+            # close; none can from here on.
+            self.no_regex_before = self.end
+            return pos + 1
+        self._xpush(stack, _XStr("raw", pos, pos + 1, "grs"))
+        return pos + 1
+
+    def _slashy_closes(self, i: int) -> bool:
+        text, end = self.text, self.end
+        while True:
+            m = _SLASHY_SCAN.search(text, i, end)
+            if m is None:
+                return False
+            j = m.start()
+            c = text[j]
+            if c == "/":
+                return True
+            if c == "\\":
+                i = j + 2 if text.startswith("/", j + 1) else j + 1
+            elif text.startswith("{", j + 1) or _WORD_IDENT.match(text, j + 1, end):
+                return True  # an interpolation commits the lexer to the string
+            else:
+                i = j + 1
+
+    def _dollar_slashy(self, stack: list[_CFrame], pos: int) -> int:
+        text = self.text
+        if text.startswith("/", pos + 1) and (
+            pos == self.start or not (_is_word(text[pos - 1]) or text[pos - 1] == "$")
+        ):
+            self._xpush(stack, _XStr("raw", pos, pos + 2, "grd"))
+            return pos + 2
+        return pos + 1
+
+    def _groovy_template(self, stack: list[_CFrame], s: _XStr, pos: int) -> int:
+        text, end = self.text, self.end
+        style = s.style
+        if style == "gr":
+            chars = '"\\$\n'
+        elif style == "gr3":
+            chars = '"\\$'
+        elif style == "grs":
+            chars = "/\\$"
+        else:
+            chars = "/$"
+        m = _rx(chars).search(text, pos, end)
+        if m is None:
+            return end
+        pos = m.start()
+        c = text[pos]
+        if c == "\n":
+            return self._unterminated_line(stack, s, pos)
+        if c == "\\":
+            if style == "grs":
+                return pos + 2 if text.startswith("/", pos + 1) else pos + 1
+            return self.esc_skip(pos)
+        if c == "$":
+            if style == "grd" and text[pos + 1 : pos + 2] in ("$", "/"):
+                return pos + 2
+            if text.startswith("{", pos + 1):
+                self._xpush(stack, _XCode("interp", [], pos + 2))
+                return pos + 2
+            m2 = _GSTRING_PATH.match(text, pos + 1, end)
+            if m2 is not None:
+                s.interps.append(Interp(pos + 1, m2.end()))
+                return m2.end()
+            return pos + 1
+        if c == "/":
+            if style == "grs":
+                self._close_str(stack, pos, pos + 1)
+                return pos + 1
+            if text.startswith("$", pos + 1):
+                self._close_str(stack, pos, pos + 2)
+                return pos + 2
+            return pos + 1
+        if style == "gr3":
+            if not text.startswith('"""', pos):
+                return pos + 1
+            self._close_str(stack, pos, pos + 3)
+            return pos + 3
+        self._close_str(stack, pos, pos + 1)
+        return pos + 1
+
+    # --- Strings ----------------------------------------------------------------------------
+
+    def _template(self, stack: list[_CFrame], s: _CStr, pos: int) -> int:
+        xs = cast("_XStr", s)
+        style = xs.style
+        if style.startswith("cs"):
+            return self._cs_template(stack, xs, pos)
+        if style.startswith("sw"):
+            return self._swift_template(stack, xs, pos)
+        if style.startswith("da"):
+            return self._dart_template(stack, xs, pos)
+        if style.startswith("sc"):
+            return self._scala_template(stack, xs, pos)
+        return self._groovy_template(stack, xs, pos)
+
+
+# --- PHP -------------------------------------------------------------------------------
+
+_PHP_OPEN = re.compile(r"<\?(?:[Pp][Hh][Pp](?=[ \t\r\n]|\Z)|=|(?=[ \t\r\n]))")
+_PHP_LABEL = r"[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*"
+_PHP_NAME = re.compile(_PHP_LABEL)
+_PHP_NAME_CHAR = re.compile(r"[A-Za-z0-9_\x80-\U0010ffff]")
+_PHP_HEREDOC = re.compile(
+    r"<<<[ \t]*(?:(" + _PHP_LABEL + r")|\"(" + _PHP_LABEL + r")\"|'(" + _PHP_LABEL + r")')\r?\n"
+)
+_PHP_OFFSET = re.compile(r"(?:-?[0-9]+|" + _PHP_LABEL + r"|\$" + _PHP_LABEL + r")\]")
+_PHP_PROPERTY = re.compile(r"\??->" + _PHP_LABEL)
+_PHP_HALT = re.compile(r"__halt_compiler", re.IGNORECASE | re.ASCII)
+_PHP_HALT_END = re.compile(r"[ \t\r\n]*\([ \t\r\n]*\)[ \t\r\n]*(?:;|\?>)")
+_PHP_COMMENT_END = re.compile(r"\n|\?>")
+
+
+class _PCode:
+    __slots__ = ("depth", "interp_start", "kind", "limit", "spans")
+
+    def __init__(self, kind: str, spans: list[Span], start: int, limit: int) -> None:
+        self.kind = kind  # "top" | "interp"
+        self.spans = spans
+        self.interp_start = start
+        self.limit = limit  # scanning stops here (the end of a heredoc body)
+        self.depth = 0
+
+
+class _PStr:
+    __slots__ = ("close_at", "cstart", "interps", "kind", "limit", "quote", "start")
+
+    def __init__(
+        self,
+        kind: StringKind,
+        start: int,
+        cstart: int,
+        quote: str,
+        limit: int,
+        close_at: int = -1,
+    ) -> None:
+        self.kind = kind
+        self.start = start
+        self.cstart = cstart
+        self.quote = quote  # '"', "`" or "" for a heredoc body
+        self.limit = limit  # a heredoc body ends here, before its closing line
+        self.close_at = close_at  # a heredoc span ends here, after its closing marker
+        self.interps: list[Interp] = []
+
+
+_PFrame = _PCode | _PStr
+
+
+class _PhpLexer(_Base):
+    """PHP: code inside ``<?php ... ?>`` and ``<?= ... ?>``; everything else is markup.
+
+    The result's ``regions`` are the code ranges, so masking blanks the markup.
+    A ``//`` or ``#`` comment ends at ``?>``; ``#[`` starts an attribute.
+    Interpolations in ``"..."``, backticks and heredocs are ``$name`` with one
+    ``->prop`` or ``[offset]`` (the ``$`` included), ``{$expr}`` and ``${expr}``.
+    """
+
+    def __init__(self, text: str, start: int, end: int, index: LineIndex | None) -> None:
+        super().__init__(text, start, end, index)
+        halt = _PHP_HALT.search(text, start, end) is not None
+        self.top_rx = _rx("?#/'\"`<" + ("_" if halt else ""))
+        self.interp_rx = _rx("?#/'\"`<{}")
+        self.halted = False
+
+    def run(self) -> LexResult:
+        text, end = self.text, self.end
+        regions: list[tuple[int, int]] = []
+        pos = self.start
+        while pos < end and not self.halted:
+            m = _PHP_OPEN.search(text, pos, end)
+            if m is None:
+                break
+            if m.group() == "<?":
+                self.issue(m.start(), "short open tag <? is code only where short_open_tag is on")
+            stop = self._region(m.end())
+            regions.append((m.end(), stop))
+            pos = stop + 2  # past "?>"
+        return LexResult(tuple(self.out), self.partial, tuple(self.issues), tuple(regions))
+
+    def _push(self, stack: list[_PFrame], frame: _PFrame, at: int) -> None:
+        stack.append(frame)
+        if len(stack) > 2 * MAX_DEPTH + 1:
+            raise _Abort(at)
+
+    def _region(self, begin: int) -> int:
+        """Lex one code region from ``begin``; return where it ends (at ``?>`` or the end)."""
+        stack: list[_PFrame] = [_PCode("top", self.out, begin, self.end)]
+        pos = begin
+        try:
+            while True:
+                fr = stack[-1]
+                if isinstance(fr, _PStr):
+                    pos = self._string(stack, fr, pos)
+                    continue
+                pos, stop = self._code(stack, fr, pos)
+                if stop >= 0:
+                    if len(stack) > 1:
+                        self.issue(stop, "?> inside an interpolation ends the PHP code")
+                        self._finish(stack, stop, report=False)
+                    return stop
+        except _Abort as abort:
+            self.issue(abort.pos, f"nesting deeper than {MAX_DEPTH}; lexing stopped")
+            self._finish(stack, abort.pos, report=False)
+            self.halted = True
+            return abort.pos
+
+    def _code(self, stack: list[_PFrame], fr: _PCode, pos: int) -> tuple[int, int]:
+        """Scan code; the second value is the end of the region, or -1."""
+        text = self.text
+        lim = fr.limit
+        m = (self.top_rx if fr.kind == "top" else self.interp_rx).search(text, pos, lim)
+        if m is None:
+            if fr.kind == "top":
+                return lim, lim
+            self.issue(fr.interp_start, "unterminated interpolation")
+            self._close_interp(stack, fr, lim)
+            return lim, -1
+        pos = m.start()
+        c = text[pos]
+        if c == "?":
+            if text.startswith("?>", pos):
+                return pos, pos
+            return pos + 1, -1
+        if c == "#":
+            if text.startswith("#[", pos):
+                return pos + 2, -1  # a PHP 8 attribute
+            return self._line_comment(fr, pos, 1), -1
+        if c == "/":
+            nxt = text[pos + 1 : pos + 2]
+            if nxt == "/":
+                return self._line_comment(fr, pos, 2), -1
+            if nxt == "*":
+                return self._block_comment(fr, pos), -1
+            return pos + 1, -1
+        if c == "'":
+            cend, e, ok = _scan_quoted(self, pos + 1, "'", escapes=True, multiline=True, limit=lim)
+            if not ok:
+                self.issue(pos, "unterminated string")
+            fr.spans.append(StringSpan("plain", pos, e, pos + 1, cend))
+            return e, -1
+        if c in '"`':
+            kind: StringKind = "plain" if c == '"' else "template"
+            self._push(stack, _PStr(kind, pos, pos + 1, c, lim), pos + 1)
+            return pos + 1, -1
+        if c == "<":
+            return self._heredoc(stack, fr, pos), -1
+        if c == "{":
+            fr.depth += 1
+            return pos + 1, -1
+        if c == "}":
+            if fr.depth:
+                fr.depth -= 1
+            else:
+                self._close_interp(stack, fr, pos)
+            return pos + 1, -1
+        return self._halt(pos)
+
+    def _halt(self, pos: int) -> tuple[int, int]:
+        # Everything after "__halt_compiler();" is data, not code.
+        text = self.text
+        m = _PHP_HALT.match(text, pos, self.end)
+        if m is None or (pos > self.start and (_is_word(text[pos - 1]) or text[pos - 1] in "$>:")):
+            return pos + 1, -1
+        stop = _PHP_HALT_END.match(text, m.end(), self.end)
+        if stop is None or _PHP_NAME_CHAR.match(text, m.end(), self.end):
+            return m.end(), -1
+        self.halted = True
+        return stop.end(), stop.end()
+
+    def _line_comment(self, fr: _PCode, pos: int, marker: int) -> int:
+        # The comment ends at the line break or at "?>", whichever comes first.
+        m = _PHP_COMMENT_END.search(self.text, pos, fr.limit)
+        e = fr.limit if m is None else m.start()
+        if m is None or m.group() == "\n":
+            e = self.trim_cr(pos, e)
+        fr.spans.append(CommentSpan("line", pos, e, pos + marker, e))
+        return e
+
+    def _block_comment(self, fr: _PCode, pos: int) -> int:
+        text, lim = self.text, fr.limit
+        kind: CommentKind = "block"
+        marker = 2
+        if text.startswith("/**", pos) and not text.startswith("/**/", pos):
+            kind, marker = "doc", 3
+        close = text.find("*/", pos + 2, lim)
+        if close < 0:
+            self.issue(pos, "unterminated block comment")
+            fr.spans.append(CommentSpan(kind, pos, lim, min(pos + marker, lim), lim))
+            return lim
+        fr.spans.append(CommentSpan(kind, pos, close + 2, pos + marker, close))
+        return close + 2
+
+    def _heredoc(self, stack: list[_PFrame], fr: _PCode, pos: int) -> int:
+        text = self.text
+        m = _PHP_HEREDOC.match(text, pos, fr.limit)
+        if m is None:
+            return pos + 1
+        label = m.group(1) or m.group(2) or m.group(3)
+        body = m.end()
+        found = self._heredoc_close(body, label, fr.limit)
+        if found is None:
+            self.issue(pos, "unterminated heredoc")
+            content_end = close_at = fr.limit
+        else:
+            content_end, close_at = found
+        if m.group(3) is not None:  # nowdoc: no interpolation
+            fr.spans.append(StringSpan("heredoc", body, close_at, body, content_end))
+            return close_at
+        self._push(stack, _PStr("heredoc", body, body, "", content_end, close_at), body)
+        return body
+
+    def _heredoc_close(self, body: int, label: str, lim: int) -> tuple[int, int] | None:
+        """The closing line (PHP 7.3: indented, followed by any non-label character)."""
+        text = self.text
+        size = len(label)
+        line = body
+        while line < lim:
+            k = line
+            while k < lim and text[k] in " \t":
+                k += 1
+            if (
+                text.startswith(label, k)
+                and k + size <= lim
+                and _PHP_NAME_CHAR.match(text, k + size, self.end) is None
+            ):
+                return line, k + size
+            nl = text.find("\n", k, lim)
+            if nl < 0:
+                return None
+            line = nl + 1
+        return None
+
+    def _string(self, stack: list[_PFrame], s: _PStr, pos: int) -> int:
+        text = self.text
+        lim = s.limit
+        m = _rx("\\${" + s.quote).search(text, pos, lim)
+        if m is None:
+            if s.kind == "heredoc":
+                self._close_string(stack, lim, s.close_at)
+                return s.close_at
+            self.issue(s.start, "unterminated string")
+            self._close_string(stack, lim, lim)
+            return lim
+        pos = m.start()
+        c = text[pos]
+        if c == "\\":
+            return min(self.esc_skip(pos), lim)
+        if c == "$":
+            if text.startswith("{", pos + 1):
+                self._push(stack, _PCode("interp", [], pos + 2, lim), pos + 2)
+                return pos + 2
+            name = _PHP_NAME.match(text, pos + 1, lim)
+            if name is None:
+                return pos + 1
+            e = name.end()
+            if text.startswith("[", e):
+                offset = _PHP_OFFSET.match(text, e + 1, lim)
+                if offset is not None:
+                    e = offset.end()
+            else:
+                prop = _PHP_PROPERTY.match(text, e, lim)
+                if prop is not None:
+                    e = prop.end()
+            s.interps.append(Interp(pos, e))
+            return e
+        if c == "{":
+            if text.startswith("{$", pos):
+                self._push(stack, _PCode("interp", [], pos + 1, lim), pos + 1)
+            return pos + 1
+        self._close_string(stack, pos, pos + 1)
+        return pos + 1
+
+    def _close_string(self, stack: list[_PFrame], cend: int, end: int) -> None:
+        s = cast("_PStr", stack.pop())
+        parent = cast("_PCode", stack[-1])
+        parent.spans.append(StringSpan(s.kind, s.start, end, s.cstart, cend, tuple(s.interps)))
+
+    def _close_interp(self, stack: list[_PFrame], fr: _PCode, at: int) -> None:
+        stack.pop()
+        owner = cast("_PStr", stack[-1])
+        owner.interps.append(Interp(fr.interp_start, at, tuple(fr.spans)))
+
+    def _finish(self, stack: list[_PFrame], at: int, *, report: bool) -> None:
+        while len(stack) > 1:
+            fr = stack[-1]
+            if isinstance(fr, _PStr):
+                if report:
+                    self.issue(fr.start, "unterminated string")
+                e = max(at, fr.cstart)
+                self._close_string(stack, e, e)
+            else:
+                if report:
+                    self.issue(fr.interp_start, "unterminated interpolation")
+                self._close_interp(stack, fr, max(at, fr.interp_start))
+
+
 # --- Shell and Dockerfile ---------------------------------------------------------
 
 _HEREDOC_STOP = frozenset(" \t\r\n;&|<>()")
@@ -2416,6 +3841,15 @@ def family(language: str, path: str | None = None) -> str:
         "rust": "c",
         "java": "c",
         "kotlin": "c",
+        "c": "c",
+        "cpp": "c",
+        "objc": "c",
+        "csharp": "c",
+        "swift": "c",
+        "dart": "c",
+        "scala": "c",
+        "groovy": "c",
+        "php": "php",
         "shell": "shell",
         "dockerfile": "dockerfile",
         "sql": "sql",
@@ -2445,6 +3879,10 @@ def lex(text: str, language: str, *, path: str | None = None) -> LexResult:
             return _lex_sfc(text, index)
         if fam == "python":
             return _PythonLexer(text, begin, end, index).run()
+        if fam == "c" and language in _CX_LANGUAGES:
+            return _CxLexer(text, begin, end, index, language).run()
+        if fam == "php":
+            return _PhpLexer(text, begin, end, index).run()
         if fam == "c":
             jsx = language == "javascript" or bool(path and path.endswith(".tsx"))
             return _CLexer(text, begin, end, index, language, jsx=jsx).run()

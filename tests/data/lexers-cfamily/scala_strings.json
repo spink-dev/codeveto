@@ -1,0 +1,107 @@
+{
+ "input": "val a = s\"b $c ${d}\" + \"e\" + \"\"\"f\"\"\" + 'g' // h\n/* i /* j */ */\n",
+ "issues": [],
+ "language": "scala",
+ "masked": "val a = s\"   c   d \" + \" \" + \"\"\" \"\"\" + ' ' //  \n/*           */\n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    8,
+    20
+   ],
+   "content": [
+    10,
+    19
+   ],
+   "interpolations": [
+    {
+     "at": [
+      13,
+      14
+     ],
+     "spans": [],
+     "text": "c"
+    },
+    {
+     "at": [
+      17,
+      18
+     ],
+     "spans": [],
+     "text": "d"
+    }
+   ],
+   "kind": "template",
+   "text": "s\"b $c ${d}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    23,
+    26
+   ],
+   "content": [
+    24,
+    25
+   ],
+   "kind": "plain",
+   "text": "\"e\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    29,
+    36
+   ],
+   "content": [
+    32,
+    33
+   ],
+   "kind": "raw",
+   "text": "\"\"\"f\"\"\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    39,
+    42
+   ],
+   "content": [
+    40,
+    41
+   ],
+   "kind": "char",
+   "text": "'g'",
+   "type": "string"
+  },
+  {
+   "at": [
+    43,
+    47
+   ],
+   "content": [
+    45,
+    47
+   ],
+   "kind": "line",
+   "text": "// h",
+   "type": "comment"
+  },
+  {
+   "at": [
+    48,
+    63
+   ],
+   "content": [
+    50,
+    61
+   ],
+   "kind": "block",
+   "text": "/* i /* j */ */",
+   "type": "comment"
+  }
+ ]
+}

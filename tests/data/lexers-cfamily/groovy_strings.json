@@ -1,0 +1,117 @@
+{
+ "input": "def a = \"b $c ${d}\" + 'e' + /f$g/ + $/h$$/$ // i\n/* j */\n",
+ "issues": [],
+ "language": "groovy",
+ "masked": "def a = \"   c   d \" + ' ' + /  g/ + $/   /$ //  \n/*   */\n",
+ "partial": false,
+ "path": "Jenkinsfile",
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    8,
+    19
+   ],
+   "content": [
+    9,
+    18
+   ],
+   "interpolations": [
+    {
+     "at": [
+      12,
+      13
+     ],
+     "spans": [],
+     "text": "c"
+    },
+    {
+     "at": [
+      16,
+      17
+     ],
+     "spans": [],
+     "text": "d"
+    }
+   ],
+   "kind": "plain",
+   "text": "\"b $c ${d}\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    22,
+    25
+   ],
+   "content": [
+    23,
+    24
+   ],
+   "kind": "plain",
+   "text": "'e'",
+   "type": "string"
+  },
+  {
+   "at": [
+    28,
+    33
+   ],
+   "content": [
+    29,
+    32
+   ],
+   "interpolations": [
+    {
+     "at": [
+      31,
+      32
+     ],
+     "spans": [],
+     "text": "g"
+    }
+   ],
+   "kind": "raw",
+   "text": "/f$g/",
+   "type": "string"
+  },
+  {
+   "at": [
+    36,
+    43
+   ],
+   "content": [
+    38,
+    41
+   ],
+   "kind": "raw",
+   "text": "$/h$$/$",
+   "type": "string"
+  },
+  {
+   "at": [
+    44,
+    48
+   ],
+   "content": [
+    46,
+    48
+   ],
+   "kind": "line",
+   "text": "// i",
+   "type": "comment"
+  },
+  {
+   "at": [
+    49,
+    56
+   ],
+   "content": [
+    51,
+    54
+   ],
+   "kind": "block",
+   "text": "/* j */",
+   "type": "comment"
+  }
+ ]
+}

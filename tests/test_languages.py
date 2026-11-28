@@ -763,7 +763,11 @@ def test_new_shebang_scripts_are_source() -> None:
     assert language_of("tool.py", text="#!/usr/bin/env ruby\n") == "python"
 
 
-@pytest.mark.parametrize("language", NEW_LANGUAGES)
+# F2a lexes these (tests/test_lexers_cfamily.py pins their families).
+_F2A_LEXED = frozenset({"c", "cpp", "objc", "csharp", "scala", "groovy", "swift", "dart", "php"})
+
+
+@pytest.mark.parametrize("language", [lang for lang in NEW_LANGUAGES if lang not in _F2A_LEXED])
 def test_new_languages_have_no_lexer_yet(language: str) -> None:
     # Pinned until the F2 lexers land: F2 changes this deliberately.
     from codeveto import lexers

@@ -1,0 +1,37 @@
+{
+ "input": "@interface A : NSObject\n@end\nNSString *s = @\"q\"; // c\n",
+ "issues": [],
+ "language": "objc",
+ "masked": "@interface A : NSObject\n@end\nNSString *s = @\" \"; //  \n",
+ "partial": false,
+ "path": null,
+ "regions": null,
+ "spans": [
+  {
+   "at": [
+    43,
+    47
+   ],
+   "content": [
+    45,
+    46
+   ],
+   "kind": "plain",
+   "text": "@\"q\"",
+   "type": "string"
+  },
+  {
+   "at": [
+    49,
+    53
+   ],
+   "content": [
+    51,
+    53
+   ],
+   "kind": "line",
+   "text": "// c",
+   "type": "comment"
+  }
+ ]
+}
