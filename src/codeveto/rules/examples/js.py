@@ -104,6 +104,43 @@ EXAMPLES = {
             "REACT_APP_API_URL=http://localhost:8080\nREACT_APP_GITHUB_TOKEN=  # expect\n",
             note="Warning tier in a .env file: a token without a secret's name.",
         ),
+        bad(
+            "next.config.js",
+            "module.exports = {\n"
+            "  reactStrictMode: true,\n"
+            "  env: {\n"
+            "    API_BASE_URL: process.env.API_BASE_URL,\n"
+            "    STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,  // expect\n"
+            "  },\n"
+            "};\n",
+            note="Next.js inlines every key of the env block into the client bundle.",
+        ),
+        bad(
+            "src/main.ts",
+            "export const k = process.env.VUE_APP_API_SECRET;  // expect\n"
+            "export const p = process.env.STORYBOOK_ADMIN_PASSWORD;  // expect\n",
+            note="Vue CLI and Storybook expose their prefixes too.",
+        ),
+        bad(
+            "webpack.config.js",
+            "new webpack.DefinePlugin({\n"
+            "  'process.env.DB_PASSWORD': JSON.stringify(process.env.DB_PASSWORD),  // expect\n"
+            "});\n",
+            note="A define key inlines the value whatever its prefix.",
+        ),
+        good(
+            "next.config.mjs",
+            "export default {\n"
+            "  env: {\n"
+            "    API_BASE_URL: process.env.API_BASE_URL,\n"
+            "    STRIPE_PUBLISHABLE_KEY: process.env.STRIPE_PUBLISHABLE_KEY,\n"
+            "  },\n"
+            "  serverRuntimeConfig: { dbUrl: process.env.DATABASE_URL },\n"
+            "};\n"
+            "export const k = process.env.VUE_APP_STRIPE_PUBLISHABLE_KEY;\n"
+            "export const defines = { 'process.env.NODE_ENV': JSON.stringify('production') };\n",
+            note="Public names in the env block and define keys without a credential's name.",
+        ),
         good(
             "src/lib/supabase.ts",
             "import { createClient } from '@supabase/supabase-js';\n"
