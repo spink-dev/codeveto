@@ -2229,10 +2229,12 @@ def _backtick_hits(f: _File, view: _View) -> Iterator[Hit]:
 
 
 _PS_SHELL_CALL = re.compile(
-    r"(?:^|(?<=[&;=|({]))\s*&?\s*(cmd(?:\.exe)?|bash|sh|powershell(?:\.exe)?|pwsh)\s+"
+    r"(?:^|(?<=[&;=|({]))\s*(?:&\s*)?(cmd(?:\.exe)?|bash|sh|powershell(?:\.exe)?|pwsh)\s+"
     r"(?:/[cCkK]|-c|-Command)\s+(?=[\"'@$])",
     re.I,
 )
+"""``cmd /c`` and friends; ``\\s*(?:&\\s*)?``, not ``\\s*&?\\s*``, which backtracks
+quadratically over the long blank runs that masked here-strings leave."""
 _PS_START_PROCESS = re.compile(
     r"\bStart-Process\s+(?:-FilePath\s+)?[\"']?(cmd(?:\.exe)?|bash|sh|powershell(?:\.exe)?|"
     r"pwsh)\b[\"']?[^|;\n]{0,200}?-ArgumentList\s+(?=[\"'@$])",
