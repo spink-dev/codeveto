@@ -1,0 +1,182 @@
+name: CodeVeto
+description: >-
+  Strict, deterministic-first review of a pull request's change. Runs CodeVeto from this
+  action's pinned source and never checks out, installs or runs anything from the pull request.
+author: The CodeVeto authors
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  fail-on:
+    description: Lowest severity that blocks (error, warning, note or never).
+    required: false
+    default: error
+  ai:
+    description: Optional AI pass (none, claude or openai).
+    required: false
+    default: none
+  ai-model:
+    description: AI model ID; empty for the provider default.
+    required: false
+    default: ""
+  ai-base-url:
+    description: OpenAI-compatible endpoint for ai openai; empty for the default.
+    required: false
+    default: ""
+  anthropic-api-key:
+    description: Claude API key, used only when ai is claude.
+    required: false
+    default: ""
+  openai-api-key:
+    description: OpenAI-compatible API key, used only when ai is openai.
+    required: false
+    default: ""
+  ai-on-forks:
+    description: Run the AI pass on pull requests from forks too (cost control; default false).
+    required: false
+    default: "false"
+  comment:
+    description: Post the sticky summary comment and inline review comments (default true).
+    required: false
+    default: "true"
+  sarif:
+    description: Upload SARIF to code scanning (needs security-events write; default false).
+    required: false
+    default: "false"
+  github-token:
+    description: Token for fetching the pull request head and publishing.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: The review's exit code (0 clear, 1 vetoed, 2 incomplete); empty if it did not run.
+    value: ${{ steps.review.outputs.exit-code }}
+  report:
+    description: Path of the JSON report; empty if the review did not run.
+    value: ${{ steps.review.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      id: python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.15"
+        update-environment: false
+
+    # Every CodeVeto step runs the action's own source at the pinned commit through
+    # this fixed bootstrap; -I keeps PYTHONPATH, the user site and the cwd off sys.path.
+    - name: Prepare the revisions
+      id: prepare
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        CODEVETO_PYTHON: ${{ steps.python.outputs.python-path }}
+        CODEVETO_SRC: ${{ github.action_path }}/src
+        CODEVETO_AI: ${{ inputs.ai }}
+        CODEVETO_AI_ON_FORKS: ${{ inputs.ai-on-forks }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        "$CODEVETO_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from codeveto.publish.action import main; sys.exit(main(sys.argv[1:]))' "$CODEVETO_SRC" prepare --forge github
+
+    - name: Install the AI SDKs
+      id: ai
+      if: steps.prepare.outputs.status == 'review' && steps.prepare.outputs.ai != 'none'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        CODEVETO_PYTHON: ${{ steps.python.outputs.python-path }}
+        CODEVETO_REQUIREMENTS: ${{ github.action_path }}/requirements-ai.txt
+        CODEVETO_VENV: ${{ runner.temp }}/codeveto-venv
+      run: |
+        set -euo pipefail
+        "$CODEVETO_PYTHON" -I -m venv "$CODEVETO_VENV"
+        "$CODEVETO_VENV/bin/python" -I -m pip install --isolated --no-input --disable-pip-version-check --only-binary=:all: --require-hashes -r "$CODEVETO_REQUIREMENTS"
+        echo "python=$CODEVETO_VENV/bin/python" >> "$GITHUB_OUTPUT"
+
+    - name: Review
+      id: review
+      if: steps.prepare.outputs.status == 'review'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        CODEVETO_PYTHON: ${{ steps.ai.outputs.python || steps.python.outputs.python-path }}
+        CODEVETO_SRC: ${{ github.action_path }}/src
+        CODEVETO_REPORT: ${{ runner.temp }}/codeveto-report.json
+        CODEVETO_BASE: ${{ steps.prepare.outputs.base }}
+        CODEVETO_HEAD: ${{ steps.prepare.outputs.head }}
+        CODEVETO_COMPARISON: ${{ steps.prepare.outputs.comparison }}
+        CODEVETO_AI: ${{ steps.prepare.outputs.ai }}
+        CODEVETO_FAIL_ON: ${{ inputs.fail-on }}
+        CODEVETO_AI_MODEL: ${{ inputs.ai-model }}
+        CODEVETO_AI_BASE_URL: ${{ inputs.ai-base-url }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+      run: |
+        set +e
+        rm -f "$CODEVETO_REPORT"
+        args=(review --repo "$GITHUB_WORKSPACE" --base "$CODEVETO_BASE" --head "$CODEVETO_HEAD"
+          --comparison "$CODEVETO_COMPARISON" --format json --output "$CODEVETO_REPORT"
+          --fail-on "$CODEVETO_FAIL_ON" --ai "$CODEVETO_AI" --color never)
+        if [ -n "$CODEVETO_AI_MODEL" ]; then args+=(--ai-model "$CODEVETO_AI_MODEL"); fi
+        if [ -n "$CODEVETO_AI_BASE_URL" ]; then args+=(--ai-base-url "$CODEVETO_AI_BASE_URL"); fi
+        # Nothing the review prints can act as a workflow command.
+        stop="codeveto-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+        echo "::stop-commands::$stop"
+        "$CODEVETO_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from codeveto.publish.action import main; sys.exit(main(sys.argv[1:]))' "$CODEVETO_SRC" cli "${args[@]}"
+        code=$?
+        echo "::$stop::"
+        { echo "exit-code=$code"; echo "report=$CODEVETO_REPORT"; } >> "$GITHUB_OUTPUT"
+        exit 0
+
+    - name: Publish
+      if: always() && steps.prepare.outputs.status == 'review'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        CODEVETO_PYTHON: ${{ steps.python.outputs.python-path }}
+        CODEVETO_SRC: ${{ github.action_path }}/src
+        CODEVETO_REPORT: ${{ runner.temp }}/codeveto-report.json
+        CODEVETO_COMMENT: ${{ inputs.comment }}
+        CODEVETO_SARIF: ${{ inputs.sarif }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set +e
+        "$CODEVETO_PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from codeveto.publish.action import main; sys.exit(main(sys.argv[1:]))' "$CODEVETO_SRC" cli publish github --report "$CODEVETO_REPORT"
+        if [ "$?" -ne 0 ]; then
+          echo "::warning title=codeveto::Publishing was incomplete (see the job summary); the review result is unchanged."
+        fi
+        exit 0
+
+    - name: Result
+      if: always()
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        CODEVETO_STATUS: ${{ steps.prepare.outputs.status }}
+        CODEVETO_MESSAGE: ${{ steps.prepare.outputs.message }}
+        CODEVETO_CODE: ${{ steps.review.outputs.exit-code }}
+        CODEVETO_REPORT: ${{ runner.temp }}/codeveto-report.json
+      run: |
+        case "$CODEVETO_STATUS" in
+          skip)
+            printf 'codeveto: %s\n' "$CODEVETO_MESSAGE"
+            exit 0
+            ;;
+          review)
+            if [ -s "$CODEVETO_REPORT" ]; then
+              case "$CODEVETO_CODE" in
+                0 | 1 | 2) exit "$CODEVETO_CODE" ;;
+              esac
+            fi
+            ;;
+          fail)
+            printf '::error title=codeveto::CodeVeto did not complete: %s\n' "$CODEVETO_MESSAGE"
+            exit 2
+            ;;
+        esac
+        echo "::error title=codeveto::CodeVeto did not complete"
+        exit 2
