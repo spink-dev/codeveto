@@ -5453,6 +5453,104 @@ def fast_password_hash(ctx: FileContext) -> Iterator[Hit]:
             yield hit
 
 
+# --- security/electron-insecure-webpreferences ---------------------------------------------------
+
+_ELECTRON_FILE = ("electron", "BrowserWindow", "webPreferences", "<webview")
+_ELECTRON_NODE = re.compile(
+    r"[\"'`]?\bnodeIntegration(?:InSubFrames|InWorker)?[\"'`]?\s*:\s*(?:true|!0)\b"
+)
+_ELECTRON_ISOLATION = re.compile(r"[\"'`]?\bcontextIsolation[\"'`]?\s*:\s*(?:false|!1)\b")
+_ELECTRON_WEAK = re.compile(
+    r"[\"'`]?\b(?:webSecurity[\"'`]?\s*:\s*(?:false|!1)|allowRunningInsecureContent[\"'`]?\s*:\s*(?:true|!0)|experimentalFeatures[\"'`]?\s*:\s*(?:true|!0)|enableBlinkFeatures[\"'`]?\s*:)"
+)
+_WEBVIEW = re.compile(r"<webview\b[^>]{0,600}?\b(nodeintegration|disablewebsecurity)\b", re.I)
+
+
+@rule(
+    id="security/electron-insecure-webpreferences",
+    severity="error",
+    title="Electron renderer can reach Node.js or bypass web security",
+    languages=_JS,
+    rationale=(
+        "With Node.js integration and without context isolation, any script injected into a "
+        "window's content can run programs on the user's machine; turning off web security "
+        "lets remote content load anything."
+    ),
+    hint=(
+        "Keep nodeIntegration off, contextIsolation and sandbox on, and expose only what the "
+        "page needs through a preload script."
+    ),
+    tags={"security", "electron", "cwe-1188", "cwe-94"},
+)
+def electron_insecure_webpreferences(ctx: FileContext) -> Iterator[Hit]:
+    """Insecure ``webPreferences`` of Electron windows.
+
+    Error: ``nodeIntegration: true`` (or ``nodeIntegrationInSubFrames``/
+    ``nodeIntegrationInWorker``) together with ``contextIsolation: false``
+    in one statement. Warning: each of ``nodeIntegration: true``,
+    ``contextIsolation: false``, ``webSecurity: false``,
+    ``allowRunningInsecureContent: true``, ``experimentalFeatures: true``,
+    ``enableBlinkFeatures``, and ``<webview nodeintegration>`` or
+    ``disablewebsecurity`` in markup.
+
+    Ignores: files that mention neither Electron, ``BrowserWindow``,
+    ``webPreferences`` nor ``<webview``, test files, and the safe values.
+    """
+    if ctx.file_class == "test":
+        return
+    f = _File(ctx)
+    if not any(s in f.source for s in _ELECTRON_FILE):
+        return
+    for stmt in f.statements():
+        view = f.view(stmt)
+        text = view.text
+        node = next(
+            (m for m in _ELECTRON_NODE.finditer(text) if _code_start(view, m.start())), None
+        )
+        isolation = next(
+            (m for m in _ELECTRON_ISOLATION.finditer(text) if _code_start(view, m.start())), None
+        )
+        found: list[tuple[int, str, str, bool]] = []
+        if node is not None and isolation is not None:
+            found.append(
+                (
+                    node.start(),
+                    "Renderer has Node.js without context isolation: any injected script runs "
+                    "programs",
+                    "nodeIntegration without contextIsolation",
+                    False,
+                )
+            )
+        else:
+            if node is not None:
+                found.append(
+                    (
+                        node.start(),
+                        "Renderer has Node.js integration",
+                        "nodeIntegration: true",
+                        True,
+                    )
+                )
+            if isolation is not None:
+                found.append(
+                    (
+                        isolation.start(),
+                        "Context isolation is off",
+                        "contextIsolation: false",
+                        True,
+                    )
+                )
+        for m in _ELECTRON_WEAK.finditer(text):
+            if _code_start(view, m.start()):
+                key = re.sub(r"[\"'`\s]", "", m.group(0)).split(":", 1)[0]
+                found.append((m.start(), f"Insecure web preference ({key})", key, True))
+        for m in _WEBVIEW.finditer(text):
+            attr = m.group(1).lower()
+            found.append((m.start(1), f"<webview {attr}> weakens the guest page", attr, True))
+        for pos, message, evidence, weak in found:
+            hit = f.stmt_hit(view, pos, message, evidence, weak=weak)
+            if hit is not None:
+                yield hit
 
 
 # --- security/insecure-tempfile ------------------------------------------------------------------

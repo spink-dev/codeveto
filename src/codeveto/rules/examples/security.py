@@ -836,6 +836,36 @@ EXAMPLES = {
             note="A random reset token, not a password.",
         ),
     ],
+    "security/electron-insecure-webpreferences": [
+        bad(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\n\n'
+            "const win = new BrowserWindow({\n"
+            "  webPreferences: { nodeIntegration: true, contextIsolation: false },  // expect\n"
+            "});\n",
+            note="Any script in the page can run programs: an error.",
+        ),
+        bad(
+            "src/main.ts",
+            'import { BrowserWindow } from "electron";\n\n'
+            "const win = new BrowserWindow({ webPreferences: { webSecurity: false } });"
+            "  // expect\n",
+            note="One weakened preference on its own: a warning.",
+        ),
+        good(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\nconst path = require("node:path");\n\n'
+            "const win = new BrowserWindow({\n"
+            '  webPreferences: { preload: path.join(__dirname, "preload.js"), '
+            "contextIsolation: true, sandbox: true },\n"
+            "});\n",
+        ),
+        good(
+            "src/main.js",
+            'const { BrowserWindow } = require("electron");\n\n'
+            "const win = new BrowserWindow({ webPreferences: { nodeIntegration: false } });\n",
+        ),
+    ],
     "security/insecure-tempfile": [
         bad(
             "app/export.py",
