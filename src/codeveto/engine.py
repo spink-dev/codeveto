@@ -14,11 +14,11 @@ Order of work:
    ``checked`` only when an enabled ``file`` rule handles their kind, else
    ``skipped``. That is benign only for a deleted file, a pure rename, or an
    image binary: one intake identified by magic bytes (``image:<format>``
-   flag) that is not executable and did not change mode. A binary or LFS
-   pointer whose name gives a code language (``languages.CODE_LANGUAGES``: a
-   ``.rake`` file or a ``Dangerfile`` with a NUL byte, a ``.py`` file stored
-   in LFS) holds code no rule read, so it is ``partial`` whatever file rules
-   handle its kind. Lexer and YAML
+   flag) under an image file name that is not executable and did not change
+   mode. A binary or LFS pointer whose name gives a code language
+   (``languages.CODE_LANGUAGES``: a ``.rake`` file or a ``Dangerfile`` with a
+   NUL byte, a ``.py`` file stored in LFS) holds code no rule read, so it is
+   ``partial`` whatever file rules handle its kind. Lexer and YAML
    ``text_issues`` make a text file ``partial``; long lines do not, since
    ``changed_lines()`` hands them to rules as overlapping windows.
 2. ``line`` and ``file`` rules run per file, sorted by ID, selected by
@@ -202,6 +202,14 @@ _UNREAD_CODE_KINDS: dict[FileKind, str] = {
     FileKind.BINARY: "binary content of a {} file was not reviewed",
     FileKind.LFS_POINTER: "{} file stored in Git LFS was not reviewed",
 }
+_IMAGE_EXTENSIONS = frozenset(
+    # Formats intake recognizes by magic bytes (git.image_format), plus the
+    # TIFF-based camera raw formats that share TIFF's magic.
+    """
+    png apng jpg jpeg jpe jfif pjpeg pjp gif webp ico bmp dib tif tiff avif avifs
+    heic heics heif heifs hif dng cr2 nef nrw arw srf sr2 orf pef rw2
+    """.split()  # noqa: SIM905
+)
 _SUPPRESSION_RULE = "agent/suppression-added"
 _EXECUTABLE = "100755"
 _ALARM_REPEAT_S = 0.05
@@ -460,10 +468,16 @@ def _is_pure_rename(change: FileChange) -> bool:
     return change.similarity == 100
 
 
+def _has_image_name(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return "." in name.lstrip(".") and name.rsplit(".", 1)[-1].lower() in _IMAGE_EXTENSIONS
+
+
 def _is_benign_image(change: FileChange) -> bool:
     return (
         change.kind is FileKind.BINARY
         and any(f.startswith(FLAG_IMAGE_PREFIX) for f in change.flags)
+        and _has_image_name(change.path)
         and change.status in (FileStatus.ADDED, FileStatus.MODIFIED, FileStatus.RENAMED)
         and change.new_mode != _EXECUTABLE
         and FLAG_MODE_CHANGE not in change.flags

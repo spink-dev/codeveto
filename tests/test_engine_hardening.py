@@ -212,3 +212,24 @@ def test_binaries_that_hold_no_code_keep_their_coverage() -> None:
         result = _review(change)
         assert result.verdict is Verdict.CLEAR, change.path
         assert all(c.status.value != "partial" for c in result.coverage), change.path
+
+
+def test_image_magic_under_a_non_image_name_is_not_a_benign_image() -> None:
+    # Without a rule that handles binaries, only an image binary is benign; a GIF
+    # header in front of a JSP page is not an image, whatever its magic bytes say.
+    gif = frozenset({"image:gif"})
+    changeset = Changeset(
+        "range",
+        None,
+        None,
+        None,
+        None,
+        "base",
+        files=(_binary("web/logo.GIF", flags=gif), _binary("web/shell.jsp", flags=gif)),
+    )
+    result = review(changeset, registry=Registry(), policy=DefaultPolicy())
+    assert {c.path: c.reasons for c in result.coverage} == {
+        "web/logo.GIF": ("image binary",),
+        "web/shell.jsp": ("binary file",),
+    }
+    assert result.verdict is Verdict.INCOMPLETE
