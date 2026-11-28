@@ -166,7 +166,31 @@ DEFAULT_TOTAL_BUDGET_S = 120.0
 HARD_DEADLINE_GRACE_S = 30.0
 """Slack :func:`hard_deadline_s` adds on top of the budgets."""
 
-LANGUAGE_PACKS = frozenset({"python", "js", "go", "rust", "shell", "docker", "sql"})
+LANGUAGE_PACKS = frozenset(
+    {
+        "python",
+        "js",
+        "go",
+        "rust",
+        "shell",
+        "docker",
+        "sql",
+        "java",
+        "kotlin",
+        "scala",
+        "groovy",
+        "csharp",
+        "cpp",
+        "swift",
+        "php",
+        "ruby",
+        "perl",
+        "elixir",
+        "powershell",
+        "terraform",
+        "k8s",
+    }
+)
 """Language bug-pattern packs (SPEC 6.1)."""
 ALWAYS_RUN_PACKS = frozenset({"secrets", "security", "agent", "ci", "deps"})
 """Packs that run on every text file regardless of class (SPEC 5.4)."""
