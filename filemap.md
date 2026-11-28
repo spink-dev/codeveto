@@ -11,6 +11,7 @@
 - `.codeveto.toml` — this repository's own review policy (fixture-path ignores); orchestrator-owned
 - `.editorconfig` — editor whitespace and indent settings
 - `.gitignore` — Python, site, editor, local and agent-tooling ignores (`_legacy/` is ignored)
+- `.gitattributes` — `* -text`: byte-exact checkouts on every platform (no CRLF conversion on Windows)
 - `_legacy/` — previous ReviewGate code, read-only reference, not committed
 
 ## Examples
@@ -97,7 +98,7 @@
 - `scripts/release_notes.py` — validates a release tag against `__version__` and extracts its CHANGELOG section
 
 ## CI
-- `.github/workflows/ci.yml` — lint, test matrix (3.11–3.14, macOS, Windows) and site build/check; actions pinned by SHA
+- `.github/workflows/ci.yml` — lint, test matrix (3.11–3.15, macOS, Windows; failures as annotations and in the job summary) and site build/check; actions pinned by SHA
 - `.github/workflows/codeveto.yml` — dogfood gate: the base revision's own action under `pull_request_target`
 - `.github/workflows/release.yml` — tag-driven release: build, test, PyPI trusted publishing (env `pypi`), GitHub release, minor-tag move, site redeploy; dispatch is a dry run
 
