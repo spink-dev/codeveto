@@ -2,7 +2,8 @@
 
 - ``clean/<name>/``: every file is reviewed as added at its path below
   ``clean/<name>/``, all of a set in one changeset, with every rule enabled.
-  No rule whose metadata severity is ``error`` may report, and no rule may fail.
+  No finding may have effective severity ``error`` (a rule may report lower
+  per-hit severities, such as documentation canaries), and no rule may fail.
 - ``defects/<pack>/<case>/manifest.toml``: the case's files are reviewed as
   the manifest describes; the findings of the case's pack, and of every rule
   the manifest names, must equal the manifest's ``[[hits]]`` exactly.
@@ -70,7 +71,7 @@ def test_clean_corpus_has_no_error_findings(name: str) -> None:
     errors = [
         (f.rule, f.path, f.line)
         for f in result.findings
-        if REGISTRY.get(f.rule).meta.severity is Severity.ERROR  # type: ignore[union-attr]
+        if f.severity is Severity.ERROR  # the finding's effective severity
     ]
     assert not errors, f"error findings on clean/{name}: {errors}"
 

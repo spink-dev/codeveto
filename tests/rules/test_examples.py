@@ -78,6 +78,6 @@ def test_example(rule_id: str, index: int) -> None:
         blocking = [
             (f.rule, f.path, f.line)
             for f in result.findings
-            if REGISTRY.get(f.rule).meta.severity is Severity.ERROR  # type: ignore[union-attr]
+            if f.severity is Severity.ERROR  # the finding's effective severity
         ]
         assert not blocking, f"good example of {rule_id} produced error findings: {blocking}"
