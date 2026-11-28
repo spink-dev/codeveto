@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-28
+
+Support for the popular programming languages.
+
 ### Added
 
 - Support for C, C++, Objective-C, C#, Scala, Groovy (including Gradle scripts and Jenkins pipelines), Swift, Dart, PHP, Ruby, Perl, Lua, R, Elixir, PowerShell and Terraform/HCL: file detection, string and comment lexers and statement splitting, audited on 1.6 GB of real code from 50 open-source projects (`docs/precision.md`).
