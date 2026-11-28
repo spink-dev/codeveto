@@ -207,6 +207,7 @@ _EXTENSIONS: dict[str, str] = {
     ".t": "perl",
     ".lua": "lua",
     ".rockspec": "lua",
+    ".nse": "lua",
     ".r": "r",
     ".R": "r",
     ".ex": "elixir",

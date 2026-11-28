@@ -637,7 +637,7 @@ _TABLE_EXTENSIONS = {
     "php": (".php", ".phtml"),
     "ruby": (".rb", ".rake", ".gemspec", ".ru"),
     "perl": (".pl", ".pm", ".t"),
-    "lua": (".lua", ".rockspec"),
+    "lua": (".lua", ".rockspec", ".nse"),
     "r": (".r", ".R"),
     "elixir": (".ex", ".exs"),
     "powershell": (".ps1", ".psm1", ".psd1"),
