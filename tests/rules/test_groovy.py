@@ -115,6 +115,55 @@ def test_multiline_script_reports_the_interpolated_line() -> None:
     assert _found(text, SHELL) == [(4, "error")]
 
 
+def test_tainted_locals_name_the_variable_and_its_source() -> None:
+    text = (
+        "node {\n"
+        "    def t = params.TARGET\n"
+        '    String u = "x ${t}"\n'
+        "    v = t\n"
+        "    def b = env.BRANCH_NAME\n"
+        '    sh "deploy ${v} $u"\n'
+        '    sh "push ${b}"\n'
+        "}\n"
+    )
+    findings = [f for f in _review(F("Jenkinsfile", None, text)).findings if f.rule == SHELL]
+    assert [(f.line, f.severity.value) for f in findings] == [(6, "error"), (7, "warning")]
+    assert findings[0].evidence == "sh: v (params.TARGET), u (params.TARGET)"
+    assert "v (params.TARGET)" in findings[0].message
+
+
+def test_tainted_locals_follow_at_most_four_hops() -> None:
+    chain = "    def a = params.X\n    def b = a\n    def c = b\n    def d = c\n    def e = d\n"
+    text = f'node {{\n{chain}    sh "run ${{d}}"\n    sh "run ${{e}}"\n}}\n'
+    assert _found(text, SHELL) == [(7, "error")]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        '    sh "deploy ${t}"\n    def t = params.TARGET\n',
+        "    def t = params.TARGET\n    sh 'deploy $t'\n",
+        "    def t = params.TARGET\n    t = 'prod'\n    sh \"deploy ${t}\"\n",
+        "    def t = 'prod'\n    sh \"deploy ${t}\"\n",
+        "    def ok = params.TARGET == 'prod'\n    sh \"deploy ${ok}\"\n",
+        '    def f = flavor(env.BRANCH_NAME)\n    sh "assemble${f}"\n',
+        '    def f = params.FORCE\n    sh "deploy ${f}"\n',
+    ],
+)
+def test_untainted_locals_are_quiet(lines: str) -> None:
+    text = (
+        "pipeline {\n    parameters { booleanParam(name: 'FORCE', defaultValue: false) }\n}\n"
+        f"node {{\n{lines}}}\n"
+    )
+    assert _found(text, SHELL) == []
+
+
+def test_a_changed_use_of_an_unchanged_assignment_is_reported() -> None:
+    old = 'node {\n    def t = params.TARGET\n    sh "echo hi"\n}\n'
+    new = 'node {\n    def t = params.TARGET\n    sh "deploy ${t}"\n}\n'
+    assert _found(new, SHELL, old=old) == [(3, "error")]
+
+
 @pytest.mark.parametrize(
     "path", ["build.gradle", "src/test/groovy/DeploySpec.groovy", "src/test/resources/Jenkinsfile"]
 )
