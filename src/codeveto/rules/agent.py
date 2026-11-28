@@ -52,11 +52,14 @@ NOTE = Severity.NOTE
 
 
 def _globs(*patterns: str) -> tuple[Glob, ...]:
-    return tuple(compile_glob(p) for p in patterns)
+    """Path patterns matched whatever the case (see :func:`_matches`)."""
+    return tuple(compile_glob(p.lower()) for p in patterns)
 
 
 def _matches(globs: Sequence[Glob], path: str | None) -> bool:
-    return path is not None and any(g.match(path) for g in globs)
+    """Does ``path`` match, ignoring case? Agents and Git on case-insensitive file
+    systems (macOS, Windows) read claude.md as CLAUDE.md and .Claude/ as .claude/."""
+    return path is not None and any(g.match(path.lower()) for g in globs)
 
 
 def _either_path(ctx: FileContext, globs: Sequence[Glob]) -> bool:
@@ -1896,12 +1899,13 @@ def _approvals_in_json(path: str, text: str) -> Iterator[tuple[int, str]]:
     """
     claude = _matches(_CLAUDE_SETTINGS, path)
     vscode = _matches(_VSCODE_SETTINGS, path)
-    workspace = path.endswith(".code-workspace")
+    low = path.lower()
+    workspace = low.endswith(".code-workspace")
     gemini = _matches(_GEMINI_SETTINGS, path)
     cursor = _matches(_CURSOR_CLI, path)
     zed = _matches(_ZED_SETTINGS, path)
     mcp = _matches(_MCP_FILES, path) or (
-        path.endswith("/.vscode/mcp.json") or path == ".vscode/mcp.json"
+        low.endswith("/.vscode/mcp.json") or low == ".vscode/mcp.json"
     )
     if not (claude or vscode or gemini or cursor or zed or mcp):
         return
@@ -2167,7 +2171,7 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
 def _approval_settings(ctx: FileContext) -> Iterator[tuple[int, str]]:
     path = ctx.path
     text = ctx.new_text or ""
-    if ctx.language in ("json", "jsonc") or path.endswith(".code-workspace"):
+    if ctx.language in ("json", "jsonc") or path.lower().endswith(".code-workspace"):
         yield from _approvals_in_json(path, text)
     elif ctx.language == "toml" and _matches(_CODEX_CONFIG, path):
         yield from _codex_approvals(ctx)
