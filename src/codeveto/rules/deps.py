@@ -840,12 +840,18 @@ def is_plain_http(url: str) -> bool:
 @dataclass(frozen=True, slots=True)
 class Setting:
     """A registry setting: ``kind`` is ``url`` (a registry or index), ``name`` (a
-    replacement registry chosen by name) or ``insecure`` (TLS or host checks off)."""
+    replacement registry chosen by name) or ``insecure`` (TLS or host checks off).
+
+    ``scoped`` marks a registry that only serves packages that name it (an npm
+    scope, an explicit uv index, a Cargo alternate registry) and so cannot
+    shadow a public package.
+    """
 
     line: int
     key: str
     value: str
     kind: str
+    scoped: bool = False
 
 
 def _placeholder(value: str) -> bool:
@@ -871,7 +877,7 @@ def _ini_settings(lines: tuple[str, ...], url_keys, insecure) -> Iterator[Settin
         if any(key == k or key.endswith(":" + k) for k in url_keys):
             for part in value.split():
                 if not _placeholder(part):
-                    yield Setting(number, key, part, "url")
+                    yield Setting(number, key, part, "url", scoped=key.startswith("@"))
         elif key in insecure and value and (insecure[key] == "*" or value.lower() in insecure[key]):
             yield Setting(number, key, value, "insecure")
 
@@ -896,7 +902,14 @@ def _toml_settings(ctx: FileContext, name: str) -> Iterator[Setting]:
         return
     index = TomlLines(ctx.lines)
 
-    def at(path: tuple[str, ...], key: str, value: str, kind: str, i: int | None = None) -> None:
+    def at(
+        path: tuple[str, ...],
+        key: str,
+        value: str,
+        kind: str,
+        i: int | None = None,
+        scoped: bool = False,
+    ) -> None:
         tables = index.find(path, i) if i is not None else index.find(path)
         line = None
         for table in tables:
@@ -906,7 +919,7 @@ def _toml_settings(ctx: FileContext, name: str) -> Iterator[Setting]:
         if line is None:
             line = index.locate(path, key)
         if line is not None and not _placeholder(value):
-            found.append(Setting(line, key, value, kind))
+            found.append(Setting(line, key, value, kind, scoped))
 
     found: list[Setting] = []
     if name in ("pyproject.toml", "uv.toml"):
@@ -919,8 +932,11 @@ def _toml_settings(ctx: FileContext, name: str) -> Iterator[Setting]:
                     at(base, key, value, "url")
         indexes = uv.get("index")
         for i, entry in enumerate(indexes if isinstance(indexes, list) else []):
-            if isinstance(_dict(entry).get("url"), str):
-                at((*base, "index"), "url", _dict(entry)["url"], "url", i)  # type: ignore[arg-type]
+            table = _dict(entry)
+            if isinstance(table.get("url"), str):
+                # explicit = true: used only by packages that name it in tool.uv.sources
+                scoped = table.get("explicit") is True and table.get("default") is not True
+                at((*base, "index"), "url", table["url"], "url", i, scoped)  # type: ignore[arg-type]
         hosts = uv.get("allow-insecure-host")
         for value in hosts if isinstance(hosts, list) else []:
             if isinstance(value, str):
@@ -930,8 +946,12 @@ def _toml_settings(ctx: FileContext, name: str) -> Iterator[Setting]:
             sources = _dict(tool.get(tool_name)).get("source")
             for i, entry in enumerate(sources if isinstance(sources, list) else []):
                 url = _dict(entry).get("url")
+                priority = _str(_dict(entry).get("priority")).lower()
+                # Poetry: explicit sources serve only packages that name them, and
+                # supplemental ones only packages no primary source has.
+                scoped = tool_name == "poetry" and priority in ("explicit", "supplemental")
                 if isinstance(url, str):
-                    at(("tool", tool_name, "source"), "url", url, "url", i)
+                    at(("tool", tool_name, "source"), "url", url, "url", i, scoped)
     elif name == "Pipfile":
         sources = data.get("source")
         for i, entry in enumerate(sources if isinstance(sources, list) else []):
@@ -948,10 +968,13 @@ def _toml_settings(ctx: FileContext, name: str) -> Iterator[Setting]:
             for key in ("registry", "local-registry", "directory"):
                 if isinstance(table.get(key), str):
                     kind = "url" if key == "registry" else "name"
-                    at(("source", source), key, table[key], kind)  # type: ignore[arg-type]
+                    # a source is inert until crates-io's replace-with names it
+                    scoped = source != "crates-io"
+                    at(("source", source), key, table[key], kind, None, scoped)  # type: ignore[arg-type]
         for registry, table in _dict(data.get("registries")).items():
             if isinstance(_dict(table).get("index"), str):
-                at(("registries", registry), "index", _dict(table)["index"], "url")  # type: ignore[arg-type]
+                index_url = _dict(table)["index"]
+                at(("registries", registry), "index", index_url, "url", None, True)  # type: ignore[arg-type]
     yield from found
 
 
@@ -963,14 +986,16 @@ def _yarnrc_yml_settings(ctx: FileContext) -> Iterator[Setting]:
         root = document.root
         if not isinstance(root, YamlMap):
             continue
-        maps = [root]
+        maps = [(root, False)]
         scopes = root.get("npmScopes")
         if isinstance(scopes, YamlMap):
-            maps.extend(e.value for e in scopes.entries if isinstance(e.value, YamlMap))
-        for node in maps:
+            maps.extend((e.value, True) for e in scopes.entries if isinstance(e.value, YamlMap))
+        for node, scoped in maps:
             server = node.get("npmRegistryServer")
             if isinstance(server, YamlScalar) and not _placeholder(server.value):
-                yield Setting(server.start_line, "npmRegistryServer", server.value.strip(), "url")
+                yield Setting(
+                    server.start_line, "npmRegistryServer", server.value.strip(), "url", scoped
+                )
         ssl = root.get("enableStrictSsl")
         if isinstance(ssl, YamlScalar) and ssl.value.strip().lower() == "false":
             yield Setting(ssl.start_line, "enableStrictSsl", "false", "insecure")
@@ -1006,7 +1031,9 @@ def registry_settings(ctx: FileContext) -> Iterator[Setting]:
         for number, raw in enumerate(lines, start=1):
             m = _GEM_SOURCE.match(raw)
             if m is not None:
-                yield Setting(number, "source", m.group(1), "url")
+                # source "..." do ... end serves only the gems inside the block
+                scoped = bool(re.search(r"\bdo\s{0,10}(?:\|[^|]{0,100}\|)?\s{0,10}\Z", raw))
+                yield Setting(number, "source", m.group(1), "url", scoped)
 
 
 @rule(
@@ -1016,7 +1043,8 @@ def registry_settings(ctx: FileContext) -> Iterator[Setting]:
     rationale=(
         "Pointing installs at another registry or index (or adding an extra index, which "
         "enables dependency confusion) decides where every dependency's code comes from; one "
-        "line can swap the whole supply chain."
+        "line can swap the whole supply chain. A registry that only serves packages naming it "
+        "(an npm scope, an explicit index) cannot shadow public packages and is a warning."
     ),
     hint=(
         "Confirm the registry is the organization's own; prefer scoped or explicit per-package "
@@ -1026,6 +1054,21 @@ def registry_settings(ctx: FileContext) -> Iterator[Setting]:
 )
 def registry_override(ctx: FileContext) -> Iterator[Hit]:
     """A registry, index or source replacement other than the public default.
+
+    ``error`` for settings that replace or extend the default for every
+    package: npm/Yarn ``registry`` and root ``npmRegistryServer``, pip
+    ``index-url``, ``extra-index-url`` and ``find-links`` (dependency
+    confusion), uv ``index-url``/``extra-index-url`` and indexes that are
+    not ``explicit``, Poetry sources other than ``explicit``/``supplemental``,
+    PDM and Pipfile sources (both merge with PyPI), Cargo crates.io
+    ``replace-with``, and a global Gemfile ``source``. ``warning`` for
+    registries only packages that name them use: npm ``@scope:registry``
+    and Yarn ``npmScopes``, uv ``explicit = true`` indexes, Poetry
+    ``explicit``/``supplemental`` sources (a supplemental source is asked
+    only for packages no primary source has), Cargo ``[registries]`` and
+    ``[source.*]`` entries without ``replace-with``, and Gemfile
+    ``source ... do`` blocks. A scope that also exists publicly is still
+    redirected; the warning asks a human to confirm it.
 
     Read from ``.npmrc`` (``registry``, ``@scope:registry``), ``.yarnrc``,
     ``.yarnrc.yml`` (``npmRegistryServer``, also under ``npmScopes``),
@@ -1051,7 +1094,9 @@ def registry_override(ctx: FileContext) -> Iterator[Hit]:
             setting.line,
             column=_column(ctx, setting.line, setting.value),
             evidence=f"{setting.key} {setting.value}",
-            message=f"{setting.key} set to {setting.value}",
+            message=f"{setting.key} set to {setting.value}"
+            + (" (only for packages that name it)" if setting.scoped else ""),
+            severity="warning" if setting.scoped else None,
         )
 
 

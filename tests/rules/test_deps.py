@@ -381,3 +381,59 @@ def test_binding_gyp_and_cargo_build_key() -> None:
 def test_local_find_links_is_no_registry() -> None:
     conf = "[global]\nfind-links = /opt/wheels\nindex-url = https://pypi.org/simple/\n"
     assert _hits(_review(_change("pip.conf", None, conf)), "deps/registry-override") == []
+
+
+def _graded(result: EngineResult) -> list[tuple[str, int | None, str]]:
+    return sorted(
+        (f.path, f.line, str(f.severity))
+        for f in result.findings
+        if f.rule == "deps/registry-override"
+    )
+
+
+def test_registry_override_grades_scoped_registries() -> None:
+    npmrc = "registry=https://npm.acme.example/\n@acme:registry=https://npm.acme.example/\n"
+    yarnrc = (
+        'npmRegistryServer: "https://npm.acme.example"\n'
+        'npmScopes:\n  acme:\n    npmRegistryServer: "https://npm.acme.example"\n'
+    )
+    uv = (
+        '[project]\nname = "a"\n\n'
+        '[[tool.uv.index]]\nname = "acme"\nurl = "https://pypi.acme.example/simple"\n'
+        "explicit = true\n\n"
+        '[[tool.uv.index]]\nname = "mirror"\nurl = "https://pypi.mirror.example/simple"\n'
+    )
+    cargo = '[registries.acme]\nindex = "sparse+https://crates.acme.example/"\n'
+    gemfile = (
+        "source 'https://rubygems.org'\n"
+        "source 'https://gems.acme.example' do\n  gem 'acme-auth'\nend\n"
+    )
+    result = _review(
+        _change(".npmrc", None, npmrc),
+        _change(".yarnrc.yml", None, yarnrc),
+        _change("pyproject.toml", None, uv),
+        _change(".cargo/config.toml", None, cargo),
+        _change("Gemfile", None, gemfile),
+    )
+    assert _graded(result) == [
+        (".cargo/config.toml", 2, "warning"),
+        (".npmrc", 1, "error"),
+        (".npmrc", 2, "warning"),
+        (".yarnrc.yml", 1, "error"),
+        (".yarnrc.yml", 4, "warning"),
+        ("Gemfile", 2, "warning"),
+        ("pyproject.toml", 6, "warning"),
+        ("pyproject.toml", 11, "error"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("priority", "severity"),
+    [("explicit", "warning"), ("supplemental", "warning"), ("primary", "error"), (None, "error")],
+)
+def test_poetry_source_priority(priority: str | None, severity: str) -> None:
+    text = '[[tool.poetry.source]]\nname = "acme"\nurl = "https://pypi.acme.example/simple"\n'
+    if priority is not None:
+        text += f'priority = "{priority}"\n'
+    result = _review(_change("pyproject.toml", None, text))
+    assert _graded(result) == [("pyproject.toml", 3, severity)]

@@ -72,6 +72,18 @@ EXAMPLES = {
             ".cargo/config.toml",
             '[source.crates-io]\nreplace-with = "mirror"  # expect\n\n'
             '[source.mirror]\nregistry = "sparse+https://crates.example.org/index/"  # expect\n',
+            note="replace-with is an error; the replacement source it names is a warning.",
+        ),
+        bad(
+            ".npmrc",
+            "@acme:registry=https://npm.pkg.github.com/  # expect\n",
+            note="A scoped registry serves only @acme packages: a warning.",
+        ),
+        bad(
+            "pyproject.toml",
+            '[project]\nname = "shop"\nversion = "1.0"\n\n[[tool.uv.index]]\nname = "torch"\n'
+            'url = "https://download.pytorch.org/whl/cpu"  # expect\nexplicit = true\n',
+            note="An explicit uv index is used only by packages that name it: a warning.",
         ),
         good(
             ".npmrc",
