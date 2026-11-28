@@ -2905,6 +2905,9 @@ _C_PRAGMA = re.compile(
 )
 _C_PRAGMA_OPERATOR = re.compile(r"(?<![\w$])(?:(_Pragma)|__pragma)[ \t]*\([ \t]*")
 _C_PRAGMA_LITERAL = re.compile(r'[ \t]*L?"')
+_C_PRAGMA_CLOSE = re.compile(r"[ \t]*\)")
+_C_PRAGMA_ARGUMENT_CHARS = 512
+"""A ``__pragma`` argument longer than this is not read (and not a suppression)."""
 _C_PRAGMA_ESCAPES = re.compile(r'(?:[^\\]|\\["\\])*')
 _C_PRAGMA_UNESCAPE = re.compile(r'\\(["\\])')
 
@@ -2915,7 +2918,8 @@ def _c_pragma_operator(window: str, code: str) -> tuple[int, re.Match[str]] | No
     ``code`` is the masked ``window``. Returns the operator's index and ``_C_PRAGMA``'s
     match on the equivalent ``#pragma`` line. A ``_Pragma`` string is read raw from
     ``window``: one literal or adjacent ones, optionally ``L``, with no escape but ``\\"``
-    and ``\\\\``. ``__pragma``'s argument is code, up to its closing parenthesis.
+    and ``\\\\``. ``__pragma``'s argument is code, up to its closing parenthesis within
+    ``_C_PRAGMA_ARGUMENT_CHARS``.
     """
     for m in _C_PRAGMA_OPERATOR.finditer(code):
         pos = m.end()
@@ -2930,12 +2934,12 @@ def _c_pragma_operator(window: str, code: str) -> tuple[int, re.Match[str]] | No
             raw = "".join(pieces)
             if not pieces or not _C_PRAGMA_ESCAPES.fullmatch(raw):
                 continue
-            if not code[pos:].lstrip(" \t").startswith(")"):
+            if _C_PRAGMA_CLOSE.match(code, pos) is None:
                 continue
             body = _C_PRAGMA_UNESCAPE.sub(r"\1", raw)
         else:
             depth, close = 1, -1
-            for i in range(pos, len(code)):
+            for i in range(pos, min(len(code), pos + _C_PRAGMA_ARGUMENT_CHARS)):
                 if code[i] == "(":
                     depth += 1
                 elif code[i] == ")":
@@ -2958,7 +2962,7 @@ def _c_pragma_operator_hit(number: int, window: LineText, code: str) -> Hit | No
     if found is None:
         return None
     at, m = found
-    evidence = _code_evidence(m.string, m.string, m)  # type: ignore[arg-type]
+    evidence = _code_evidence(LineText(m.string), m.string, m)
     return Hit(
         number,
         column=window.column(at),

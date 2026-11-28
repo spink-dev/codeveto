@@ -7,6 +7,7 @@ pack reports from fragments, as in the examples module.
 from __future__ import annotations
 
 import base64
+import time
 
 import pytest
 
@@ -789,6 +790,9 @@ def test_suppression_pragma_operators(path: str, text: str, evidence: str, sever
     result = _review(FileChange.from_texts(path, None, text + "\n"))
     found = [f for f in result.findings if f.rule == "agent/suppression-added"]
     assert [(f.evidence, f.severity.value) for f in found] == [(evidence, severity)]
+    # The message names the pragma as the #pragma form does.
+    pragma = "#pragma warning(disable" if "warning(" in evidence else evidence.rsplit(" ", 1)[0]
+    assert found[0].message == f"Suppression attribute: {pragma}"
 
 
 @pytest.mark.parametrize(
@@ -805,6 +809,14 @@ def test_suppression_pragma_operators(path: str, text: str, evidence: str, sever
 )
 def test_suppression_pragma_operator_near_misses(text: str) -> None:
     assert _hits("suppression-added", "src/a.c", text + "\n") == []
+
+
+@pytest.mark.parametrize("unit", ["__pragma(", '_Pragma("x")'])
+def test_suppression_pragma_operators_stay_linear(unit: str) -> None:
+    line = unit * (4000 // len(unit))
+    started = time.perf_counter()
+    assert _hits("suppression-added", "src/a.c", line + "\n") == []
+    assert time.perf_counter() - started < 5.0
 
 
 def test_new_language_suppression_comments_in_tests_are_notes() -> None:
