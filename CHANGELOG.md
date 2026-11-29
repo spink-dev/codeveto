@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `examples/setups/`: ready-to-copy setups, each checked against the CLI by tests: a device-wide user config, a project `.codeveto.toml`, the GitHub and Forgejo workflows `codeveto init` writes, the Git hooks `codeveto hook install` writes, and the Claude Code and Codex hooks and MCP server config.
+- `examples/demo/run.py` reviews the demo pull request in a temporary repository with one command; `examples/demo/README.md` explains each flaw and shows the real output, which CI keeps current.
+
+### Changed
+
+- The demo pull request, also the website's home terminal, has six flaws instead of three: a shell injection, disabled TLS verification and a hard-coded database password join the unsafe workflow, the reviewer directive and the SQL injection.
+
 ## [0.3.0] - 2026-11-29
 
 A hardening release: 28 new rules, the idioms a bypass probe of real CLIs found missing, and code the rules now read the way compilers do.
