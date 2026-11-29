@@ -1,0 +1,4 @@
+[mcp_servers.codeveto]
+command = "/absolute/path/to/python"
+args = ["-I", "-m", "codeveto", "mcp", "--repo", "/absolute/path/to/repo"]
+tool_timeout_sec = 300

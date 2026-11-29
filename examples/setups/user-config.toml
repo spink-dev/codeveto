@@ -1,0 +1,52 @@
+# CodeVeto user config: one file per user, for every repository you review.
+#
+# Copy it to:
+#   Linux, macOS:  $XDG_CONFIG_HOME/codeveto/config.toml
+#                  (or ~/.config/codeveto/config.toml when XDG_CONFIG_HOME is unset)
+#   Windows:       %APPDATA%\codeveto\config.toml
+#
+# Keep it outside every repository: a user config inside the reviewed
+# repository's working tree or Git directory is refused. It overrides the
+# repository's .codeveto.toml key by key, but limits and AI budgets always take
+# the lower of the two values. Every key is optional; an unknown key or a wrong
+# type ends the review `incomplete` (exit 2).
+# Reference: https://codeveto.x47.dev/docs/configuration/
+
+# Block on errors only (the default). "warning" is what --strict does.
+fail_on = "error"
+
+# Honour inline ignore comments that are unchanged from the trust anchor
+# (https://codeveto.x47.dev/docs/configuration/#inline-ignores).
+# A repository config may not turn this on.
+allow_inline_ignores = true
+
+# File classes: hygiene and language bug-pattern rules skip these paths, and
+# the AI pass leaves them out. A repository config may not set [classes].
+[classes]
+vendored = ["vendor/**", "third_party/**"]
+generated = ["**/*_pb2.py", "**/generated/**"]
+minified = ["**/*.min.js", "**/*.min.css"]
+
+# The AI pass, for every review (`--ai none` turns it off for one run; Git
+# hooks and --format agent leave it off unless --ai is given). A repository
+# config may not enable a network provider, choose the model or set base_url.
+# The key comes from the environment: ANTHROPIC_API_KEY for claude;
+# OPENAI_API_KEY (api.openai.com only) or CODEVETO_AI_API_KEY for openai.
+[ai]
+enabled = true
+provider = "claude"           # "claude", "openai" or "none"
+# model = "<model-id>"        # empty for the provider default; openai needs one
+# base_url = "https://llm.example.internal/v1"
+# Left unset so a repository's `required = true` and `blocking = true` apply:
+# a value set here overrides the repository's, in either direction.
+# required = true             # a failed pass makes the review incomplete
+# blocking = true             # verified high-severity AI findings block
+effort = "medium"             # "low", "medium", "high" (default), "xhigh", "max"
+
+# Budgets. Reserved before each packet is sent, so totals are never exceeded.
+max_packets = 20              # packets per review (default 40, at most 100)
+max_output_tokens = 16000     # output tokens per packet (default 32000)
+max_total_input_tokens = 400000   # input tokens per review (default unlimited)
+max_total_output_tokens = 200000  # output tokens per review (default unlimited)
+deadline_s = 300              # seconds for the whole pass (default 600)
+concurrency = 2               # requests in flight (default 4)

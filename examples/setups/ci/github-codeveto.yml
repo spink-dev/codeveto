@@ -1,0 +1,21 @@
+# Example only: what `codeveto init github` writes for codeveto 0.3.0.
+# Do not copy the pins from here; run `codeveto init github` in your repository
+# to get the pins of the version you have installed.
+name: codeveto
+on:
+  pull_request_target:
+  merge_group:
+permissions: {}
+concurrency:   # block style: ${{ }} is not valid inside a { } flow mapping
+  group: codeveto-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  review:
+    name: codeveto / review
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, base branch only
+        with: { fetch-depth: 0, persist-credentials: false, submodules: false, lfs: false }
+      - uses: spink-dev/codeveto@59ab713d629f00d96aafe87147cc931a4f0eab13 # v0.3.0
+        with: { fail-on: error }

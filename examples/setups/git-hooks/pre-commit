@@ -1,0 +1,11 @@
+#!/bin/sh
+# codeveto-hook: pre-commit v1
+# Installed by `codeveto hook install --pre-commit` (codeveto 0.3.0); remove it
+# with `codeveto hook uninstall --pre-commit`. Local hooks are a convenience that
+# `--no-verify` skips; the CI check is the enforcement.
+case "${GIT_INDEX_FILE:-index}" in
+  index | */index | *\\index)
+    exec /absolute/path/to/python -I -m codeveto review --staged --format agent --ai none ;;
+esac
+echo 'codeveto pre-commit: this commit uses a temporary index (git commit -a or git commit <paths>); reviewing the working tree against the trust anchor instead' >&2
+exec /absolute/path/to/python -I -m codeveto review --format agent --ai none

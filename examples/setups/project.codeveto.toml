@@ -1,0 +1,42 @@
+# CodeVeto repository config. Commit it as `.codeveto.toml` at the root of the
+# repository, on the branch that changes are reviewed against.
+#
+# It is read from Git objects at the trust anchor, never from the change under
+# review, and may only make the review stricter or waive rules for specific
+# paths. Inline ignores, [classes], a network AI provider, the model and
+# endpoints belong in the user config (see user-config.toml). Every key is
+# optional; anything a repository may not set ends the review `incomplete`.
+# Reference: https://codeveto.x47.dev/docs/configuration/
+
+# The lowest severity that blocks: "error" (default), "warning" or "note".
+# "never" is refused here; only --fail-on or the user config can set it.
+fail_on = "error"
+
+[rules]
+# Turn rules off (waivable rules only) or on (including off-by-default rules).
+disable = ["hygiene/todo-added"]
+enable = ["python/print-call"]
+
+[rules.severity]
+# Raise or lower a rule's severity: "error", "warning" or "note".
+# Non-waivable rules may not be lowered.
+"tests/untested-change" = "error"
+
+# Waive rules for specific paths. Each entry needs paths, rules and a reason.
+# Catch-all paths such as "**" are refused; a non-waivable rule (here
+# secrets/private-key, inside secrets/*) may only be waived on paths that start
+# with a literal directory and cannot match a protected path.
+[[ignore]]
+paths = ["tests/fixtures/**"]
+rules = ["secrets/*"]
+reason = "Fixture credentials are fake"
+
+[limits]
+# Limits can only be lowered (built-in max_files: 2000).
+max_files = 500
+
+[ai]
+# A repository cannot turn the pass on; it can make it stricter when it runs.
+required = true               # a failed AI pass makes the review incomplete
+blocking = true               # verified high-severity AI findings block
+max_packets = 20              # budgets can only be lowered (default 40)

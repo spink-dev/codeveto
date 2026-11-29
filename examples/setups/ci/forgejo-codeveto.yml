@@ -1,0 +1,107 @@
+# Example only: what `codeveto init forgejo` writes for codeveto 0.3.0.
+# Do not copy the pins from here; run `codeveto init forgejo` in your repository
+# to get the pins of the version you have installed.
+# CodeVeto for Forgejo Actions, written by `codeveto init forgejo` for codeveto 0.3.0.
+# The job comes from the base branch (pull_request_target); it never checks out,
+# installs or runs anything from the pull request: the head is fetched as Git data
+# and verified. The runner image needs Git and Python 3.11 or newer.
+name: codeveto
+on:
+  pull_request_target:
+jobs:
+  review:
+    name: codeveto / review
+    runs-on: docker   # a runner label of your instance
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the base revision
+        env:
+          CODEVETO_SERVER: ${{ github.server_url }}
+          CODEVETO_REPOSITORY: ${{ github.repository }}
+          CODEVETO_BASE: ${{ github.event.pull_request.base.sha }}
+          CODEVETO_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$CODEVETO_TOKEN" | base64 | tr -d '\n')
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$CODEVETO_SERVER/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" GIT_TERMINAL_PROMPT=0
+          git init -q "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "$CODEVETO_SERVER/$CODEVETO_REPOSITORY.git"
+          git -c core.hooksPath=/dev/null fetch -q --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          git -c core.hooksPath=/dev/null checkout -q --detach "$CODEVETO_BASE"
+          test "$(git rev-parse HEAD)" = "$CODEVETO_BASE"
+
+      - name: Install CodeVeto 0.3.0 (pinned by hash)
+        run: |
+          set -euo pipefail
+          temp="${RUNNER_TEMP:-/tmp}"
+          python3 -I -m venv "$temp/codeveto-venv"
+          printf '%s\n' 'codeveto==0.3.0 --hash=sha256:2f1b0faa64da2fc08e6184aaa4e31ee5f724fdeac3ff7038057c7b18e8155c5c' > "$temp/codeveto-requirements.txt"
+          "$temp/codeveto-venv/bin/python" -I -m pip install --isolated --no-input --disable-pip-version-check --only-binary=:all: --no-deps --require-hashes -r "$temp/codeveto-requirements.txt"
+
+      - name: Prepare the revisions
+        id: prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd "${RUNNER_TEMP:-/tmp}"
+          "${RUNNER_TEMP:-/tmp}/codeveto-venv/bin/python" -I -m codeveto.publish.action prepare --forge forgejo
+
+      - name: Review
+        id: review
+        if: steps.prepare.outputs.status == 'review'
+        env:
+          CODEVETO_BASE: ${{ steps.prepare.outputs.base }}
+          CODEVETO_HEAD: ${{ steps.prepare.outputs.head }}
+          CODEVETO_COMPARISON: ${{ steps.prepare.outputs.comparison }}
+        run: |
+          set +e
+          temp="${RUNNER_TEMP:-/tmp}"
+          cd "$temp"
+          rm -f "$temp/codeveto-report.json"
+          # Nothing the review prints can act as a workflow command.
+          stop="codeveto-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$stop"
+          "$temp/codeveto-venv/bin/python" -I -m codeveto review --repo "$GITHUB_WORKSPACE" --base "$CODEVETO_BASE" --head "$CODEVETO_HEAD" --comparison "$CODEVETO_COMPARISON" --format json --output "$temp/codeveto-report.json" --fail-on error --ai none --color never
+          code=$?
+          echo "::$stop::"
+          echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Publish
+        id: publish
+        if: always()
+        env:
+          CODEVETO_PREPARE_STATUS: ${{ steps.prepare.outputs.status }}
+          CODEVETO_PREPARE_MESSAGE: ${{ steps.prepare.outputs.message }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          temp="${RUNNER_TEMP:-/tmp}"
+          cd "$temp"
+          "$temp/codeveto-venv/bin/python" -I -m codeveto publish forgejo --report "$temp/codeveto-report.json"
+          exit 0
+
+      - name: Result
+        if: always()
+        env:
+          CODEVETO_STATUS: ${{ steps.prepare.outputs.status }}
+          CODEVETO_MESSAGE: ${{ steps.prepare.outputs.message }}
+          CODEVETO_CODE: ${{ steps.review.outputs.exit-code }}
+          CODEVETO_REPORT_STATUS: ${{ steps.publish.outputs.report-status }}
+        run: |
+          report="${RUNNER_TEMP:-/tmp}/codeveto-report.json"
+          if [ "$CODEVETO_REPORT_STATUS" = rejected ]; then
+            echo "CodeVeto did not complete: the report was rejected"
+            exit 2
+          fi
+          if [ "$CODEVETO_STATUS" = review ] && [ -s "$report" ]; then
+            case "$CODEVETO_CODE" in
+              0 | 1 | 2) exit "$CODEVETO_CODE" ;;
+            esac
+          fi
+          printf 'CodeVeto did not complete: %s\n' "${CODEVETO_MESSAGE:-no report}"
+          exit 2

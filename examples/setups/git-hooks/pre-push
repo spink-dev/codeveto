@@ -1,0 +1,6 @@
+#!/bin/sh
+# codeveto-hook: pre-push v1
+# Installed by `codeveto hook install --pre-push` (codeveto 0.3.0); remove it
+# with `codeveto hook uninstall --pre-push`. Local hooks are a convenience that
+# `--no-verify` skips; the CI check is the enforcement.
+exec /absolute/path/to/python -I -m codeveto.integrations.prepush "$@"

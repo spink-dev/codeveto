@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "$HOME/.config/codeveto/agent-hook.sh start" }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.config/codeveto/agent-hook.sh commit",
+            "timeout": 300,
+            "statusMessage": "CodeVeto review before commit"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.config/codeveto/agent-hook.sh stop",
+            "timeout": 300,
+            "statusMessage": "CodeVeto review"
+          }
+        ]
+      }
+    ]
+  }
+}
