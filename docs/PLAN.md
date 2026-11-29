@@ -224,4 +224,4 @@ Research and probe outputs were working files in the orchestrator's scratchpad; 
 | H9 | SPEC and SECURITY.md in line with the 0.3 code | Medium | H0 | done |
 | H10 | Docs samples and CI pins for 0.3.0 | Light | H9 | done |
 | H11 | Website examples, security page and docs cleanup (hardening session, branch `site-examples`) | — | H7 | done |
-| H12 | Release 0.3.0 | orchestrator | H8 | |
+| H12 | Release 0.3.0 | orchestrator | H8 | done |
