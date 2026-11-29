@@ -87,4 +87,6 @@ def test_without_keep_the_repository_is_removed(
     out, err = capfd.readouterr()
     assert "VETOED" in out
     assert "Kept" not in err
-    assert list(tmp_root.iterdir()) == []
+    # Only run.py's own directory counts: on Windows, capfd's capture files are
+    # visible tmp* files in the same temporary directory.
+    assert list(tmp_root.glob("codeveto-demo-*")) == []

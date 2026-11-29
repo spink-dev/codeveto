@@ -40,6 +40,9 @@ def review(tmp: Path) -> tuple[int, Path]:
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     # The checkout's package first, so the review is the code the builder came with.
     env["PYTHONPATH"] = str(site_data.SRC)
+    # UTF-8 when the output is redirected (Windows would use its ANSI code page and
+    # turn "·" into "-"); a Windows console ignores this and is always right.
+    env["PYTHONIOENCODING"] = "utf-8"
     sys.stdout.flush()
     proc = subprocess.run(
         [sys.executable, "-m", "codeveto", *argv, "--color", "always" if color else "never"],
