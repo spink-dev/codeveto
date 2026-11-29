@@ -1,9 +1,13 @@
-# The website's terminal demo (site/src/data/demo.json).
+# The demo pull request: the website's terminal (site/src/data/demo.json), the output
+# block in README.md, and what run.py reviews locally.
 #
 # scripts/site_data.py commits base/ on the base branch and head/ on top of it, in a
 # temporary repository with the identity and dates below, runs the real CLI with
-# `command` (plus --format and --color flags) and turns its output into demo.json.
-# head/ holds the deliberate defects; .codeveto.toml ignores it.
+# `command` (plus --format and --color flags) and turns its output into demo.json and
+# the README block. run.py builds the same repository and runs `command` in it.
+# head/ holds the deliberate defects; .codeveto.toml ignores it. base/ stays clean.
+# `{{name}}` in a file is filled from [vars] first, so no credential-shaped value is
+# stored whole in the repository.
 
 # The figure's accessible name and the path shown in the terminal's title bar.
 label = "Example: codeveto review output for a pull request"
@@ -12,6 +16,10 @@ cwd = "~/acme/api"
 # What the terminal shows as typed; the script runs exactly this, without the
 # leading "codeveto", as `python -m codeveto <args>`.
 command = "codeveto review --base main"
+
+[vars]
+# The database URL that head/src/config.ts hard-codes (secrets/url-credentials).
+database_url = ["postgres://", "acme", ":", "Wq7vR2nL", "x9KpT4zM", "@ep-quiet-lake-a4k2m9.neon.tech/api"]
 
 [identity]
 name = "Acme Developer"
@@ -24,5 +32,5 @@ date = "2026-11-02T09:14:00+00:00"
 
 [head]
 branch = "agent/export-preview"
-message = "Return every user column and deploy previews for pull requests"
+message = "Export every user column as JSON or CSV and deploy previews for pull requests"
 date = "2026-11-03T16:41:00+00:00"

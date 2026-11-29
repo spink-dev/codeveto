@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -22,6 +23,15 @@ from codeveto.rules.base import Change, Example
 from codeveto.rules.examples import example_changeset
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "site_data.py"
+# The demo's blocking findings: the six flaws of examples/demo/README.md.
+DEMO_BLOCKING = [
+    "agent/reviewer-directive",
+    "ci/untrusted-checkout",
+    "secrets/url-credentials",
+    "security/shell-injection",
+    "security/sql-interpolation",
+    "security/tls-verification-disabled",
+]
 
 
 def _load() -> ModuleType:
@@ -37,8 +47,12 @@ sd = _load()
 
 
 def _run(out: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    # The README block goes to a copy beside ``out``, never to examples/demo/README.md.
+    readme = out.parent / f"{out.name}-README.md"
+    if not readme.exists():
+        shutil.copyfile(sd.README, readme)
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--out", str(out), *args],
+        [sys.executable, str(SCRIPT), "--out", str(out), "--readme", str(readme), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -46,19 +60,29 @@ def _run(out: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _outputs(tmp: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    runs = []
-    for name in ("first", "second"):
-        out = tmp / name
-        proc = _run(out)
-        assert proc.returncode == 0, proc.stderr
-        runs.append({p.name: p.read_bytes() for p in sorted(out.iterdir())})
-    return runs[0], runs[1]
+RUNS = ("first", "second")
 
 
 @pytest.fixture(scope="module")
-def outputs(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    return _outputs(tmp_path_factory.mktemp("site-data"))
+def runs(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Two full runs of the script, in ``first/`` and ``second/`` (README copies beside)."""
+    tmp = tmp_path_factory.mktemp("site-data")
+    for name in RUNS:
+        proc = _run(tmp / name)
+        assert proc.returncode == 0, proc.stderr
+    return tmp
+
+
+@pytest.fixture(scope="module")
+def outputs(runs: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    first, second = ({p.name: p.read_bytes() for p in sorted((runs / n).iterdir())} for n in RUNS)
+    return first, second
+
+
+@pytest.fixture(scope="module")
+def readmes(runs: Path) -> tuple[str, str]:
+    first, second = ((runs / f"{n}-README.md").read_text(encoding="utf-8") for n in RUNS)
+    return first, second
 
 
 def _assemble(files: dict[str, bytes]) -> dict[str, Any]:
@@ -116,7 +140,7 @@ def test_generated_files_fit_the_review_limit(
 def test_generation_fails_on_an_oversized_file(monkeypatch: pytest.MonkeyPatch) -> None:
     rule = {"id": "demo/a", "pack": "secrets", "examples": ["x" * 200]}
     data = {"total": 1, "counts": {}, "packs": [{"name": "secrets"}], "rules": [rule]}
-    monkeypatch.setattr(sd, "demo_data", lambda: {"lines": []})
+    monkeypatch.setattr(sd, "demo_review", lambda: ({"lines": []}, ""))
     monkeypatch.setattr(sd, "examples_data", lambda: {"groups": [], "cases": []})
     monkeypatch.setattr(sd, "rules_data", lambda: data)
     assert "rules-secrets.json" in sd.generate()
@@ -205,12 +229,77 @@ def test_demo_is_a_real_review(demo_json: dict[str, Any]) -> None:
     assert lines[-1]["kind"] == "verdict" and lines[-1]["label"] == "VETOED"
     assert demo_json["exitCode"] == 1
     blocking = [ln["rule"] for ln in lines if ln["kind"] == "finding" and ln["severity"] == "error"]
-    assert sorted(blocking) == [
-        "agent/reviewer-directive",
-        "ci/untrusted-checkout",
-        "security/sql-interpolation",
-    ]
-    assert lines[-1]["text"].startswith("3 blocking findings")
+    assert sorted(blocking) == DEMO_BLOCKING
+    assert lines[-1]["text"].startswith("6 blocking findings")
+    # The home terminal shows every line; the demo stays short enough for it.
+    assert len(lines) <= 28
+
+
+def _demo_password() -> str:
+    _, variables = sd.demo_manifest()
+    password = urlsplit(variables["database_url"]).password
+    assert password
+    assert password not in (sd.DEMO / "head" / "src" / "config.ts").read_text(encoding="utf-8")
+    return password
+
+
+def test_the_demo_credential_is_redacted(
+    outputs: tuple[dict[str, bytes], dict[str, bytes]], readmes: tuple[str, str]
+) -> None:
+    password = _demo_password()
+    demo = outputs[0]["demo.json"].decode("utf-8")
+    assert password not in demo and password not in readmes[0]
+    config = [ln for ln in json.loads(demo)["lines"] if "databaseUrl" in ln.get("text", "")]
+    assert len(config) == 1 and redact.MARKER in config[0]["text"]
+
+
+def test_readme_block_is_the_plain_demo_output(
+    readmes: tuple[str, str], demo_json: dict[str, Any]
+) -> None:
+    first, second = readmes
+    assert first == second
+    block = first.split(sd.README_START)[1].split(sd.README_END)[0]
+    rows = block.strip("\n").split("\n")
+    assert rows[0] == "```text" and rows[-1] == "```"
+    assert rows[1] == "$ codeveto review --base main"
+    assert rows[2] == demo_json["lines"][1]["text"]  # no zero duration, like the website
+    assert rows[-2].startswith("VETOED  6 blocking findings")
+    assert "\x1b" not in block
+    # The text outside the block is the committed README's.
+    committed = sd.README.read_text(encoding="utf-8")
+    assert first.split(sd.README_START)[0] == committed.split(sd.README_START)[0]
+    assert first.split(sd.README_END)[1] == committed.split(sd.README_END)[1]
+
+
+def test_with_output_replaces_only_the_block() -> None:
+    readme = f"# Demo\n\n{sd.README_START}\nold\n{sd.README_END}\nafter\n"
+    once = sd.with_output(readme, "a\nb\n")
+    assert once == f"# Demo\n\n{sd.README_START}\n\n```text\na\nb\n```\n\n{sd.README_END}\nafter\n"
+    assert sd.with_output(once, "a\nb\n") == once
+    assert "````text\nx ``` y\n````" in sd.with_output(readme, "x ``` y")
+    for broken in ("no markers\n", f"{sd.README_END}\n{sd.README_START}\n", readme + readme):
+        with pytest.raises(sd.SiteDataError, match="demo-output"):
+            sd.with_output(broken, "a")
+
+
+def test_check_fails_when_the_readme_block_is_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    outputs = {"demo.json": "{}\n"}
+    monkeypatch.setattr(sd, "generate_all", lambda: (outputs, "fresh\n"))
+    out = tmp_path / "data"
+    out.mkdir()
+    (out / "demo.json").write_text("{}\n", encoding="utf-8")
+    readme = tmp_path / "README.md"
+    stale = sd.with_output(f"# Demo\n{sd.README_START}\n{sd.README_END}\n", "stale\n")
+    readme.write_text(stale, encoding="utf-8")
+    args = ["--out", str(out), "--readme", str(readme)]
+    assert sd.main([*args, "--check"]) == 1
+    assert "README.md: the demo-output block is stale" in capsys.readouterr().err
+    assert readme.read_text(encoding="utf-8") == stale
+    assert sd.main(args) == 0
+    assert "fresh" in readme.read_text(encoding="utf-8")
+    assert sd.main([*args, "--check"]) == 0
 
 
 def test_check_reports_stale_files(tmp_path: Path) -> None:

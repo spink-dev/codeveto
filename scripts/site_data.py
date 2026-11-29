@@ -1,9 +1,12 @@
 """Generate the website's data from the real CLI (SPEC 12 "Data").
 
 Usage:
-    uv run python scripts/site_data.py [--check] [--out DIR]
+    uv run python scripts/site_data.py [--check] [--out DIR] [--readme FILE]
 
-Writes these files into ``site/src/data/`` (or ``--out DIR``):
+Writes these files into ``site/src/data/`` (or ``--out DIR``), and the demo's
+plain-text output between the ``<!-- demo-output:start -->`` and
+``<!-- demo-output:end -->`` markers of ``examples/demo/README.md`` (or
+``--readme FILE``):
 
 - ``demo.json``: the home page terminal (the ``TerminalDemo`` shape in
   ``site/src/data/home.ts``). The demo repository in ``examples/demo/`` is
@@ -12,8 +15,12 @@ Writes these files into ``site/src/data/`` (or ``--out DIR``):
   command runs as ``python -m codeveto`` twice: ``--format json`` and
   ``--format text --color never``, with ``PYTHONIOENCODING=utf-8``, a fixed
   ``COLUMNS``, ``CODEVETO_DETERMINISTIC=1`` and an isolated home directory and
-  Git config. The terminal lines are parsed from the text output and checked
-  against the JSON report.
+  Git config. ``{{name}}`` template values from the manifest's ``[vars]`` are
+  filled in first, as for the example cases below. The terminal lines are
+  parsed from the text output and checked against the JSON report. The output
+  is redacted like the examples' (every secret the engine finds in the demo,
+  and every token shape), and generation fails if a template value still
+  shows.
 - ``examples.json``: the example pull requests of the examples page and the
   home page: the groups (in page order) and the cases (by ``order``). Each case
   repository in ``tests/corpus/site-examples/<slug>/`` (``manifest.toml``,
@@ -46,10 +53,10 @@ makes the review incomplete. Generation fails when any generated file exceeds
 three quarters of that limit, so growth fails ``--check`` in CI instead.
 
 ``--check`` regenerates every file in memory and exits 1 with a diff summary
-when a committed file differs, or when a ``rules-*.json`` file in the target
-directory is no longer generated (a removed pack). Writing deletes such
-orphans, and only ``rules-*.json`` files in the target directory. Two runs
-produce byte-identical files.
+when a committed file (the README block included) differs, or when a
+``rules-*.json`` file in the target directory is no longer generated (a
+removed pack). Writing deletes such orphans, and only ``rules-*.json`` files
+in the target directory. Two runs produce byte-identical files.
 Standard library only (plus the ``codeveto`` package from ``src/``).
 """
 
@@ -87,6 +94,9 @@ from codeveto.rules.base import Change, Example, Registry, Severity  # noqa: E40
 from codeveto.rules.examples import example_changeset, load_examples  # noqa: E402
 
 DEMO = ROOT / "examples" / "demo"
+README = DEMO / "README.md"
+README_START = "<!-- demo-output:start -->"
+README_END = "<!-- demo-output:end -->"
 CASES = ROOT / "tests" / "corpus" / "site-examples"
 DATA = ROOT / "site" / "src" / "data"
 COLUMNS = "100"
@@ -362,6 +372,30 @@ def build_demo_repo(
     _commit(repo, env, manifest, "head")
 
 
+def build_in(
+    tmp: Path,
+    manifest: Mapping[str, Any],
+    source: Path = DEMO,
+    variables: Mapping[str, str] | None = None,
+) -> tuple[Path, dict[str, str]]:
+    """Build ``source``'s repository in ``tmp/api``, with an isolated home in ``tmp/home``.
+
+    Returns the repository and the isolated environment to run Git and the CLI in.
+    """
+    home = tmp / "home"
+    home.mkdir()
+    env = _isolated_env(home)
+    repo = tmp / "api"
+    build_demo_repo(repo, env, manifest, source, variables)
+    return repo, env
+
+
+def demo_manifest() -> tuple[dict[str, Any], dict[str, str]]:
+    """The demo's ``manifest.toml`` and its template values (``[vars]``)."""
+    manifest = tomllib.loads((DEMO / "manifest.toml").read_text(encoding="utf-8"))
+    return manifest, _case_vars(manifest, "demo")
+
+
 def run_cli(repo: Path, env: Mapping[str, str], args: Sequence[str]) -> tuple[int, str]:
     """Run ``python -m codeveto <args>`` in ``repo``; returns the exit code and stdout."""
     cli_env = {
@@ -458,11 +492,7 @@ def review_repo(
     if argv[:2] != ["codeveto", "review"]:
         raise SiteDataError(f"the {what} command must start with 'codeveto review'")
     with tempfile.TemporaryDirectory(prefix="codeveto-site-") as tmp:
-        home = Path(tmp) / "home"
-        home.mkdir()
-        env = _isolated_env(home)
-        repo = Path(tmp) / "api"
-        build_demo_repo(repo, env, manifest, source, variables)
+        repo, env = build_in(Path(tmp), manifest, source, variables)
         code_json, out_json = run_cli(repo, env, [*argv[1:], "--format", "json"])
         code_text, out_text = run_cli(
             repo, env, [*argv[1:], "--format", "text", "--color", "never"]
@@ -478,16 +508,49 @@ def review_repo(
     return report, out_text
 
 
-def demo_data() -> dict[str, Any]:
-    """``demo.json``: the terminal demo from a real review of ``examples/demo``."""
-    manifest = tomllib.loads((DEMO / "manifest.toml").read_text(encoding="utf-8"))
-    report, out_text = review_repo(manifest, DEMO, "demo")
-    return {
+def demo_review() -> tuple[dict[str, Any], str]:
+    """``demo.json`` and the README block's text, from a real review of ``examples/demo``."""
+    manifest, variables = demo_manifest()
+    report, out_text = review_repo(manifest, DEMO, "demo", variables)
+    hits = tuple((f["path"], f["line"], f["side"] or "new") for f in report["findings"])
+    example = Example(kind="bad", files=case_changes(DEMO, variables), expect=hits)
+    secrets = example_secrets(rules.load_rules(), [example])
+    # The CLI already redacts what it reports; this hides every secret of the
+    # demo and every token shape on top, as for the example cases.
+    out_text = _redact_output(out_text, secrets)
+    shown = [name for name, value in variables.items() if value in out_text]
+    if shown:
+        raise SiteDataError(f"the demo output shows template values: {shown}")
+    data = {
         "label": manifest["label"],
         "cwd": manifest["cwd"],
         "exitCode": report["exit_code"],
         "lines": terminal_lines(manifest["command"], out_text, report),
     }
+    # Deterministic runs report a zero duration; the README leaves it out, like the website.
+    first, rest = out_text.split("\n", 1)
+    text = f"$ {manifest['command']}\n{_ZERO_DURATION.sub('', first)}\n{rest}"
+    return data, text
+
+
+def demo_data() -> dict[str, Any]:
+    """``demo.json``: the terminal demo from a real review of ``examples/demo``."""
+    return demo_review()[0]
+
+
+def with_output(readme: str, output: str, where: str = "README.md") -> str:
+    """``readme`` with ``output`` as a plain-text block between the demo-output markers."""
+    if readme.count(README_START) != 1 or readme.count(README_END) != 1:
+        raise SiteDataError(f"{where} needs one {README_START} and one {README_END} marker")
+    head, rest = readme.split(README_START)
+    if README_END in head:
+        raise SiteDataError(f"{where}: {README_END} comes before {README_START}")
+    _, tail = rest.split(README_END)
+    fence = "```"
+    while fence in output:
+        fence += "`"
+    block = f"\n\n{fence}text\n{output.rstrip(chr(10))}\n{fence}\n\n"
+    return f"{head}{README_START}{block}{README_END}{tail}"
 
 
 # --- rules.json and rules-<pack>.json ---------------------------------------------
@@ -858,12 +921,18 @@ def check_sizes(outputs: Mapping[str, str]) -> None:
             )
 
 
-def generate() -> dict[str, str]:
-    """File name to content for every generated file."""
-    outputs = {"demo.json": dump(demo_data()), "examples.json": dump(examples_data())}
+def generate_all() -> tuple[dict[str, str], str]:
+    """File name to content for every data file, and the README block's text."""
+    demo, text = demo_review()
+    outputs = {"demo.json": dump(demo), "examples.json": dump(examples_data())}
     outputs.update({name: dump(data) for name, data in split_rules(rules_data()).items()})
     check_sizes(outputs)
-    return outputs
+    return outputs, text
+
+
+def generate() -> dict[str, str]:
+    """File name to content for every generated data file."""
+    return generate_all()[0]
 
 
 def orphans(outputs: Mapping[str, str], target: Path) -> list[str]:
@@ -914,14 +983,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--out", type=Path, default=DATA, help="output directory (default: site/src/data)"
     )
+    parser.add_argument(
+        "--readme",
+        type=Path,
+        default=README,
+        help="file with the demo-output markers (default: examples/demo/README.md)",
+    )
     args = parser.parse_args(argv)
     try:
-        outputs = generate()
+        outputs, text = generate_all()
+        current = args.readme.read_text(encoding="utf-8") if args.readme.is_file() else ""
+        readme = with_output(current, text, args.readme.name)
     except SiteDataError as exc:
         print(f"site_data: {exc}", file=sys.stderr)
         return 1
     if args.check:
         problems = check(outputs, args.out)
+        if current != readme:
+            problems.append(f"{args.readme.name}: the demo-output block is stale")
         for problem in problems:
             print(problem, file=sys.stderr)
         if problems:
@@ -936,6 +1015,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name, content in outputs.items():
         (args.out / name).write_bytes(content.encode("utf-8"))
     print(f"site_data: wrote {', '.join(sorted(outputs))} to {args.out}")
+    if current != readme:
+        args.readme.write_bytes(readme.encode("utf-8"))
+        print(f"site_data: wrote the demo output to {args.readme}")
     if stale:
         print(f"site_data: deleted {', '.join(stale)}")
     return 0
