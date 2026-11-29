@@ -33,13 +33,25 @@ const breakdown = (c: typeof counts) =>
       <code>codeveto explain RULE_ID</code> shows one rule in the terminal.
     </p>
 
-    <nav class="packs-nav" aria-label="Rule packs">
+    {/* Links to each pack without script; RuleFilter turns them into toggles that show only the chosen packs. */}
+    <nav class="packs-nav" aria-label="Rule packs" data-pack-nav>
       <ul>
+        <li data-pack-all>
+          <a class="chip" href="#rules">
+            <svg class="check" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 6.25l2.25 2.25 4.75-5"></path>
+            </svg>
+            All <span class="n">{total}</span>
+          </a>
+        </li>
         {
           packs.map((pack) => (
             <li data-pack-link={pack.name}>
-              <a href={`#${pack.name}`}>
-                {pack.title} <span class="n">{pack.total}</span>
+              <a class="chip" href={`#${pack.name}`}>
+                <svg class="check" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 6.25l2.25 2.25 4.75-5" />
+                </svg>
+                {pack.title} <span class="n" data-pack-count>{pack.total}</span>
               </a>
             </li>
           ))
@@ -53,7 +65,7 @@ const breakdown = (c: typeof counts) =>
       <button type="button" class="clear" data-filter-clear>Clear the filter</button>
     </div>
 
-    <div data-rules>
+    <div id="rules" data-rules>
       {
         packs.map((pack) => (
           <section class="pack" id={pack.name} aria-labelledby={`${pack.name}-title`} data-pack>
@@ -105,34 +117,71 @@ const breakdown = (c: typeof counts) =>
   .packs-nav ul {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 24px;
+    gap: 8px;
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
-  .packs-nav a {
+  /* Links without script; toggle buttons (aria-pressed) once RuleFilter has run. */
+  .chip {
     display: inline-flex;
+    align-items: center;
     gap: 6px;
-    align-items: baseline;
-    padding: 6px 0;
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-pill);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
     font-size: 0.9375rem;
-    color: var(--ink);
-    text-decoration: underline;
-    text-decoration-color: transparent;
-    text-underline-offset: 3px;
-    transition: text-decoration-color var(--duration-hover) ease;
+    line-height: 1.2;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease,
+      background-color var(--duration-hover) ease;
+  }
+
+  @media (pointer: coarse) {
+    .chip {
+      min-height: 44px;
+    }
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .packs-nav a:hover {
-      text-decoration-color: currentColor;
+    .chip:hover {
+      color: var(--ink);
+      border-color: var(--ink-3);
     }
+  }
+
+  .chip[aria-pressed='true'] {
+    background: var(--bg-2);
+    border-color: var(--ink);
+    color: var(--ink);
+  }
+
+  /* The check mark is the non-colour cue for a chosen pack. */
+  .check {
+    display: none;
+    flex: none;
+  }
+
+  .chip[aria-pressed='true'] .check {
+    display: block;
   }
 
   .packs-nav .n {
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* No rule of this pack matches the text or severity filter. */
+  .chip[data-empty] {
+    color: var(--ink-3);
   }
 
   .filter-empty {

@@ -44,45 +44,130 @@ const { total, counts } = Astro.props;
     const total = Number(root.dataset.total);
     const rules = [...document.querySelectorAll<HTMLElement>('[data-rules] .rule')].map((el) => ({
       el,
+      pack: el.closest<HTMLElement>('[data-pack]')?.id ?? '',
       severity: el.dataset.severity ?? '',
       haystack: [...el.querySelectorAll('[data-filter-text]')].map((n) => n.textContent ?? '').join(' ').toLowerCase(),
     }));
     const packs = [...document.querySelectorAll<HTMLElement>('[data-pack]')];
+    const packIds = new Set(packs.map((pack) => pack.id));
     const empty = document.querySelector<HTMLElement>('[data-filter-empty]');
     const plural = new Intl.PluralRules('en');
+
+    /** Packs the reader chose; empty means every pack. */
+    const selected = new Set<string>();
+
+    // Turn the pack links into toggle buttons: choosing packs shows only those packs
+    // instead of jumping down the page. `pack` is null for the "All" chip.
+    const nav = document.querySelector<HTMLElement>('[data-pack-nav]');
+    const chips: { pack: string | null; button: HTMLButtonElement; count: HTMLElement | null }[] = [];
+    for (const item of nav?.querySelectorAll<HTMLElement>('[data-pack-all], [data-pack-link]') ?? []) {
+      const link = item.querySelector('a');
+      if (!link) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      // Keep the class and Astro's scoping attributes, so the chip styles still apply.
+      for (const attr of link.attributes) if (attr.name !== 'href') button.setAttribute(attr.name, attr.value);
+      button.append(...link.childNodes);
+      button.setAttribute('aria-pressed', 'false');
+      link.replaceWith(button);
+      const pack = item.dataset.packLink ?? null;
+      chips.push({ pack, button, count: button.querySelector<HTMLElement>('[data-pack-count]') });
+      button.addEventListener('click', (event) => {
+        if (pack === null) selected.clear();
+        else if (selected.has(pack)) selected.delete(pack);
+        else selected.add(pack);
+        apply(event);
+      });
+    }
+    if (nav) {
+      nav.setAttribute('role', 'group');
+      nav.setAttribute('aria-label', 'Show rule packs');
+    }
+
+    /** Keep the chosen packs in the address (?packs=a,b) so the view can be shared. */
+    const writeUrl = () => {
+      const url = new URL(location.href);
+      if (selected.size > 0) url.searchParams.set('packs', [...selected].join(','));
+      else url.searchParams.delete('packs');
+      // A pack fragment (#secrets) would choose that pack again on reload.
+      if (packIds.has(decodeURIComponent(url.hash.slice(1)))) url.hash = '';
+      if (url.href !== location.href) history.replaceState(history.state, '', url);
+    };
 
     const apply = (event?: Event) => {
       const terms = text.value.toLowerCase().split(/\s+/).filter(Boolean);
       const level = severity.value;
+      const perPack = new Map<string, number>();
       let shown = 0;
       for (const rule of rules) {
-        const match = (!level || rule.severity === level) && terms.every((t) => rule.haystack.includes(t));
+        const matchesText = (!level || rule.severity === level) && terms.every((t) => rule.haystack.includes(t));
+        if (matchesText) perPack.set(rule.pack, (perPack.get(rule.pack) ?? 0) + 1);
+        const match = matchesText && (selected.size === 0 || selected.has(rule.pack));
         rule.el.hidden = !match;
         if (match) shown += 1;
       }
-      for (const pack of packs) {
-        pack.hidden = !pack.querySelector('.rule:not([hidden])');
-        // The pack's entry in the pack navigation follows its section.
-        const link = document.querySelector<HTMLElement>(`[data-pack-link="${pack.id}"]`);
-        if (link) link.hidden = pack.hidden;
+      for (const pack of packs) pack.hidden = !pack.querySelector('.rule:not([hidden])');
+      for (const chip of chips) {
+        const pressed = chip.pack === null ? selected.size === 0 : selected.has(chip.pack);
+        chip.button.setAttribute('aria-pressed', String(pressed));
+        if (chip.pack === null) continue;
+        // The count follows the text and severity filter, so a chip shows what choosing it would add.
+        const matches = perPack.get(chip.pack) ?? 0;
+        if (chip.count) chip.count.textContent = String(matches);
+        chip.button.toggleAttribute('data-empty', matches === 0);
       }
       if (empty) empty.hidden = shown > 0;
-      const filtered = terms.length > 0 || level !== '';
+      if (event) writeUrl();
+      const filtered = terms.length > 0 || level !== '' || selected.size > 0;
       const noun = plural.select(total) === 'one' ? 'rule' : 'rules';
       // Silent on load; after the reader changes the filter, a cleared filter is announced too.
       status.textContent = filtered ? `${shown} of ${total} ${noun} shown` : event ? `All ${total} ${noun} shown` : '';
     };
 
-    text.addEventListener('input', apply);
-    severity.addEventListener('change', apply);
-    document.querySelector('[data-filter-clear]')?.addEventListener('click', (event) => {
+    const clearAll = () => {
       text.value = '';
       severity.value = '';
+      selected.clear();
+    };
+
+    /**
+     * Follow the address fragment: a pack ID (#secrets, as linked from the home page) shows
+     * just that pack; a rule ID that the current filter hides clears the filter, so the
+     * linked rule is never left invisible.
+     */
+    const followHash = (event?: Event) => {
+      const id = decodeURIComponent(location.hash.slice(1));
+      if (!id) return;
+      if (packIds.has(id)) {
+        selected.clear();
+        selected.add(id);
+        apply(event);
+        document.getElementById(id)?.scrollIntoView();
+        return;
+      }
+      const target = document.getElementById(id);
+      if (target && target.closest('[data-rules] [hidden]')) {
+        clearAll();
+        apply(event);
+        target.scrollIntoView();
+      }
+    };
+
+    text.addEventListener('input', apply);
+    severity.addEventListener('change', apply);
+    addEventListener('hashchange', followHash);
+    document.querySelector('[data-filter-clear]')?.addEventListener('click', (event) => {
+      clearAll();
       apply(event);
       text.focus();
     });
-    // Values typed (or restored by the browser) before this script ran.
+
+    // Packs from the address, then values typed (or restored by the browser) before this script ran.
+    for (const pack of new URL(location.href).searchParams.get('packs')?.split(',') ?? []) {
+      if (packIds.has(pack)) selected.add(pack);
+    }
     apply();
+    followHash();
   }
 </script>
 

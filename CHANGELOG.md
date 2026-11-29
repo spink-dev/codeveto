@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The README is shorter and easier to scan, with the detail on the website.
 - The agent skill is self-contained: it has the agent record a trust anchor before its first edit, and its references cover the output, every rule family, configuration, setup and the AI pass.
+- Rules page: the pack chips now show only the chosen packs (one or several, combined with the text and severity filter) instead of jumping down the page; the choice is kept in the address as `?packs=`.
 - Website: hover highlights keep space around their content; docs tables stack into label and value rows on phones and get the full column on desktop; the docs contents column appears from 1360px.
 - The demo pull request, also the website's home terminal, has six flaws instead of three: a shell injection, disabled TLS verification and a hard-coded database password join the unsafe workflow, the reviewer directive and the SQL injection.
 
