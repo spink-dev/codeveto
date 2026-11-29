@@ -2555,6 +2555,34 @@ _AGENT_WORD = re.compile(
     re.IGNORECASE,
 )
 _CONTINUED = re.compile(r"(?:\\|`|\^)[ \t]*$")
+# Flags written in two parts, as above, so this file does not hold them whole.
+_FLAG_GATE = re.compile(
+    "|".join(
+        (
+            r"--dangerously",
+            r"--permission-mode",
+            r"--approval-mode",
+            r"--yes" r"-always",
+            r"--trust" r"-all-tools",
+            r"--skip" r"-permissions-unsafe",
+            r"--yo" r"lo",
+            r"--allow-all",
+            r"--allowed",
+            r"danger-full",
+            r"gemini",
+            r"qwen",
+            r"cursor-agent",
+        )
+    )
+)
+"""A literal every report of :func:`_approval_flags` needs in its line: each flag's own
+text, or the command (gemini, qwen, cursor-agent) or setting (danger-full-access) its
+short form needs beside it."""
+
+
+def _may_flag(text: str) -> bool:
+    """Prefilter of the flag scan: could ``text`` (a file or a line) hold a flag?"""
+    return _FLAG_GATE.search(text) is not None
 
 
 def _approval_flags(line: str) -> Iterator[tuple[int, str]]:
@@ -2706,6 +2734,8 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
         return
     if "--" not in text and "-a" not in text and "-y" not in text:
         return
+    if not _may_flag(text):
+        return
     starts, ranges = _comment_ranges(ctx)
     if ctx.file_class == "test":
         literals = sorted((s.start, s.end) for s in ctx.strings())
@@ -2714,7 +2744,7 @@ def auto_approve_enabled(ctx: FileContext) -> Iterator[Hit]:
         literals, literal_starts = [], []
     index = ctx.line_index
     for number, window in ctx.changed_lines():
-        if "-" not in window:
+        if "-" not in window or not _may_flag(window):
             continue
         base = index.line_start(number) + window.offset
         for col, what in _approval_flags(window):

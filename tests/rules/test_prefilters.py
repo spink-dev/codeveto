@@ -19,7 +19,7 @@ import pytest
 from codeveto import languages
 from codeveto.engine import DefaultPolicy, review
 from codeveto.model import Changeset, FileChange
-from codeveto.rules import load_rules, pack_names, secrets, security
+from codeveto.rules import agent, load_rules, pack_names, secrets, security
 from codeveto.rules.base import Example, FileContext, Registry, bad
 from codeveto.rules.examples import example_changeset, load_examples
 
@@ -61,6 +61,7 @@ PREFILTERS: list[tuple[Any, str, tuple[str, ...]]] = [
         ("secrets/private-key", "secrets/url-credentials", "secrets/generic-assignment"),
     ),
     (secrets, "_holds", ("secrets/private-key",)),
+    (agent, "_may_flag", ("agent/auto-approve-enabled",)),
 ]
 """(module, prefilter, rules it gates): each prefilter answers ``True`` to let a file
 (or a line) through."""
