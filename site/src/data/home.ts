@@ -265,12 +265,15 @@ export const whereSection = {
     {
       value: 'agent-harness',
       title: 'Agent harness',
-      description: 'MCP server and exit codes',
+      description: 'MCP server, agent skill and exit codes',
       bar: { left: '~/acme/api', right: 'MCP' },
       lines: highlightShell(
         [
           '# MCP server over stdio; repository and revisions are fixed at launch',
           'codeveto mcp --repo . --base origin/main',
+          '',
+          '# Teach your coding agent the review loop',
+          'npx skills add spink-dev/codeveto',
           '',
           '# Compact findings for Claude Code or Codex hooks',
           'codeveto review --staged --format agent',
