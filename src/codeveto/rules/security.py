@@ -133,6 +133,7 @@ class _File:
         self._comments = ctx.comments()
         self._comment_starts = [c.start for c in self._comments]
         self._views: dict[int, _View] = {}
+        self._lowered: dict[str, str] = {}
         self.incomplete = False
 
     # Changed lines.
@@ -178,6 +179,14 @@ class _File:
         view = _View(stmt, stmt.masked, text, tuple(top))
         self._views[stmt.start] = view
         return view
+
+    def lowered(self, view: str) -> str:
+        """The masked code (``view`` ``code``) or the text, lower-cased (kept for this call)."""
+        low = self._lowered.get(view)
+        if low is None:
+            low = (self.ctx.masked_code if view == "code" else self.source).lower()
+            self._lowered[view] = low
+        return low
 
     def interps(self, span: StringSpan) -> list[tuple[int, int]]:
         """``(start, end)`` of each interpolated value in ``span``.
@@ -1246,26 +1255,30 @@ class _PyFacts:
         words = self.words
         return any(n in words for n in needles)
 
-    def mentions_folded(self, *needles: str) -> bool:
-        """:meth:`mentions` ignoring case as ``re.I`` does (``needles`` in lower case)."""
-        lowered = _fold(self.words)
-        return any(n in lowered for n in needles)
+    def mentions_any_case(self, *needles: str) -> bool:
+        """:meth:`mentions` in any case, as ``re.I`` compares letters."""
+        return _holds_any_case(self.words, needles)
 
 
-_RE_I_FOLD = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
-_RE_I_SPECIAL = re.compile("[\u0130\u0131\u017f\u212a]")
+@lru_cache(maxsize=256)
+def _any_case(needles: tuple[str, ...]) -> re.Pattern[str]:
+    """A regex for "holds one of ``needles`` in any case" (``re.I``)."""
+    return re.compile("|".join(map(re.escape, needles)), re.IGNORECASE)
 
 
-def _fold(text: str) -> str:
-    """``text`` lower-cased so that it holds every ASCII word ``re.I`` finds in it.
+def _holds_any_case(
+    text: str, needles: tuple[str, ...], lowered: Callable[[], str] | None = None
+) -> bool:
+    """Does ``text`` hold one of ``needles`` in any case, as ``re.I`` compares letters?
 
-    The four non-ASCII letters ``re.I`` matches to ASCII ones (U+0130 and
-    U+0131 to i, U+017F to s, the Kelvin sign U+212A to k) become those
-    first; no other character lower-cases to ASCII.
+    In ASCII text ``re.I`` matches an ASCII letter to its two cases only, so
+    the lower-cased text (``lowered()`` when given) is searched; otherwise
+    the needles are searched with ``re.I``.
     """
-    if not text.isascii() and _RE_I_SPECIAL.search(text):
-        text = text.translate(_RE_I_FOLD)
-    return text.lower()
+    if text.isascii() and all(n.isascii() for n in needles):
+        low = text.lower() if lowered is None else lowered()
+        return any(n.lower() in low for n in needles)
+    return _any_case(needles).search(text) is not None
 
 
 def _py_reparse_lone_cr(source: str) -> ast.Module | None:
@@ -1883,27 +1896,28 @@ _Needles = frozenset[str]
 
 
 @lru_cache(maxsize=4096)
-def _literals(pattern: re.Pattern[str]) -> tuple[tuple[str, ...], bool] | None:
-    """Strings one of which every match of ``pattern`` holds, and whether they compare
-    folded (:func:`_fold`, for ``re.I``); ``None`` when the pattern names none.
+def _literals(pattern: re.Pattern[str]) -> tuple[tuple[str, ...], re.Pattern[str] | None] | None:
+    """Strings one of which every match of ``pattern`` holds; ``None`` when it names none.
 
     Read from the parsed pattern: a run of literal characters in a sequence is
     in every match, so is what a group or a repeat of at least one holds, and
     an alternation needs what one of its branches needs. Everything else
     (classes, lookarounds, anchors, backreferences) needs nothing; of several
-    candidates the most selective is kept. Under ``re.I`` only ASCII strings
-    count, since folding them is exact (:func:`_fold`).
+    candidates the most selective is kept. When ``re.I`` applies anywhere in
+    the pattern the strings are looked for with ``re.I`` too (the second
+    item, a regex of them), so they match where the pattern's own letters do.
     """
     try:
         tree = _sre_parse.parse(pattern.pattern, pattern.flags)
     except Exception:  # an unreadable pattern gets no prefilter
         return None
-    folded = bool(tree.state.flags & re.IGNORECASE) or _scoped_ignorecase(tree.data)
-    found = _required(tree.data, folded)
+    found = _required(tree.data)
     if not found:
         return None
-    needles = tuple(sorted(n.lower() if folded else n for n in found))
-    return needles, folded
+    needles = tuple(sorted(found))
+    if tree.state.flags & re.IGNORECASE or _scoped_ignorecase(tree.data):
+        return needles, re.compile("|".join(map(re.escape, needles)), re.IGNORECASE)
+    return needles, None
 
 
 def _scoped_ignorecase(items: list[tuple[object, object]]) -> bool:
@@ -1933,15 +1947,13 @@ def _sre_children(op: object, av: object) -> list[list[tuple[object, object]]]:
     return []
 
 
-def _required(items: list[tuple[object, object]], folded: bool) -> _Needles | None:
+def _required(items: list[tuple[object, object]]) -> _Needles | None:
     """What every match of the sequence ``items`` holds one of (see :func:`_literals`)."""
     best: _Needles | None = None
 
     def consider(found: _Needles | None) -> None:
         nonlocal best
-        if not found or (folded and not all(n.isascii() for n in found)):
-            return
-        if best is None or _selectivity(found) > _selectivity(best):
+        if found and (best is None or _selectivity(found) > _selectivity(best)):
             best = found
 
     run: list[str] = []
@@ -1953,16 +1965,16 @@ def _required(items: list[tuple[object, object]], folded: bool) -> _Needles | No
             consider(frozenset(("".join(run),)))
             run = []
         if op is _sre.SUBPATTERN:
-            consider(_required(av[3].data, folded))  # type: ignore[index]
+            consider(_required(av[3].data))  # type: ignore[index]
         elif op is _sre.ATOMIC_GROUP:
-            consider(_required(av.data, folded))  # type: ignore[attr-defined]
+            consider(_required(av.data))  # type: ignore[attr-defined]
         elif op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
             if av[0] >= 1:  # type: ignore[index, operator]
-                consider(_required(av[2].data, folded))  # type: ignore[index]
+                consider(_required(av[2].data))  # type: ignore[index]
         elif op is _sre.BRANCH:
             union: set[str] = set()
             for branch in av[1]:  # type: ignore[index]
-                need = _required(branch.data, folded)
+                need = _required(branch.data)
                 if not need:
                     union.clear()
                     break
@@ -1977,14 +1989,6 @@ def _selectivity(needles: _Needles) -> tuple[int, int]:
     return min(len(n) for n in needles), -len(needles)
 
 
-def _folded_source(ctx: FileContext) -> str:
-    return _fold(ctx.new_text or "")
-
-
-def _folded_masked(ctx: FileContext) -> str:
-    return _fold(ctx.masked_code)
-
-
 def _may_occur(f: _File, pattern: re.Pattern[str], view: str) -> bool:
     """Prefilter: could ``pattern`` match a statement of the file?
 
@@ -1994,12 +1998,11 @@ def _may_occur(f: _File, pattern: re.Pattern[str], view: str) -> bool:
     found = _literals(pattern)
     if found is None:
         return True
-    needles, folded = found
-    if view == "code":
-        text = f.ctx.memo(_folded_masked) if folded else f.ctx.masked_code
-    else:
-        text = f.ctx.memo(_folded_source) if folded else f.source
-    return any(n in text for n in needles)
+    needles, ignorecase = found
+    text = f.ctx.masked_code if view == "code" else f.source
+    if ignorecase is None:
+        return any(n in text for n in needles)
+    return _holds_any_case(text, needles, lambda: f.lowered(view))
 
 
 class _AnyOf:
@@ -5916,7 +5919,7 @@ _JWT_PY_NEEDLES = ("jwt", "jws", "jose")
 
 
 def _jwt_py_may_hit(f: _File) -> bool:
-    return _py_facts(f).mentions_folded(*_JWT_PY_NEEDLES)
+    return _py_facts(f).mentions_any_case(*_JWT_PY_NEEDLES)
 
 
 def _jwt_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
@@ -9297,7 +9300,7 @@ _SSH_NOCHECK_OPTIONS = ("stricthostkeychecking", "userknownhostsfile")
 
 def _hostkey_py_may_hit(f: _File) -> bool:
     facts = _py_facts(f)
-    return facts.mentions(*_HOSTKEY_PY_NEEDLES) or facts.mentions_folded(*_SSH_NOCHECK_OPTIONS)
+    return facts.mentions(*_HOSTKEY_PY_NEEDLES) or facts.mentions_any_case(*_SSH_NOCHECK_OPTIONS)
 
 
 def _hostkey_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
@@ -9392,8 +9395,7 @@ _HOSTKEY_PATS = (
 def _hostkey_strings_may_hit(f: _File) -> bool:
     """Prefilter of :func:`_hostkey_strings`: a string's content is a slice of the source
     (interpolations blanked), so an ``_SSH_NOCHECK`` match needs its option name there."""
-    lowered = _fold(f.source)
-    return any(n in lowered for n in _SSH_NOCHECK_OPTIONS)
+    return _holds_any_case(f.source, _SSH_NOCHECK_OPTIONS)
 
 
 def _hostkey_strings(f: _File) -> Iterator[Hit]:

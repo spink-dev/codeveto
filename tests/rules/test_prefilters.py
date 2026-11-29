@@ -245,7 +245,7 @@ def test_python_words_hold_names_and_string_constants() -> None:
     assert "bytes" not in words
     assert facts.mentions("Aconc")
     assert not facts.mentions("strA concat")
-    assert facts.mentions_folded("straconcat")
+    assert facts.mentions_any_case("STRACONCAT")
 
 
 @pytest.mark.parametrize(
@@ -262,9 +262,9 @@ def test_python_words_hold_names_and_string_constants() -> None:
         (r"(?:xx|yy)z", 0, ("xx", "yy")),
         (r"a?b*", 0, None),
         (r"[ab]c|d", 0, ("c", "d")),
-        (r"StrictHostKeyChecking", re.I, ("stricthostkeychecking",)),
-        (r"(?i:Kelvin)x", 0, ("kelvin",)),
-        (r"(['\"])\1caf\u00e9", re.I, None),
+        (r"StrictHostKeyChecking", re.I, ("StrictHostKeyChecking",)),
+        (r"(?i:Kelvin)x", 0, ("Kelvin",)),
+        (r"(['\"])\1caf\u00e9", re.I, ("caf\u00e9",)),
         (r"(?=abc)def", 0, ("def",)),
         (r"x|(?!y)", 0, None),
     ],
@@ -321,22 +321,31 @@ def test_every_match_holds_one_of_its_literals() -> None:
     for pattern, found in patterns:
         if found is None:
             continue
-        needles, folded = found
+        needles, ignorecase = found
         for m in pattern.finditer(corpus):
             matched += 1
-            probe = security._fold(m.group()) if folded else m.group()
-            assert any(n in probe for n in needles), (pattern.pattern, needles, m.group())
+            text = m.group()
+            held = ignorecase.search(text) if ignorecase else any(n in text for n in needles)
+            assert held, (pattern.pattern, needles, text)
     assert matched > 1000
 
 
-def test_fold_keeps_every_ascii_word_re_i_finds() -> None:
-    text = "".join(chr(c) for c in range(0x80, 0x110000) if not 0xD800 <= c < 0xE000)
-    special = set(re.findall("[a-z]", text, re.I))
-    dotted_i, dotless_i, long_s, kelvin = (chr(c) for c in (0x130, 0x131, 0x17F, 0x212A))
-    assert special == {dotted_i, dotless_i, long_s, kelvin}
-    assert all(security._fold(c).isascii() for c in special)
-    assert {c for c in text if any(x.isascii() for x in c.lower())} <= special
+def test_any_case_literals_match_where_re_i_does() -> None:
+    """``re.I`` matches four non-ASCII letters to ASCII ones (U+0130 and U+0131 to i,
+    U+017F to s, the Kelvin sign to k): a prefilter that looks in any case finds them too."""
+    dotted_i, long_s, kelvin = (chr(c) for c in (0x130, 0x17F, 0x212A))
     option = f"{long_s}trictHo{long_s}t{kelvin}eyCheck{dotted_i}ng=no"
     tricky = f'cmd := []string{{"ssh", "-o", "{option}"}}'
     assert security._SSH_NOCHECK.search(tricky)
-    assert "stricthostkeychecking" in security._fold(tricky)
+    assert security._any_case(security._SSH_NOCHECK_OPTIONS).search(tricky)
+    assert "stricthostkeychecking" not in tricky.lower()
+    found = security._literals(re.compile("Strict" + "HostKeyChecking", re.I))
+    assert found is not None and found[1] is not None and found[1].search(tricky)
+
+
+def test_any_case_check_of_ascii_text_matches_re_i() -> None:
+    needles = ("stricthostkeychecking", "userknownhostsfile")
+    for text in ("ssh -o StrictHostKeyChecking=no", "UserKnownHostsFILE", "ssh -o Strict=no"):
+        assert security._holds_any_case(text, needles) == bool(
+            security._any_case(needles).search(text)
+        )
