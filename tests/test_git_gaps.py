@@ -5,6 +5,7 @@ file that keeps the review incomplete), never yield a silently shorter diff.
 
 from __future__ import annotations
 
+import stat
 import struct
 from pathlib import Path
 
@@ -314,7 +315,9 @@ def test_missing_blob_skips_the_file(git_repo: GitRepo) -> None:
     base = git_repo.commit_files({"a.py": "x = 1\n"}, "base")
     head = git_repo.commit_files({"a.py": "x = 2\n", "b.py": "ok = 1\n"}, "head")
     blob = git_repo.git("rev-parse", f"{head}:a.py")
-    (git_repo.git_dir / "objects" / blob[:2] / blob[2:]).unlink()
+    loose = git_repo.git_dir / "objects" / blob[:2] / blob[2:]
+    loose.chmod(stat.S_IWRITE | stat.S_IREAD)  # Git writes objects read-only; Windows refuses
+    loose.unlink()  # to delete a read-only file
     files = {f.path: f for f in read_range(git_repo.path, base, head).files}
     assert "skipped:missing-object" in files["a.py"].flags
     assert files["a.py"].new_text is None and files["a.py"].hunks == ()
