@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-29
+
+A hardening release: 28 new rules, the idioms a bypass probe of real CLIs found missing, and code the rules now read the way compilers do.
+
 ### Added
 
 - 28 rules from a vulnerable-pattern research pass (CWE Top 25, OWASP Top 10 2025, zizmor, Semgrep, CodeQL) and a bypass probe of 924 real-CLI variants:
@@ -30,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `security/xss-sink` follows a PHP variable echoed whole to the request input it is bound to.
 - Typed C and C++ declarations (`char *cmd = ...`, `std::string s = ...`) are bindings for the injection rules, and `s.c_str()` is followed to its value.
 - `security/world-writable` evidence for Perl `chmod` names the mode and the targets.
+- Large reviews run 40 to 52% faster: the security rules share one walk of each Python file's AST, and the security, secrets and agent rules skip files and lines that lack the literals their patterns need. Findings are unchanged.
 
 ### Fixed
 
