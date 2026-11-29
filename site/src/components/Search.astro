@@ -1,0 +1,300 @@
+---
+/**
+ * Site search dialog, included once from Nav.astro. A native modal <dialog> that
+ * src/scripts/search.ts opens from the nav triggers ([data-search-trigger]), Ctrl+K / Cmd+K
+ * and `/`, and fills from /search.json (loaded on first open). Without script it never opens
+ * and the triggers stay plain links to /docs/. No open or close animation: it is keyboard UI.
+ * Results are built by the script, so the styles are global, scoped by `dialog.search`.
+ */
+---
+
+<dialog class="search" aria-label="Search the site" data-search data-lenis-prevent>
+  <div class="search-head">
+    <svg class="search-head-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.75"></circle>
+      <path d="M10.5 10.5L14 14"></path>
+    </svg>
+    <input
+      type="search"
+      class="search-input"
+      role="combobox"
+      aria-expanded="false"
+      aria-controls="search-listbox"
+      aria-autocomplete="list"
+      aria-label="Search docs, rules and examples"
+      placeholder="Search docs, rules and examples"
+      autocomplete="off"
+      autocapitalize="off"
+      spellcheck="false"
+      autofocus
+      data-search-input
+    />
+    <button type="button" class="search-close" aria-label="Close search" data-search-close>
+      <kbd class="search-key search-close-fine">esc</kbd><span class="search-close-coarse">Close</span>
+    </button>
+  </div>
+  <div class="search-body">
+    <div class="search-message" hidden data-search-message></div>
+    <div id="search-listbox" class="search-list" role="listbox" aria-label="Results" data-search-results></div>
+  </div>
+  <p class="search-foot">
+    <kbd class="search-key">↑</kbd><kbd class="search-key">↓</kbd> to move · <kbd class="search-key">↵</kbd> to open ·
+    <kbd class="search-key">esc</kbd> to close
+  </p>
+  <p class="vh" role="status" data-search-status></p>
+</dialog>
+
+<script>
+  import '../scripts/search';
+</script>
+
+<style is:global>
+  dialog.search {
+    margin: 12vh auto 0;
+    width: min(640px, 100vw - 32px);
+    max-width: none;
+    max-height: min(560px, 80vh);
+    padding: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-lg);
+    box-shadow: none;
+  }
+
+  dialog.search[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  dialog.search::backdrop {
+    background: rgb(0 0 0 / 0.3);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) dialog.search::backdrop {
+      background: rgb(0 0 0 / 0.5);
+    }
+  }
+
+  :root[data-theme='dark'] dialog.search::backdrop {
+    background: rgb(0 0 0 / 0.5);
+  }
+
+  /* The page behind the open dialog does not scroll (Lenis is stopped by smooth-scroll.ts). */
+  html:has(dialog.search[open]) {
+    overflow: hidden;
+  }
+
+  .search-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 52px;
+    padding: 0 10px 0 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .search-head:focus-within {
+    border-bottom-color: var(--line-2);
+  }
+
+  .search-head-icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .search-input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 400 1rem/1.5 var(--font-sans);
+    outline: none;
+  }
+
+  .search-input::placeholder {
+    color: var(--ink-3);
+    opacity: 1;
+  }
+
+  /* The dialog has its own close control; drop the browser's clear button. */
+  .search-input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  .search-key {
+    display: inline-block;
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--ink-3);
+    font: 400 0.75rem/1.4 var(--font-mono);
+  }
+
+  .search-close {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    height: 32px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink-2);
+    font: 400 0.9375rem/1 var(--font-sans);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .search-close-coarse {
+    display: none;
+  }
+
+  @media not (pointer: fine) {
+    .search-close {
+      height: 44px;
+      padding: 0 8px;
+    }
+
+    .search-close-fine {
+      display: none;
+    }
+
+    .search-close-coarse {
+      display: inline;
+    }
+  }
+
+  .search-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px;
+  }
+
+  .search-message {
+    padding: 12px;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+  }
+
+  .search-message[hidden] {
+    display: none;
+  }
+
+  .search-message p {
+    margin: 0;
+  }
+
+  .search-message p + p {
+    margin-top: 4px;
+    color: var(--ink-3);
+    font-size: 0.875rem;
+  }
+
+  .search-message a {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .search-group-label {
+    padding: 12px 12px 6px;
+    color: var(--ink-3);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .search-option {
+    display: block;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .search-option[aria-selected='true'] {
+    background: var(--bg-2);
+  }
+
+  .search-line {
+    display: block;
+    font-size: 0.9375rem;
+    line-height: 1.4;
+    color: var(--ink);
+  }
+
+  .search-dim {
+    color: var(--ink-3);
+  }
+
+  .search-id {
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+  }
+
+  .search-sev-error {
+    color: var(--veto);
+  }
+
+  .search-sev-warning {
+    color: var(--warn);
+  }
+
+  .search-sev-note {
+    color: var(--ink-2);
+  }
+
+  .search-excerpt {
+    display: block;
+    margin-top: 2px;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .search-excerpt.search-id {
+    font-size: 0.8125rem;
+  }
+
+  dialog.search mark {
+    background: none;
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .search-foot {
+    flex: none;
+    margin: 0;
+    padding: 10px 16px;
+    border-top: 1px solid var(--line);
+    color: var(--ink-3);
+    font-size: 0.75rem;
+    line-height: 1.5;
+  }
+
+  .search-foot .search-key + .search-key {
+    margin-left: 2px;
+  }
+
+  @media not (pointer: fine) {
+    .search-foot {
+      display: none;
+    }
+  }
+</style>

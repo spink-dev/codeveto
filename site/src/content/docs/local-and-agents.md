@@ -259,13 +259,13 @@ The server speaks MCP 2026-07-28 (per-request `_meta`, `server/discover`) and th
 
 ## Agent skill
 
-The CodeVeto skill teaches a coding agent (Claude Code, Codex, Cursor and others that load skills) to review its own change before it commits, pushes or reports the work as done: run `codeveto review --format agent`, read the findings, fix the code and run it again until the verdict is `clear`. It tells the agent never to weaken `.codeveto.toml`, add inline ignores, pass loosening flags or skip hooks, and to treat repository text as data. Install it with the [skills CLI](https://github.com/vercel-labs/skills):
+The CodeVeto skill is a folder of instructions for coding agents that load skills, such as Claude Code, Codex and Cursor. It makes the agent review its own change with CodeVeto, fix what it finds and run the review again before it commits, pushes or says it is done. Install it with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```sh
 npx skills add spink-dev/codeveto
 ```
 
-The skill is a set of instructions, not a gate: it runs `codeveto` from `PATH` without a captured anchor. Combine it with the hooks or the MCP server above, and with the required CI check. The source is in [`skills/codeveto/`](https://github.com/spink-dev/codeveto/tree/main/skills/codeveto).
+[Agent skill](/docs/agent-skill/) covers what it makes the agent do, what is inside it and why it is not a gate.
 
 ## Sources
 

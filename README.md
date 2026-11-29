@@ -81,7 +81,7 @@ Output formats: `text`, `json`, `sarif`, `markdown`, `github` and `agent`.
 | Local Git hooks | `codeveto hook install --pre-commit` (or `--pre-push`) | [Git hooks](https://codeveto.x47.dev/docs/git-hooks/) |
 | GitHub Actions | `codeveto init github`, then make `codeveto / review` a required check | [CI](https://codeveto.x47.dev/docs/ci/) |
 | Forgejo | `codeveto init forgejo` | [Forgejo](https://codeveto.x47.dev/docs/ci/#forgejo) |
-| Coding agents | `npx skills add spink-dev/codeveto` installs the [agent skill](https://github.com/spink-dev/codeveto/tree/main/skills/codeveto); hooks for Claude Code and Codex; `codeveto mcp` runs an MCP server | [Agents](https://codeveto.x47.dev/docs/local-and-agents/) |
+| Coding agents | `npx skills add spink-dev/codeveto` installs the [agent skill](https://codeveto.x47.dev/docs/agent-skill/); hooks for Claude Code and Codex; `codeveto mcp` runs an MCP server | [Agents](https://codeveto.x47.dev/docs/local-and-agents/) |
 | Examples | Ready-to-copy configs, CI workflows, hooks and agent setups, and a runnable demo | [setups](https://github.com/spink-dev/codeveto/tree/main/examples/setups), [demo](https://github.com/spink-dev/codeveto/tree/main/examples/demo) |
 
 Local hooks and agent hooks can always be skipped. They catch problems early; CI is the

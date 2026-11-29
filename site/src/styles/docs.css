@@ -17,13 +17,13 @@
 
 .docs-main {
   min-width: 0;
-  max-width: 70ch;
+  max-width: 54rem;
 }
 
 @media (min-width: 800px) {
   .docs {
     display: grid;
-    grid-template-columns: 200px minmax(0, 1fr);
+    grid-template-columns: 216px minmax(0, 1fr);
     gap: 0 48px;
     align-items: start;
     padding-top: 56px;
@@ -40,13 +40,16 @@
     max-height: calc(100vh - 100px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-bottom: 24px;
+    /* The links' highlight bleeds 12 px left of their text: keep that bleed inside the
+       scroll box, which would otherwise clip it, and off the scrollbar on the right. */
+    margin-left: -12px;
+    padding: 0 4px 24px 12px;
   }
 }
 
-@media (min-width: 1180px) {
+@media (min-width: 1360px) {
   .docs {
-    grid-template-columns: 200px minmax(0, 1fr) 200px;
+    grid-template-columns: 216px minmax(0, 1fr) 200px;
   }
 
   .toc-inline {
@@ -77,8 +80,8 @@
 
 .docs-nav a {
   display: block;
-  padding: 6px 10px;
-  margin-left: -10px;
+  padding: 6px 12px;
+  margin-left: -12px;
   border-radius: var(--radius-sm);
   color: var(--ink-2);
   transition:
@@ -119,6 +122,7 @@
 }
 
 .toc-inline {
+  max-width: 70ch;
   margin: 0 0 40px;
 }
 
@@ -142,8 +146,11 @@
   padding: 0 16px 16px;
 }
 
+/* Text stays aligned with the summary and the section labels; the highlight bleeds
+   12 px on both sides and keeps 4 px off the disclosure's border. */
 .docs-menu .docs-nav a {
-  padding: 10px;
+  padding: 10px 12px;
+  margin-inline: -12px;
 }
 
 .toc-inline ol {
@@ -205,6 +212,7 @@
 }
 
 .docs-lead {
+  max-width: 70ch;
   margin: 0 0 40px;
   font-size: 1.125rem;
   line-height: 1.5;
@@ -221,6 +229,11 @@
 
 .prose > :first-child {
   margin-top: 0;
+}
+
+/* Running text keeps a 70ch measure; tables and code blocks use the whole column. */
+.prose :is(p, ul, ol, h2, h3, h4, blockquote, .callout, details) {
+  max-width: 70ch;
 }
 
 .prose p,
@@ -257,7 +270,6 @@
 
 .prose h2,
 .prose h3 {
-  max-width: none;
   scroll-margin-top: 84px;
 }
 
@@ -355,7 +367,11 @@
 
 /* Three or more columns get room to read and scroll sideways on narrow screens. */
 .prose table:has(th:nth-child(3)) {
-  min-width: 32rem;
+  min-width: 36rem;
+}
+
+.prose table:has(th:nth-child(4)) {
+  min-width: 44rem;
 }
 
 .prose th,
@@ -374,6 +390,99 @@
 
 .prose td:first-child code {
   white-space: nowrap;
+}
+
+/* `anywhere` would let the table shrink a column below its longest word. */
+.prose td code {
+  overflow-wrap: break-word;
+}
+
+/* Phones: each row stacks into a block, the first cell as its title and every other
+   cell as label (its column header, from data-label) then value. The header row stays
+   for screen readers; the ARIA roles from docs-markdown.ts keep the table semantics. */
+@media (max-width: 640px) {
+  .prose .table-wrap {
+    overflow-x: visible;
+  }
+
+  .prose table,
+  .prose thead,
+  .prose tbody,
+  .prose tr,
+  .prose th,
+  .prose td {
+    display: block;
+  }
+
+  .prose table,
+  .prose table:has(th:nth-child(3)) {
+    width: auto;
+    min-width: 0;
+  }
+
+  .prose thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .prose tr {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .prose td {
+    padding: 0;
+    border: 0;
+  }
+
+  .prose td:first-child {
+    font-weight: 500;
+  }
+
+  /* Code keeps to one line (no break at its hyphens) unless it is wider than the cell. */
+  .prose td code,
+  .prose td:first-child code {
+    display: inline-block;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+  }
+
+  /* In a value, code flows with the text so punctuation after it stays on its line. */
+  .prose td + td code {
+    display: inline;
+  }
+
+  .prose td + td {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    gap: 12px;
+    align-items: baseline;
+    margin-top: 4px;
+  }
+
+  .prose td + td::before {
+    content: attr(data-label);
+    color: var(--ink-3);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+
+  .prose .td-v {
+    min-width: 0;
+    text-align: left;
+  }
+
+  /* An empty cell has nothing to label. */
+  .prose td + td:has(> .td-v:empty) {
+    display: none;
+  }
 }
 
 /* Notes: a plain bordered box, no icon, no stripe. */

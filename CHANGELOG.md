@@ -11,11 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `examples/setups/`: ready-to-copy setups, each checked against the CLI by tests: a device-wide user config, a project `.codeveto.toml`, the GitHub and Forgejo workflows `codeveto init` writes, the Git hooks `codeveto hook install` writes, and the Claude Code and Codex hooks and MCP server config.
 - An agent skill, `skills/codeveto/`, installable with `npx skills add spink-dev/codeveto`: it teaches coding agents to review their own changes with CodeVeto before they commit, push or report done, and to fix the code instead of weakening the check.
+- Site search: Ctrl+K, Cmd+K or `/` opens a search over the docs sections, all rules and the examples, with keyboard navigation; phones get a navigation menu.
+- A docs page for the agent skill, `/docs/agent-skill/`.
 - `examples/demo/run.py` reviews the demo pull request in a temporary repository with one command; `examples/demo/README.md` explains each flaw and shows the real output, which CI keeps current.
 
 ### Changed
 
 - The README is shorter and easier to scan, with the detail on the website.
+- The agent skill is self-contained: it has the agent record a trust anchor before its first edit, and its references cover the output, every rule family, configuration, setup and the AI pass.
+- Website: hover highlights keep space around their content; docs tables stack into label and value rows on phones and get the full column on desktop; the docs contents column appears from 1360px.
 - The demo pull request, also the website's home terminal, has six flaws instead of three: a shell injection, disabled TLS verification and a hard-coded database password join the unsafe workflow, the reviewer directive and the SQL injection.
 
 ## [0.3.0] - 2026-11-29
