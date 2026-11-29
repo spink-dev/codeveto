@@ -18,9 +18,10 @@ Reported, in ``NAME.json`` and ``NAME.md`` under ``--out-dir``:
 - wall time per rule and per pack, calls, the most one rule spent in one
   review (the quantity the 10-second rule budget bounds) and in one call;
 - shared context time: the lazily built helpers rules share (statements,
-  string and comment spans, masked code, the Python AST, JSON and TOML
-  parses, embedded scripts) are built before each rule's timer starts, so a
-  rule's time is its own and does not depend on which rule asked first;
+  string and comment spans, masked code, the Python AST and the security
+  pack's one walk of it, JSON and TOML parses, embedded scripts) are built
+  before each rule's timer starts, so a rule's time is its own and does not
+  depend on which rule asked first;
   lexing and YAML reading already happen in the engine before any rule runs;
 - the slowest single rule calls (rule and path);
 - peak memory: the process's maximum resident set size from
@@ -63,6 +64,7 @@ import precision  # the sibling script, for the corpus readers
 from codeveto import __version__, engine
 from codeveto.model import Changeset, FileChange, FileKind, FileStatus, Hunk, git_lines
 from codeveto.rules import load_rules
+from codeveto.rules import security as _security
 from codeveto.rules.base import ChangeContext, FileContext, Registry, Rule
 
 try:
@@ -91,6 +93,11 @@ def _warm(ctx: FileContext) -> None:
     if language == "python":
         ctx.python_ast  # noqa: B018
         ctx.old_python_ast  # noqa: B018
+        # What every Python file's security rules read from the shared walk (the module
+        # values only the files past a prefilter need are left to them).
+        facts = ctx.memo(_security._py_facts_of)
+        for name in ("words", "imports", "stars", "alts", "scopes", "functions"):
+            getattr(facts, name)
     elif language in ("json", "jsonc"):
         ctx.json  # noqa: B018
         ctx.old_json  # noqa: B018

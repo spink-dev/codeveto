@@ -575,6 +575,26 @@ def test_file_context_attributes() -> None:
         ctx.path = "x"  # type: ignore[misc]
 
 
+def test_file_context_memo_builds_once_per_file_and_keeps_no_failure() -> None:
+    calls: list[str] = []
+
+    def lines(ctx: FileContext) -> int:
+        calls.append(ctx.path)
+        return len(ctx.lines)
+
+    def broken(ctx: FileContext) -> int:
+        calls.append("broken")
+        raise ValueError(ctx.path)
+
+    ctx, other = _ctx(None, "a\nb\n"), _ctx(None, "a\n", path="b.py")
+    assert ctx.memo(lines) == 2 and ctx.memo(lines) == 2 and other.memo(lines) == 1
+    assert calls == ["a.py", "b.py"]
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            ctx.memo(broken)
+    assert calls == ["a.py", "b.py", "broken", "broken"]
+
+
 def test_file_context_deletion_points() -> None:
     ctx = _ctx("a\nb\nc\nd\n", "a\nd\n")
     assert ctx.deletion_points == frozenset({1})

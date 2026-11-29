@@ -369,6 +369,22 @@ class FileContext:
         self._language = language
         self._file_class = file_class
         self._changeset = changeset
+        self._memo: dict[Callable[[FileContext], object], object] = {}
+
+    def memo(self, build: Callable[[FileContext], _T]) -> _T:
+        """``build(self)``, computed on first use and kept for this file's later calls.
+
+        For derived data several rules share (one AST walk, an import table):
+        ``build`` must be a pure function of the context, and callers must not
+        change what it returns. A ``build`` that raises (or is interrupted)
+        keeps nothing, so the next call builds again.
+        """
+        memo = self._memo
+        if build in memo:
+            return memo[build]  # type: ignore[return-value]
+        value = build(self)
+        memo[build] = value
+        return value
 
     # Plain attributes of the change.
 

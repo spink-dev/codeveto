@@ -44,8 +44,9 @@ import hashlib
 import itertools
 import re
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from functools import cached_property
 
 from codeveto.lexers import StringSpan
 from codeveto.rules.base import FileContext, Hit, PartialCoverage, Severity, rule
@@ -1070,16 +1071,7 @@ def _bind_builder(f: _File, env: _Env, stmt: Statement) -> bool:
 
 
 def _python_functions(f: _File) -> list[tuple[int, int, str]]:
-    tree = _py_tree(f)
-    if tree is None:
-        return []
-    out = [
-        (n.lineno, n.end_lineno or n.lineno, n.name)
-        for n in ast.walk(tree)
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    out.sort()
-    return out
+    return _py_facts(f).functions
 
 
 def _walk_python(f: _File, env: _Env) -> Iterator[tuple[Statement, _Env]]:
@@ -1119,16 +1111,73 @@ def _py_tree(f: _File) -> ast.Module | None:
 
     Python reads a lone CR as a line break, Git does not: in a file holding
     one, the AST is parsed again and every position mapped back to Git's
-    lines, so code after a lone CR (hidden in a comment) is still read.
+    lines, so code after a lone CR (hidden in a comment) is still read. One
+    tree per file, shared by every rule (:class:`_PyFacts`).
     """
-    tree = f.ctx.python_ast
-    if tree is None or f.source.count("\r") == f.source.count("\r\n"):
-        return tree
-    cached = f.__dict__.get("_lone_cr_tree", False)
-    if cached is False:
-        cached = _py_reparse_lone_cr(f.source)
-        f.__dict__["_lone_cr_tree"] = cached
-    return cached
+    return _py_facts(f).tree
+
+
+def _py_facts(f: _File) -> _PyFacts:
+    return f.ctx.memo(_py_facts_of)
+
+
+def _py_facts_of(ctx: FileContext) -> _PyFacts:
+    tree = ctx.python_ast
+    source = ctx.new_text or ""
+    if tree is not None and source.count("\r") != source.count("\r\n"):
+        tree = _py_reparse_lone_cr(source)
+    return _PyFacts(tree)
+
+
+class _PyFacts:
+    """One file's AST and the tables the Python rules read from all of it, built once.
+
+    Every rule that reads a Python file's AST gets it here (``FileContext.memo``),
+    so each walk below runs once per file instead of once per rule: ``nodes``
+    is the tree in ``ast.walk`` order, and ``imports``, ``stars``, ``alts``,
+    ``module`` and ``scopes`` are what
+    :func:`_py_imports`, :func:`_py_star_imports`, :func:`_py_import_alts`,
+    :func:`_py_module_values` and :func:`_py_scope_events` give for the tree.
+    Readers must not change any of them.
+    """
+
+    def __init__(self, tree: ast.Module | None) -> None:
+        self.tree = tree
+
+    @cached_property
+    def nodes(self) -> tuple[ast.AST, ...]:
+        return () if self.tree is None else tuple(ast.walk(self.tree))
+
+    @cached_property
+    def imports(self) -> dict[str, str]:
+        return _py_imports(self.nodes)
+
+    @cached_property
+    def stars(self) -> tuple[str, ...]:
+        return _py_star_imports(self.nodes)
+
+    @cached_property
+    def alts(self) -> dict[str, frozenset[str]]:
+        return _py_import_alts(self.nodes)
+
+    @cached_property
+    def module(self) -> _PyModule:
+        return _PyModule() if self.tree is None else _py_module_values(self.tree, self.nodes)
+
+    @cached_property
+    def scopes(self) -> tuple[_PyScope, ...]:
+        return () if self.tree is None else _py_scope_events(self.tree)
+
+    @cached_property
+    def functions(self) -> list[tuple[int, int, str]]:
+        """``(first line, last line, name)`` of every function, sorted."""
+        out = [
+            (n.lineno, n.end_lineno or n.lineno, n.name)
+            for n in self.nodes
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        out.sort()
+        return out
 
 
 def _py_reparse_lone_cr(source: str) -> ast.Module | None:
@@ -1205,10 +1254,10 @@ def _py_dotted(node: ast.AST) -> str | None:
     return None
 
 
-def _py_imports(tree: ast.Module) -> dict[str, str]:
-    """Local name to qualified name for every import in the module."""
+def _py_imports(nodes: Iterable[ast.AST]) -> dict[str, str]:
+    """Local name to qualified name for every import in the module (``nodes``: its walk)."""
     names: dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.asname:
@@ -1222,11 +1271,11 @@ def _py_imports(tree: ast.Module) -> dict[str, str]:
     return names
 
 
-def _py_star_imports(tree: ast.Module) -> tuple[str, ...]:
-    """Modules imported with ``from m import *``, in order."""
+def _py_star_imports(nodes: Iterable[ast.AST]) -> tuple[str, ...]:
+    """Modules imported with ``from m import *``, in order (``nodes``: the module's walk)."""
     return tuple(
         node.module
-        for node in ast.walk(tree)
+        for node in nodes
         if isinstance(node, ast.ImportFrom)
         and node.module
         and not node.level
@@ -1334,18 +1383,23 @@ def _py_params(scope: ast.AST) -> set[str]:
     return names
 
 
-def _py_scoped_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _PyEnv]]:
-    """Every call with the simple-name bindings made before it in its scope.
+@dataclass(frozen=True, slots=True)
+class _PyScope:
+    """One scope's binding and call events in source order (see :func:`_py_scoped_calls`)."""
 
-    A scope is the module, a function, a lambda or a class body. Assignments
-    are read in source order (branches are not told apart); ``x += y`` adds
-    ``y`` to ``x``'s values; any other binding of a name (loop targets,
-    ``with ... as``, tuple unpacking) forgets it. A function, lambda or class
-    body also sees the module's bindings (their final values) for every name
-    it does not bind itself, as Python resolves globals.
-    """
+    node: ast.AST
+    local: frozenset[str]
+    """Names the scope binds itself (it does not see the module's values for them)."""
+    events: tuple[ast.AST, ...]
+    kinds: bytes
+    """Per event: 0 a call, 1 an assignment, 2 a name bound otherwise (forgets it)."""
+
+
+def _py_scope_events(tree: ast.Module) -> tuple[_PyScope, ...]:
+    """Every scope of ``tree`` with its events, in the order :func:`_py_scoped_calls` reads
+    them (the module first)."""
+    out: list[_PyScope] = []
     pending: list[ast.AST] = [tree]
-    module: _PyEnv = {}
     while pending:
         scope = pending.pop()
         events: list[tuple[tuple[int, int], int, ast.AST]] = []
@@ -1374,13 +1428,43 @@ def _py_scoped_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _PyEnv]]:
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 events.append(((node.lineno, node.col_offset), 2, node))
         events.sort(key=lambda e: (e[0], e[1]))
-        env: _PyEnv = {} if scope is tree else {k: v for k, v in module.items() if k not in local}
-        for _, kind, node in events:
+        # A name stored as an assignment's own target is that assignment's event, not a
+        # forgetting one.
+        kept = [e for e in events if e[1] != 2 or id(e[2]) not in targets]
+        out.append(
+            _PyScope(
+                scope,
+                frozenset(local),
+                tuple(e[2] for e in kept),
+                bytes(e[1] for e in kept),
+            )
+        )
+    return tuple(out)
+
+
+def _py_scoped_calls(facts: _PyFacts) -> Iterator[tuple[ast.Call, _PyEnv]]:
+    """Every call with the simple-name bindings made before it in its scope.
+
+    A scope is the module, a function, a lambda or a class body. Assignments
+    are read in source order (branches are not told apart); ``x += y`` adds
+    ``y`` to ``x``'s values; any other binding of a name (loop targets,
+    ``with ... as``, tuple unpacking) forgets it. A function, lambda or class
+    body also sees the module's bindings (their final values) for every name
+    it does not bind itself, as Python resolves globals. The events come from
+    ``facts.scopes``; only the bindings are rebuilt for each reader.
+    """
+    tree = facts.tree
+    module: _PyEnv = {}
+    for scope in facts.scopes:
+        local = scope.local
+        env: _PyEnv = (
+            {} if scope.node is tree else {k: v for k, v in module.items() if k not in local}
+        )
+        for kind, node in zip(scope.kinds, scope.events, strict=True):
             if kind == 0:
                 yield node, env  # type: ignore[misc]
             elif kind == 2:
-                if id(node) not in targets:
-                    env.pop(node.id, None)  # type: ignore[attr-defined]
+                env.pop(node.id, None)  # type: ignore[attr-defined]
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
                     if isinstance(t, ast.Name):
@@ -1394,7 +1478,7 @@ def _py_scoped_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _PyEnv]]:
                     env[name] = [*env[name][:15], node.value]
                 else:
                     env.pop(name, None)
-        if scope is tree:
+        if scope.node is tree:
             module = dict(env)
 
 
@@ -2351,7 +2435,7 @@ def _py_extra_where(call: ast.Call, env: _PyEnv) -> tuple[str, ast.AST] | None:
 
 
 def _sql_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    for call, env in _py_scoped_calls(tree):
+    for call, env in _py_scoped_calls(_py_facts(f)):
         func = call.func
         if isinstance(func, ast.Attribute) and func.attr == "extra":
             extra = _py_extra_where(call, env)
@@ -2669,10 +2753,10 @@ def _py_shell_call(
 
 
 def _shell_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
-    stars = _py_star_imports(tree)
+    imports = _py_facts(f).imports
+    stars = _py_facts(f).stars
     runner = any(q.split(".", 1)[0] in ("fabric", "invoke") for q in imports.values())
-    for call, env in _py_scoped_calls(tree):
+    for call, env in _py_scoped_calls(_py_facts(f)):
         quals = _py_quals(call.func, imports, env, stars)
         found = _py_shell_call(call, env, quals, imports, runner)
         if found is None:
@@ -3630,9 +3714,9 @@ def _py_shadowed(tree: ast.Module, names: frozenset[str]) -> frozenset[str]:
 
 
 def _eval_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
+    imports = _py_facts(f).imports
     shadowed = _py_shadowed(tree, _PY_EVAL)
-    for call, env in _py_scoped_calls(tree):
+    for call, env in _py_scoped_calls(_py_facts(f)):
         func = call.func
         name = None
         for qual in _py_quals(func, imports, env):
@@ -4002,10 +4086,11 @@ def eval_(ctx: FileContext) -> Iterator[Hit]:
 # --- security/unsafe-deserialization -------------------------------------------------------------
 
 
-def _py_import_alts(tree: ast.Module) -> dict[str, frozenset[str]]:
-    """Local name to every qualified name an import binds it to (``try``/``except`` imports)."""
+def _py_import_alts(nodes: Iterable[ast.AST]) -> dict[str, frozenset[str]]:
+    """Local name to every qualified name an import binds it to (``try``/``except`` imports);
+    ``nodes`` is the module's walk."""
     names: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.asname:
@@ -4025,17 +4110,18 @@ class _PyModule(dict[str, ast.expr]):
     straight: frozenset[int] = frozenset()
 
 
-def _py_module_values(tree: ast.Module) -> _PyModule:
+def _py_module_values(tree: ast.Module, nodes: Iterable[ast.AST]) -> _PyModule:
     """Module-level names bound once by a plain assignment and never rebound or shadowed.
 
     ``straight`` holds the value nodes of assignments made directly in a
     module or function body (not under ``if``, ``try``, loops or ``with``):
-    only those are trusted when a scope binding is followed.
+    only those are trusted when a scope binding is followed. ``nodes`` is the
+    tree's walk.
     """
     stores: dict[str, int] = {}
     params: set[str] = set()
     straight: set[int] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             stores[node.id] = stores.get(node.id, 0) + 1
         elif isinstance(node, ast.arg):
@@ -4180,10 +4266,10 @@ def _ruamel_unsafe(call: ast.Call, qual: str) -> bool:
 
 
 def _deser_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
-    alts = _py_import_alts(tree)
-    module = _py_module_values(tree)
-    for node, env in _py_scoped_calls(tree):
+    imports = _py_facts(f).imports
+    alts = _py_facts(f).alts
+    module = _py_facts(f).module
+    for node, env in _py_scoped_calls(_py_facts(f)):
         if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
@@ -4703,16 +4789,16 @@ def _tls_python_call(
 
 
 def _tls_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
-    module = _py_module_values(tree)
+    imports = _py_facts(f).imports
+    module = _py_facts(f).module
     http_module = any(v.split(".", 1)[0] in _HTTP_ROOTS for v in imports.values())
     found: list[tuple[ast.AST, str, bool]] = []
-    for call, env in _py_scoped_calls(tree):
+    for call, env in _py_scoped_calls(_py_facts(f)):
         if _py_touches(f, call):
             got = _tls_python_call(call, env, imports, module)
             if got is not None:
                 found.append((*got, False))
-    for node in ast.walk(tree):
+    for node in _py_facts(f).nodes:
         if isinstance(node, ast.Call) or not _py_touches(f, node):
             continue
         if isinstance(node, ast.Attribute) and node.attr == "_create_unverified_context":
@@ -5502,8 +5588,8 @@ def _jwt_decoder(call: ast.Call, env: _PyEnv, imports: dict[str, str]) -> list[a
 
 
 def _jwt_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
-    for node, env in _py_scoped_calls(tree):
+    imports = _py_facts(f).imports
+    for node, env in _py_scoped_calls(_py_facts(f)):
         via = _jwt_decoder(node, env, imports)
         if via is None:
             continue
@@ -5974,10 +6060,10 @@ def _py_umask_reads(tree: ast.Module, imports: dict[str, str]) -> set[int]:
 
 
 def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
-    module = _py_module_values(tree)
+    imports = _py_facts(f).imports
+    module = _py_facts(f).module
     umask_reads = _py_umask_reads(tree, imports) if "umask" in f.source else set()
-    for node, env in _py_scoped_calls(tree):
+    for node, env in _py_scoped_calls(_py_facts(f)):
         if not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
@@ -6201,6 +6287,7 @@ def _ww_text(f: _File) -> Iterator[Hit]:
     umask = _UMASK_SINKS.get(f.lang)
     if sink is None and umask is None:
         return
+
     for stmt, env in _walk(f):
         touched = f.touched(stmt)
         if not touched and (sink is None or not sink.search(stmt.masked)):
@@ -6604,12 +6691,12 @@ def _archive_kind(qual: str) -> str | None:
 
 
 def _archive_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
+    imports = _py_facts(f).imports
     quals = set(imports.values())
     has_tar = any(q.split(".", 1)[0] == "tarfile" for q in quals)
     has_zip = any(q.split(".", 1)[0] == "zipfile" for q in quals)
     origins: dict[str, set[str | None]] = {}
-    for node in ast.walk(tree):
+    for node in _py_facts(f).nodes:
         pairs: list[tuple[ast.AST, ast.AST]] = []
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             pairs.append((node.targets[0], node.value))
@@ -6621,7 +6708,7 @@ def _archive_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
                 if isinstance(value, ast.Call):
                     kind = _archive_kind(_py_qual(value.func, imports) or "")
                 origins.setdefault(target.id, set()).add(kind)
-    for node in ast.walk(tree):
+    for node in _py_facts(f).nodes:
         if not isinstance(node, ast.Call) or not _py_touches(f, node):
             continue
         qual = _py_qual(node.func, imports) or ""
@@ -7198,7 +7285,7 @@ def _xss_trusted(f: _File) -> tuple[_XssPat, ...]:
         if tree is not None:
             names.update(
                 local
-                for local, qual in _py_imports(tree).items()
+                for local, qual in _py_facts(f).imports.items()
                 if qual.rsplit(".", 1)[-1] in names and local.isidentifier()
             )
         return (
@@ -8317,7 +8404,7 @@ def _py_hash_aliases(f: _File, functions: frozenset[str]) -> tuple[list[str], di
         return [], {}
     modules: list[str] = []
     funcs: dict[str, str] = {}
-    for local, quals in _py_import_alts(tree).items():
+    for local, quals in _py_facts(f).alts.items():
         for qual in quals:
             if qual == "hashlib" and local != "hashlib":
                 modules.append(local)
@@ -8521,7 +8608,7 @@ def _py_random(f: _File) -> re.Pattern[str]:
     funcs = set(_RANDOM_FUNCS.split("|"))
     modules: set[str] = set()
     names: set[str] = set()
-    for local, quals in _py_import_alts(tree).items():
+    for local, quals in _py_facts(f).alts.items():
         for qual in quals:
             if qual in ("random", "uuid") and local != qual:
                 modules.add(local)
@@ -8655,9 +8742,9 @@ _TRC_TEXT = re.compile(r"\btrust_remote_code\s*=\s*True\b")
 
 
 def _remote_code_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
-    module = _py_module_values(tree)
-    for call, env in _py_scoped_calls(tree):
+    imports = _py_facts(f).imports
+    module = _py_facts(f).module
+    for call, env in _py_scoped_calls(_py_facts(f)):
         if not _py_touches(f, call):
             continue
         flag = _py_kw(call, "trust_remote_code")
@@ -8804,11 +8891,11 @@ def _py_ssh_nocheck(call: ast.Call, env: _PyEnv, module: dict[str, ast.expr]) ->
 
 
 def _hostkey_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
-    imports = _py_imports(tree)
-    module = _py_module_values(tree)
+    imports = _py_facts(f).imports
+    module = _py_facts(f).module
     pysftp = "pysftp" in f.source
     found: list[tuple[ast.AST, str, str, bool]] = []
-    for call, env in _py_scoped_calls(tree):
+    for call, env in _py_scoped_calls(_py_facts(f)):
         if not _py_touches(f, call):
             continue
         func = call.func
@@ -8832,7 +8919,7 @@ def _hostkey_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
             continue
         if _py_ssh_nocheck(call, env, module):
             found.append((call, "ssh runs without host key checks", _SSH_NOCHECK_EVIDENCE, True))
-    for node in ast.walk(tree):
+    for node in _py_facts(f).nodes:
         if (
             pysftp
             and isinstance(node, ast.Assign)
@@ -9215,11 +9302,13 @@ def llm_code_execution(ctx: FileContext) -> Iterator[Hit]:
                 if hit is not None:
                     yield hit
         return
-    imported = any(q.split(".", 1)[0].startswith(_LLM_MODULES) for q in _py_imports(tree).values())
+    imported = any(
+        q.split(".", 1)[0].startswith(_LLM_MODULES) for q in _py_facts(f).imports.values()
+    )
     if not imported:
         return
-    module = _py_module_values(tree)
-    for call, env in _py_scoped_calls(tree):
+    module = _py_facts(f).module
+    for call, env in _py_scoped_calls(_py_facts(f)):
         if not _py_touches(f, call):
             continue
         why = _llm_call(call, env, module)
@@ -11122,7 +11211,7 @@ def _ma_setattr_loops(f: _File, tree: ast.Module) -> Iterator[Hit]:
     body = _MA_BODY["python"]
     scopes: list[ast.AST] = [tree]
     scopes.extend(
-        n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        n for n in _py_facts(f).nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     )
     for scope in scopes:
         assigned: dict[str, list[tuple[int, ast.expr]]] = {}
@@ -11436,7 +11525,7 @@ def _template_sinks(f: _File) -> tuple[tuple[re.Pattern[str], _Pick], ...]:
             sinks.append((_PY_FROM_STRING, _pos(0, "source")))
         tree = _py_tree(f)
         if tree is not None:
-            imports = _py_imports(tree)
+            imports = _py_facts(f).imports
             local = sorted(n for n, q in imports.items() if q in _PY_TEMPLATE_CLASSES)
             modules = sorted(
                 n
