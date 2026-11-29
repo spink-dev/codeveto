@@ -3,7 +3,7 @@
 [![CI](https://github.com/spink-dev/codeveto/actions/workflows/ci.yml/badge.svg)](https://github.com/spink-dev/codeveto/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/codeveto)](https://pypi.org/project/codeveto/)
 [![Python](https://img.shields.io/pypi/pyversions/codeveto)](https://pypi.org/project/codeveto/)
-[![License](https://img.shields.io/pypi/l/codeveto)](https://github.com/spink-dev/codeveto/blob/main/LICENSE)
+[![License](https://img.shields.io/github/license/spink-dev/codeveto)](https://github.com/spink-dev/codeveto/blob/main/LICENSE)
 
 A strict, deterministic code reviewer for Git changes that blocks the merge when a rule
 fails, with an optional AI pass that must quote the line it reports.
@@ -109,8 +109,9 @@ See the [rule catalogue](https://codeveto.x47.dev/rules/).
   `--anchor <OID>` captured before an agent started.
 - **A change cannot configure its own review.** A `.codeveto.toml` in the change is never
   applied; making it less strict raises the blocking `agent/reviewer-config-weakened`.
-- **Repository config can only tighten**, or waive rules for specific paths. Every such
-  ignore is shown in the output.
+- **Repository config can only tighten**, or waive rules for specific paths. Six rules,
+  among them reviewer directives and weakened config, cannot be turned off or downgraded
+  by it.
 - **Hardened Git intake.** Git runs without the repository's config, hooks, attributes or
   filters; CodeVeto never executes project code.
 - **Sanitised output.** Every repo- or model-derived string is cleaned before it reaches a
