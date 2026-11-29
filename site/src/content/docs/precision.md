@@ -60,6 +60,12 @@ The languages added in 0.2.0 were audited the same way, on shallow clones of 50 
 
 Every remaining error in these languages is a true positive or the pattern a rule exists for, such as shell commands built from variables, interpolated SQL, `eval` and committed test keys. The Kubernetes rate is above the bar only because of Go templates: 18 of its 23 partial files are Helm chart templates, which are not YAML and are reported `partial` on purpose. The trees reviewed at 22,800 to 36,900 changed lines per second per process with no budget event, and the slowest rule in any one review took 3.8 seconds against its 10-second budget.
 
+## 0.3.0 hardening
+
+The hardening release added 28 rules and changed the code of most packs, so it was audited again on the same kinds of corpora: 21.2 million changed lines in 95,480 files, compared with the rule set before it. It added 220 error findings and removed none. Every one was read: 69 were false positives, all fixed in the rules, and the other 151 are true positives. No warning or note rule passed 1 finding per 1,000 changed lines because of the new rules.
+
+The new rules made reviews about 75% slower. A performance pass then won most of it back, with every finding, issue and coverage entry byte-identical before and after on 59 corpora. Reviewing the Python standard library as new code takes 52% less time than before the pass, and the website's `node_modules` 39% less. The details are in [`docs/precision.md`](https://github.com/spink-dev/codeveto/blob/main/docs/precision.md#phase-g-hardening).
+
 ## Guarantees that the tests enforce
 
 - **Error rules stay quiet on clean code.** Every rule runs over CodeVeto's corpus of realistic clean code in every supported language, and no finding may have error severity.
