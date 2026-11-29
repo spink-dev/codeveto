@@ -209,7 +209,9 @@ def test_python_words_hold_every_identifier_field() -> None:
         node = getattr(ast, name)
         if not (isinstance(node, type) and issubclass(node, ast.AST)):
             continue
-        if node in (ast.Constant, ast.TypeIgnore):  # a value; a type comment's tag
+        # A value (and the deprecated aliases of Constant that Python 3.13 still defines, such
+        # as ``_ast_Ellipsis``, which the parser never produces); a type comment's tag.
+        if issubclass(node, (ast.Constant, ast.TypeIgnore)):
             continue
         for field, kind in (getattr(node, "_field_types", None) or {}).items():
             listed = field in security._PY_NAME_FIELDS.get(node, ())
