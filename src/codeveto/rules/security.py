@@ -46,7 +46,9 @@ import re
 import warnings
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property, lru_cache
+from re import _constants as _sre
+from re import _parser as _sre_parse
 
 from codeveto.lexers import StringSpan
 from codeveto.rules.base import FileContext, Hit, PartialCoverage, Severity, rule
@@ -1010,6 +1012,16 @@ def _walk(f: _File) -> Iterator[tuple[Statement, _Env]]:
             pattern = []
 
 
+def _any_statement(f: _File, test: Callable[[Statement], object]) -> bool:
+    """Does some statement of the file pass ``test``?
+
+    The prefilter of a loop over :func:`_walk` that skips every statement
+    failing ``test`` before it reads the bindings: without such a statement
+    the loop has nothing to do, and the walk is its costly part.
+    """
+    return any(test(stmt) for stmt in f.ctx.statements())
+
+
 _C_DESTRUCTURE = re.compile(r"\A\s*(?:export\s+)?(?:const|let|var)\s+(?=[{\[])")
 _BUILDER_WRITE = re.compile(r"\A\s*([A-Za-z_]\w{0,63})\s*\.\s*WriteString\s*\(")
 
@@ -1864,6 +1876,164 @@ class _Pat:
     """The hit's evidence; the match's text when ``None``."""
 
 
+# --- Literal prefilters ----------------------------------------------------------------------
+
+
+_Needles = frozenset[str]
+
+
+@lru_cache(maxsize=4096)
+def _literals(pattern: re.Pattern[str]) -> tuple[tuple[str, ...], bool] | None:
+    """Strings one of which every match of ``pattern`` holds, and whether they compare
+    folded (:func:`_fold`, for ``re.I``); ``None`` when the pattern names none.
+
+    Read from the parsed pattern: a run of literal characters in a sequence is
+    in every match, so is what a group or a repeat of at least one holds, and
+    an alternation needs what one of its branches needs. Everything else
+    (classes, lookarounds, anchors, backreferences) needs nothing; of several
+    candidates the most selective is kept. Under ``re.I`` only ASCII strings
+    count, since folding them is exact (:func:`_fold`).
+    """
+    try:
+        tree = _sre_parse.parse(pattern.pattern, pattern.flags)
+    except Exception:  # an unreadable pattern gets no prefilter
+        return None
+    folded = bool(tree.state.flags & re.IGNORECASE) or _scoped_ignorecase(tree.data)
+    found = _required(tree.data, folded)
+    if not found:
+        return None
+    needles = tuple(sorted(n.lower() if folded else n for n in found))
+    return needles, folded
+
+
+def _scoped_ignorecase(items: list[tuple[object, object]]) -> bool:
+    """Does any group of the parsed pattern turn ``re.I`` on (``(?i:...)``)?"""
+    for op, av in items:
+        if op is _sre.SUBPATTERN and av[1] & re.IGNORECASE:  # type: ignore[index, operator]
+            return True
+        for sub in _sre_children(op, av):
+            if _scoped_ignorecase(sub):
+                return True
+    return False
+
+
+def _sre_children(op: object, av: object) -> list[list[tuple[object, object]]]:
+    if op is _sre.SUBPATTERN:
+        return [av[3].data]  # type: ignore[index]
+    if op is _sre.ATOMIC_GROUP:
+        return [av.data]  # type: ignore[attr-defined]
+    if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
+        return [av[2].data]  # type: ignore[index]
+    if op is _sre.BRANCH:
+        return [b.data for b in av[1]]  # type: ignore[index]
+    if op in (_sre.ASSERT, _sre.ASSERT_NOT):
+        return [av[1].data]  # type: ignore[index]
+    if op is _sre.GROUPREF_EXISTS:
+        return [b.data for b in av[1:] if b is not None]  # type: ignore[index]
+    return []
+
+
+def _required(items: list[tuple[object, object]], folded: bool) -> _Needles | None:
+    """What every match of the sequence ``items`` holds one of (see :func:`_literals`)."""
+    best: _Needles | None = None
+
+    def consider(found: _Needles | None) -> None:
+        nonlocal best
+        if not found or (folded and not all(n.isascii() for n in found)):
+            return
+        if best is None or _selectivity(found) > _selectivity(best):
+            best = found
+
+    run: list[str] = []
+    for op, av in items:
+        if op is _sre.LITERAL:
+            run.append(chr(av))  # type: ignore[arg-type]
+            continue
+        if run:
+            consider(frozenset(("".join(run),)))
+            run = []
+        if op is _sre.SUBPATTERN:
+            consider(_required(av[3].data, folded))  # type: ignore[index]
+        elif op is _sre.ATOMIC_GROUP:
+            consider(_required(av.data, folded))  # type: ignore[attr-defined]
+        elif op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
+            if av[0] >= 1:  # type: ignore[index, operator]
+                consider(_required(av[2].data, folded))  # type: ignore[index]
+        elif op is _sre.BRANCH:
+            union: set[str] = set()
+            for branch in av[1]:  # type: ignore[index]
+                need = _required(branch.data, folded)
+                if not need:
+                    union.clear()
+                    break
+                union |= need
+            consider(frozenset(union) if union else None)
+    if run:
+        consider(frozenset(("".join(run),)))
+    return best
+
+
+def _selectivity(needles: _Needles) -> tuple[int, int]:
+    return min(len(n) for n in needles), -len(needles)
+
+
+def _folded_source(ctx: FileContext) -> str:
+    return _fold(ctx.new_text or "")
+
+
+def _folded_masked(ctx: FileContext) -> str:
+    return _fold(ctx.masked_code)
+
+
+def _may_occur(f: _File, pattern: re.Pattern[str], view: str) -> bool:
+    """Prefilter: could ``pattern`` match a statement of the file?
+
+    A statement's code is a slice of the masked file and its text a slice of
+    the file, so a match needs one of :func:`_literals` in the whole of it.
+    """
+    found = _literals(pattern)
+    if found is None:
+        return True
+    needles, folded = found
+    if view == "code":
+        text = f.ctx.memo(_folded_masked) if folded else f.ctx.masked_code
+    else:
+        text = f.ctx.memo(_folded_source) if folded else f.source
+    return any(n in text for n in needles)
+
+
+class _AnyOf:
+    """Does one of several regexes match a text? One search where they can be joined.
+
+    Regexes without groups (so no backreference or group name depends on
+    their place) and with no flag but ``re.I`` (kept as a scoped ``(?i:...)``)
+    are joined into one alternation, which matches a text exactly when one of
+    them does; the others are tried one by one.
+    """
+
+    def __init__(self, patterns: tuple[re.Pattern[str], ...]) -> None:
+        joinable = [p for p in patterns if not p.groups and not p.flags & ~_JOIN_FLAGS]
+        parts = [f"(?i:{p.pattern})" if p.flags & re.I else f"(?:{p.pattern})" for p in joinable]
+        try:
+            self.joined = re.compile("|".join(parts)) if parts else None
+        except re.error:  # an inline global flag cannot sit inside a group
+            self.joined, joinable = None, []
+        self.rest = tuple(p for p in patterns if p not in joinable)
+
+    def search(self, text: str) -> bool:
+        if self.joined is not None and self.joined.search(text):
+            return True
+        return any(p.search(text) for p in self.rest)
+
+
+_JOIN_FLAGS = re.UNICODE | re.IGNORECASE
+
+
+@cache
+def _any_of(patterns: tuple[re.Pattern[str], ...]) -> _AnyOf:
+    return _AnyOf(patterns)
+
+
 def _scan(f: _File, pats: tuple[_Pat, ...]) -> Iterator[Hit]:
     pats = tuple(p for p in pats if f.lang in p.langs)
     if not pats:
@@ -1873,10 +2043,26 @@ def _scan(f: _File, pats: tuple[_Pat, ...]) -> Iterator[Hit]:
         for p in pats
         if (not p.file_has or any(s in f.source for s in p.file_has))
         and not any(s in f.source for s in p.file_lacks)
+        and _may_occur(f, p.regex, p.view)
     )
     if not pats:
         return
+    # A statement no pattern matches is skipped: one joined search per subject first.
+    subjects: dict[tuple[str, int], list[re.Pattern[str]]] = {}
+    for p in pats:
+        subjects.setdefault((p.view, p.extend if p.view == "code" else 0), []).append(p.regex)
+    tests = [(view, extend, _any_of(tuple(rs))) for (view, extend), rs in subjects.items()]
+    masked = f.ctx.masked_code
     for stmt in f.statements():
+        if not any(
+            test.search(
+                (stmt.masked + masked[stmt.end : stmt.end + extend])
+                if view == "code"
+                else stmt.text
+            )
+            for view, extend, test in tests
+        ):
+            continue
         candidates = [
             p
             for p in pats
@@ -2189,6 +2375,20 @@ def _sql_text(f: _File) -> Iterator[Hit]:
     sink = _SQL_SINKS[f.lang]
     new = f.lang in _NEW_LANGS
     fragment = _SQL_FRAGMENT_SINKS.get(f.lang)
+    java = f.lang == "java"
+    if not (
+        _may_occur(f, sink, "code")
+        or (fragment is not None and _may_occur(f, fragment, "code"))
+        or (java and "@" in f.ctx.masked_code)
+    ) or not _any_statement(
+        f,
+        lambda s: (
+            sink.search(s.masked)
+            or (fragment is not None and fragment.search(s.masked))
+            or (java and "@" in s.masked)
+        ),
+    ):
+        return
     for stmt, env in _walk(f):
         matches = [(m, False) for m in sink.finditer(stmt.masked)]
         if fragment is not None:
@@ -3167,6 +3367,8 @@ def _option_on(f: _File, view: _View, a: int, b: int) -> bool:
 
 def _shell_text(f: _File) -> Iterator[Hit]:
     sink = _shell_sink(f)
+    if not _may_occur(f, sink, "code") or not _any_statement(f, lambda s: sink.search(s.masked)):
+        return
     for stmt, env in _walk(f):
         if not sink.search(stmt.masked):
             continue
@@ -3864,6 +4066,8 @@ def _eval_text(f: _File) -> Iterator[Hit]:
     if sink is None:
         return
     vm = any(s in f.source for s in ("'vm'", '"vm"', "`vm`", "node:vm"))
+    if not _may_occur(f, sink, "code") or not _any_statement(f, lambda s: sink.search(s.masked)):
+        return
     for stmt, env in _walk(f):
         if not sink.search(stmt.masked):
             continue
@@ -5760,6 +5964,8 @@ def _jwt_js(f: _File) -> Iterator[Hit]:
     if bare:
         alts.append(r"(?<![\w$.])(?:" + _alternation(bare) + r")")
     sink = re.compile(r"(?:" + "|".join(alts) + r")\s*\(")
+    if not _may_occur(f, sink, "code") or not _any_statement(f, lambda s: sink.search(s.masked)):
+        return
     for stmt, env in _walk(f):
         if not sink.search(stmt.masked):
             continue
@@ -6429,9 +6635,21 @@ def _ww_text(f: _File) -> Iterator[Hit]:
     if sink is None and umask is None:
         return
 
+    def calls(stmt: Statement, touched: bool) -> bool:
+        """Could the statement hold a call the loop reads (a umask one only if changed)?"""
+        return bool(
+            (sink is not None and sink.search(stmt.masked))
+            or (touched and umask is not None and umask.search(stmt.masked))
+        )
+
+    if not (
+        (sink is not None and _may_occur(f, sink, "code"))
+        or (umask is not None and _may_occur(f, umask, "code"))
+    ) or not _any_statement(f, lambda s: calls(s, f.touched(s))):
+        return
     for stmt, env in _walk(f):
         touched = f.touched(stmt)
-        if not touched and (sink is None or not sink.search(stmt.masked)):
+        if not calls(stmt, touched):
             continue
         view = f.view(stmt)
         if umask is not None and touched:
@@ -7478,10 +7696,22 @@ def _xss_scan(f: _File, pats: tuple[_XssPat, ...]) -> Iterator[Hit]:
         if f.lang in p.langs
         and (not p.file_has or any(s in f.source for s in p.file_has))
         and not any(s in f.source for s in p.file_lacks)
+        and _may_occur(f, p.regex, p.view)
     )
     if not pats:
         return
+    in_code = _any_of(tuple(p.regex for p in pats if p.view == "code"))
+    in_text = _any_of(tuple(p.regex for p in pats if p.view != "code"))
+
+    def sink(stmt: Statement) -> bool:
+        """Does a pattern match the statement (one joined search per view)?"""
+        return in_code.search(stmt.masked) or in_text.search(stmt.text)
+
+    if not _any_statement(f, sink):
+        return
     for stmt, env in _walk(f):
+        if not sink(stmt):
+            continue
         candidates = [
             p for p in pats if p.regex.search(stmt.masked if p.view == "code" else stmt.text)
         ]
@@ -8640,6 +8870,10 @@ def weak_hash(ctx: FileContext) -> Iterator[Hit]:
         modules, aliases = _py_hash_aliases(f, frozenset({"md5", "sha1"}))
         if modules or aliases:
             sink = _py_alias_sink(sink, modules, aliases, "md5|sha1")
+    if not _may_occur(f, sink, "text") or not _any_statement(
+        f, lambda s: f.touched(s) and sink.search(s.text)
+    ):
+        return
     for stmt, env in _walk(f):
         if not f.touched(stmt) or not sink.search(stmt.text):
             continue
@@ -8849,6 +9083,10 @@ def insecure_random(ctx: FileContext) -> Iterator[Hit]:
     else:
         sink = _RANDOM[f.lang]
     if sink is None:
+        return
+    if not _may_occur(f, sink, "code") or not _any_statement(
+        f, lambda s: f.touched(s) and sink.search(s.masked)
+    ):
         return
     for stmt, env in _walk(f):
         if not f.touched(stmt) or not sink.search(stmt.masked):
@@ -9735,6 +9973,10 @@ def fast_password_hash(ctx: FileContext) -> Iterator[Hit]:
         aliases = {k: v for k, v in aliases.items() if v in _PY_FAST_FUNCS}
         if modules or aliases:
             sink = _py_alias_sink(sink, modules, aliases, "|".join(sorted(_PY_FAST_FUNCS)))
+    if not _may_occur(f, sink, "text") or not _any_statement(
+        f, lambda s: f.touched(s) and sink.search(s.text)
+    ):
+        return
     for stmt, env in _walk(f):
         if not f.touched(stmt) or not sink.search(stmt.text):
             continue
@@ -10284,7 +10526,9 @@ def _request_flow(
     (``x`` in ``x.y``, not ``y``) are looked up.
     """
     source = source or _REQUEST_SOURCES.get(f.lang)
-    if source is None:
+    if source is None or not _may_occur(f, prefilter, "code"):
+        return
+    if not _any_statement(f, lambda s: prefilter.search(s.masked)):
         return
     checked = _Checked()
     for stmt, env in _walk(f):
@@ -11592,6 +11836,10 @@ _LITERAL_DECL = (
 
 def _code_hits(f: _File, find: _Finder, prefilter: re.Pattern[str], message: str) -> Iterator[Hit]:
     """One hit per statement for sink arguments that hold code or a template from data."""
+    if not _may_occur(f, prefilter, "code") or not _any_statement(
+        f, lambda s: prefilter.search(s.masked)
+    ):
+        return
     for stmt, env in _walk(f):
         if not prefilter.search(stmt.masked):
             continue

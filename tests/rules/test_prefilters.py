@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from codeveto import languages
 from codeveto.engine import DefaultPolicy, review
 from codeveto.model import Changeset, FileChange
 from codeveto.rules import load_rules, pack_names, security
@@ -34,6 +35,26 @@ PREFILTERS: list[tuple[Any, str, tuple[str, ...]]] = [
     (security, "_deser_py_may_hit", ("security/unsafe-deserialization",)),
     (security, "_ww_py_may_hit", ("security/world-writable",)),
     (security, "_jwt_py_may_hit", ("security/jwt-verification-disabled",)),
+    (security, "_may_occur", tuple(r.id for r in REGISTRY.by_pack("security"))),
+    (
+        security,
+        "_any_statement",
+        (
+            "security/sql-interpolation",
+            "security/shell-injection",
+            "security/eval",
+            "security/jwt-verification-disabled",
+            "security/xss-sink",
+            "security/weak-hash",
+            "security/fast-password-hash",
+            "security/insecure-random",
+            "security/ssrf",
+            "security/open-redirect",
+            "security/request-path-traversal",
+            "security/template-injection",
+            "security/world-writable",
+        ),
+    ),
 ]
 """(module, prefilter, rules it gates): each prefilter answers ``True`` to let a file
 (or a line) through."""
@@ -200,6 +221,87 @@ def test_python_words_hold_names_and_string_constants() -> None:
     assert facts.mentions("Aconc")
     assert not facts.mentions("strA concat")
     assert facts.mentions_folded("straconcat")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "flags", "needles"),
+    [
+        (
+            r"(?<![\w.])(?:flask\s*\.\s*)?render_template_string\s*\(",
+            0,
+            ("render_template_string",),
+        ),
+        (r"\bverify(?:_ssl)?\s*=\s*False\b", 0, ("verify",)),
+        (r"ab|cd(?:ef)?", 0, ("ab", "cd")),
+        (r"(?:x{2,}|y+)z", 0, ("z",)),
+        (r"(?:xx|yy)z", 0, ("xx", "yy")),
+        (r"a?b*", 0, None),
+        (r"[ab]c|d", 0, ("c", "d")),
+        (r"StrictHostKeyChecking", re.I, ("stricthostkeychecking",)),
+        (r"(?i:Kelvin)x", 0, ("kelvin",)),
+        (r"(['\"])\1caf\u00e9", re.I, None),
+        (r"(?=abc)def", 0, ("def",)),
+        (r"x|(?!y)", 0, None),
+    ],
+)
+def test_literals_of_patterns(pattern: str, flags: int, needles: tuple[str, ...] | None) -> None:
+    found = security._literals(re.compile(pattern, flags))
+    assert (found[0] if found else None) == needles
+
+
+def _security_patterns() -> list[re.Pattern[str]]:
+    """The security pack's patterns that prefilters read: scanned patterns and sink tables."""
+    found: list[re.Pattern[str]] = []
+
+    def visit(value: object, depth: int) -> None:
+        if isinstance(value, re.Pattern):
+            found.append(value)
+        elif depth < 4 and isinstance(value, dict):
+            for v in value.values():
+                visit(v, depth + 1)
+        elif depth < 4 and isinstance(value, (tuple, list)):
+            for v in value:
+                visit(v, depth + 1)
+        elif isinstance(value, (security._Pat, security._XssPat)):
+            visit(value.regex, depth + 1)
+
+    tables = ("SINK", "HASH", "RANDOM", "_EVAL_TEXT")
+    for name, value in vars(security).items():
+        if isinstance(value, dict) and not any(w in name for w in tables):
+            continue
+        if isinstance(value, re.Pattern):
+            continue  # helpers matched at a known offset, not searched
+        visit(value, 0)
+    for table in (security._TEMPLATE_SINKS, security._SSRF_SINKS, security._REDIRECT_SINKS):
+        for sinks in table.values():
+            found.append(security._prefilter(sinks))  # the flow rules' statement prefilters
+    return found
+
+
+def test_every_match_holds_one_of_its_literals() -> None:
+    """Each match of a security pattern in the example files (text and masked code) holds
+    one of the pattern's literals."""
+    patterns = [(p, security._literals(p)) for p in _security_patterns()]
+    assert sum(1 for _, found in patterns if found) > 300
+    texts: list[str] = []
+    for example in _all_examples():
+        changeset = example_changeset(example)
+        for change in changeset.files:
+            if change.new_text:
+                language = languages.classify(change.path, text=change.new_text).language
+                ctx = FileContext(change, language, "source", changeset)
+                texts += [change.new_text, ctx.masked_code]
+    corpus = "\n".join(texts)
+    matched = 0
+    for pattern, found in patterns:
+        if found is None:
+            continue
+        needles, folded = found
+        for m in pattern.finditer(corpus):
+            matched += 1
+            probe = security._fold(m.group()) if folded else m.group()
+            assert any(n in probe for n in needles), (pattern.pattern, needles, m.group())
+    assert matched > 1000
 
 
 def test_fold_keeps_every_ascii_word_re_i_finds() -> None:
