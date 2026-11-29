@@ -1129,13 +1129,40 @@ def _py_facts_of(ctx: FileContext) -> _PyFacts:
     return _PyFacts(tree)
 
 
+_PY_NAME_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
+    ast.Name: ("id",),
+    ast.Attribute: ("attr",),
+    ast.keyword: ("arg",),
+    ast.alias: ("name", "asname"),
+    ast.ImportFrom: ("module",),
+    ast.FunctionDef: ("name",),
+    ast.AsyncFunctionDef: ("name",),
+    ast.ClassDef: ("name",),
+    ast.arg: ("arg",),
+    ast.ExceptHandler: ("name",),
+    ast.Global: ("names",),
+    ast.Nonlocal: ("names",),
+    ast.MatchAs: ("name",),
+    ast.MatchStar: ("name",),
+    ast.MatchMapping: ("rest",),
+    ast.MatchClass: ("kwd_attrs",),
+    **{
+        getattr(ast, name): ("name",)
+        for name in ("TypeVar", "ParamSpec", "TypeVarTuple")
+        if hasattr(ast, name)  # Python 3.12+
+    },
+}
+"""Every field of an AST node that holds an identifier (or a list of them)."""
+
+
 class _PyFacts:
     """One file's AST and the tables the Python rules read from all of it, built once.
 
     Every rule that reads a Python file's AST gets it here (``FileContext.memo``),
     so each walk below runs once per file instead of once per rule: ``nodes``
-    is the tree in ``ast.walk`` order, and ``imports``, ``stars``, ``alts``,
-    ``module`` and ``scopes`` are what
+    is the tree in ``ast.walk`` order, ``words`` every identifier and string
+    constant in it (what the rules' prefilters look for), and ``imports``,
+    ``stars``, ``alts``, ``module`` and ``scopes`` are what
     :func:`_py_imports`, :func:`_py_star_imports`, :func:`_py_import_alts`,
     :func:`_py_module_values` and :func:`_py_scope_events` give for the tree.
     Readers must not change any of them.
@@ -1147,6 +1174,29 @@ class _PyFacts:
     @cached_property
     def nodes(self) -> tuple[ast.AST, ...]:
         return () if self.tree is None else tuple(ast.walk(self.tree))
+
+    @cached_property
+    def words(self) -> str:
+        """Every identifier and string constant of the tree, one per line."""
+        parts: list[str] = []
+        fields = _PY_NAME_FIELDS
+        for node in self.nodes:
+            kind = type(node)
+            if kind is ast.Constant:
+                value = node.value  # type: ignore[attr-defined]
+                if isinstance(value, str):
+                    parts.append(value)
+                continue
+            names = fields.get(kind)
+            if names is None:
+                continue
+            for name in names:
+                value = getattr(node, name, None)
+                if isinstance(value, str):
+                    parts.append(value)
+                elif isinstance(value, list):
+                    parts.extend(v for v in value if isinstance(v, str))
+        return "\n".join(parts)
 
     @cached_property
     def imports(self) -> dict[str, str]:
@@ -1178,6 +1228,32 @@ class _PyFacts:
         ]
         out.sort()
         return out
+
+    def mentions(self, *needles: str) -> bool:
+        """Does an identifier or string constant of the tree contain one of ``needles``?"""
+        words = self.words
+        return any(n in words for n in needles)
+
+    def mentions_folded(self, *needles: str) -> bool:
+        """:meth:`mentions` ignoring case as ``re.I`` does (``needles`` in lower case)."""
+        lowered = _fold(self.words)
+        return any(n in lowered for n in needles)
+
+
+_RE_I_FOLD = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
+_RE_I_SPECIAL = re.compile("[\u0130\u0131\u017f\u212a]")
+
+
+def _fold(text: str) -> str:
+    """``text`` lower-cased so that it holds every ASCII word ``re.I`` finds in it.
+
+    The four non-ASCII letters ``re.I`` matches to ASCII ones (U+0130 and
+    U+0131 to i, U+017F to s, the Kelvin sign U+212A to k) become those
+    first; no other character lower-cases to ASCII.
+    """
+    if not text.isascii() and _RE_I_SPECIAL.search(text):
+        text = text.translate(_RE_I_FOLD)
+    return text.lower()
 
 
 def _py_reparse_lone_cr(source: str) -> ast.Module | None:
@@ -4265,7 +4341,31 @@ def _ruamel_unsafe(call: ast.Call, qual: str) -> bool:
     return any(_py_str(v) == "unsafe" for v in values if v is not None)
 
 
+_DESER_PY_NEEDLES = (
+    "pickle",
+    "Pickle",
+    "marshal",
+    "yaml",
+    "keras",
+    "torch",
+    "dill",
+    "joblib",
+    "shelve",
+    "allow_dangerous_deserialization",
+    "secrets_from_env",
+)
+"""Prefilter of :func:`_deser_python`: every finding's callee or keyword holds one of these
+(``pickle`` also stands for ``cloudpickle``, ``jsonpickle``, ``read_pickle`` and
+``allow_pickle``, ``Pickle`` for ``cPickle``, ``yaml`` for PyYAML and ruamel)."""
+
+
+def _deser_py_may_hit(f: _File) -> bool:
+    return _py_facts(f).mentions(*_DESER_PY_NEEDLES)
+
+
 def _deser_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    if not _deser_py_may_hit(f):
+        return
     imports = _py_facts(f).imports
     alts = _py_facts(f).alts
     module = _py_facts(f).module
@@ -4788,7 +4888,26 @@ def _tls_python_call(
     return _py_env_write(call, imports)
 
 
+_TLS_PY_NEEDLES = (
+    "verify",
+    "ssl",
+    "cert_reqs",
+    "check_hostname",
+    "_create_unverified_context",
+    *_TLS_ENV_PY,
+)
+"""Prefilter of :func:`_tls_python`: every finding needs one of these keywords, attributes or
+dict keys (``verify`` also stands for ``verify_ssl`` and ``verify_mode``) or the name of an
+environment variable that turns verification off."""
+
+
+def _tls_py_may_hit(f: _File) -> bool:
+    return _py_facts(f).mentions(*_TLS_PY_NEEDLES)
+
+
 def _tls_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    if not _tls_py_may_hit(f):
+        return
     imports = _py_facts(f).imports
     module = _py_facts(f).module
     http_module = any(v.split(".", 1)[0] in _HTTP_ROOTS for v in imports.values())
@@ -5587,7 +5706,18 @@ def _jwt_decoder(call: ast.Call, env: _PyEnv, imports: dict[str, str]) -> list[a
     return None
 
 
+_JWT_PY_NEEDLES = ("jwt", "jws", "jose")
+"""Prefilter of :func:`_jwt_python` (in any case): a decoder is ``jwt``/``jose`` by name, a
+``decode`` on a receiver named so, or a ``PyJWT``/``PyJWS`` object."""
+
+
+def _jwt_py_may_hit(f: _File) -> bool:
+    return _py_facts(f).mentions_folded(*_JWT_PY_NEEDLES)
+
+
 def _jwt_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    if not _jwt_py_may_hit(f):
+        return
     imports = _py_facts(f).imports
     for node, env in _py_scoped_calls(_py_facts(f)):
         via = _jwt_decoder(node, env, imports)
@@ -6059,7 +6189,18 @@ def _py_umask_reads(tree: ast.Module, imports: dict[str, str]) -> set[int]:
     return reads
 
 
+_WW_PY_NEEDLES = ("chmod", "umask")
+"""Prefilter of :func:`_ww_python`: every finding is a ``chmod``-like or ``umask`` call or a
+``chmod`` command line."""
+
+
+def _ww_py_may_hit(f: _File) -> bool:
+    return _py_facts(f).mentions(*_WW_PY_NEEDLES)
+
+
 def _ww_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    if not _ww_py_may_hit(f):
+        return
     imports = _py_facts(f).imports
     module = _py_facts(f).module
     umask_reads = _py_umask_reads(tree, imports) if "umask" in f.source else set()
@@ -6690,7 +6831,19 @@ def _archive_kind(qual: str) -> str | None:
     return None
 
 
+_ARCHIVE_PY_NEEDLES = ("unpack_archive", "tarfile", "TarFile")
+"""Prefilter of :func:`_archive_python`: a finding is ``shutil.unpack_archive`` or an
+``extract``/``extractall`` that needs a ``tarfile`` import or a ``tarfile``/``TarFile``
+receiver."""
+
+
+def _archive_py_may_hit(f: _File) -> bool:
+    return _py_facts(f).mentions(*_ARCHIVE_PY_NEEDLES)
+
+
 def _archive_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    if not _archive_py_may_hit(f):
+        return
     imports = _py_facts(f).imports
     quals = set(imports.values())
     has_tar = any(q.split(".", 1)[0] == "tarfile" for q in quals)
@@ -8741,7 +8894,15 @@ _TRC_SHELL = re.compile(
 _TRC_TEXT = re.compile(r"\btrust_remote_code\s*=\s*True\b")
 
 
+def _remote_code_py_may_hit(f: _File) -> bool:
+    """Prefilter of :func:`_remote_code_python`: every finding needs the keyword (or a dict
+    key) ``trust_remote_code``."""
+    return _py_facts(f).mentions("trust_remote_code")
+
+
 def _remote_code_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    if not _remote_code_py_may_hit(f):
+        return
     imports = _py_facts(f).imports
     module = _py_facts(f).module
     for call, env in _py_scoped_calls(_py_facts(f)):
@@ -8890,7 +9051,20 @@ def _py_ssh_nocheck(call: ast.Call, env: _PyEnv, module: dict[str, ast.expr]) ->
     return not _local_only(" ".join(texts))
 
 
+_HOSTKEY_PY_NEEDLES = ("set_missing_host_key_policy", "known_hosts", "hostkeys")
+"""Prefilter of :func:`_hostkey_python`: paramiko's policy setter, asyncssh's keyword or
+pysftp's attribute, unless a string constant holds an ``_SSH_NOCHECK`` option."""
+_SSH_NOCHECK_OPTIONS = ("stricthostkeychecking", "userknownhostsfile")
+
+
+def _hostkey_py_may_hit(f: _File) -> bool:
+    facts = _py_facts(f)
+    return facts.mentions(*_HOSTKEY_PY_NEEDLES) or facts.mentions_folded(*_SSH_NOCHECK_OPTIONS)
+
+
 def _hostkey_python(f: _File, tree: ast.Module) -> Iterator[Hit]:
+    if not _hostkey_py_may_hit(f):
+        return
     imports = _py_facts(f).imports
     module = _py_facts(f).module
     pysftp = "pysftp" in f.source
@@ -8977,8 +9151,17 @@ _HOSTKEY_PATS = (
 )
 
 
+def _hostkey_strings_may_hit(f: _File) -> bool:
+    """Prefilter of :func:`_hostkey_strings`: a string's content is a slice of the source
+    (interpolations blanked), so an ``_SSH_NOCHECK`` match needs its option name there."""
+    lowered = _fold(f.source)
+    return any(n in lowered for n in _SSH_NOCHECK_OPTIONS)
+
+
 def _hostkey_strings(f: _File) -> Iterator[Hit]:
     """``StrictHostKeyChecking=no`` in string literals of code (ssh argv, options)."""
+    if not _hostkey_strings_may_hit(f):
+        return
     for stmt in f.statements():
         view = f.view(stmt)
         if _local_only(view.text):
