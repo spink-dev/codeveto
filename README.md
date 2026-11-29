@@ -204,6 +204,7 @@ on Windows) and is unrestricted; `--config FILE` adds another trusted file, and
 - [Documentation][site-docs] and the [rule catalogue][site-rules] on the website
 - [Git hooks](https://codeveto.x47.dev/docs/git-hooks/): pre-commit and pre-push hooks
 - [the agents guide](https://codeveto.x47.dev/docs/local-and-agents/): Claude Code and Codex hooks, the MCP server
+- [examples/](https://github.com/spink-dev/codeveto/blob/main/examples/README.md): ready-to-copy configs, CI workflows, Git hooks and agent setups, and a runnable demo
 - [docs/RULES-GUIDE.md](https://github.com/spink-dev/codeveto/blob/main/docs/RULES-GUIDE.md): writing rules
 - [docs/SPEC.md](https://github.com/spink-dev/codeveto/blob/main/docs/SPEC.md): the full specification
 - [SECURITY.md](https://github.com/spink-dev/codeveto/blob/main/SECURITY.md): reporting a vulnerability, threat model
