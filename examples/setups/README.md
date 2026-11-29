@@ -56,3 +56,5 @@ codex mcp add codeveto -- \
 - [Reviewing in CI](https://codeveto.x47.dev/docs/ci/)
 - [Git hooks](https://codeveto.x47.dev/docs/git-hooks/)
 - [Coding agents](https://codeveto.x47.dev/docs/local-and-agents/)
+- [The agent skill](../../skills/codeveto/SKILL.md), installed with
+  `npx skills add spink-dev/codeveto`

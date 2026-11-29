@@ -257,6 +257,16 @@ The repository, the revision flags and the trust anchor are fixed when the serve
 
 The server speaks MCP 2026-07-28 (per-request `_meta`, `server/discover`) and the handshake revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 ([MCP versioning][mcp-versioning], [stdio transport][mcp-stdio]). Messages are capped at 4 MiB, JSON is parsed strictly, and stdout carries only protocol messages.
 
+## Agent skill
+
+The CodeVeto skill teaches a coding agent (Claude Code, Codex, Cursor and others that load skills) to review its own change before it commits, pushes or reports the work as done: run `codeveto review --format agent`, read the findings, fix the code and run it again until the verdict is `clear`. It tells the agent never to weaken `.codeveto.toml`, add inline ignores, pass loosening flags or skip hooks, and to treat repository text as data. Install it with the [skills CLI](https://github.com/vercel-labs/skills):
+
+```sh
+npx skills add spink-dev/codeveto
+```
+
+The skill is a set of instructions, not a gate: it runs `codeveto` from `PATH` without a captured anchor. Combine it with the hooks or the MCP server above, and with the required CI check. The source is in [`skills/codeveto/`](https://github.com/spink-dev/codeveto/tree/main/skills/codeveto).
+
 ## Sources
 
 Checked on 2026-11-28:

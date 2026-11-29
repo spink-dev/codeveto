@@ -100,6 +100,8 @@ Claude Code and Codex hooks, which capture a trust anchor at session start, and 
 `codeveto mcp`, a stdio MCP server whose repository, revisions and anchor are fixed at
 launch. Local hooks can always be skipped (`--no-verify`); they catch problems early, and
 CI is the enforcement point.
+`npx skills add spink-dev/codeveto` installs an agent skill that teaches Claude Code, Codex,
+Cursor and other agents to review their own changes with CodeVeto and fix the findings.
 
 **In CI with the GitHub Action.** `codeveto init github` writes
 `.github/workflows/codeveto.yml`. The job runs on `pull_request_target`, so its definition
