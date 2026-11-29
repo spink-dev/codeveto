@@ -12,8 +12,9 @@
 # type ends the review `incomplete` (exit 2).
 # Reference: https://codeveto.x47.dev/docs/configuration/
 
-# Block on errors only (the default). "warning" is what --strict does.
-fail_on = "error"
+# The lowest severity that blocks. Left unset so each repository's own fail_on
+# applies: a value set here overrides the repository's, in either direction.
+# fail_on = "warning"         # what --strict does; "never" only reports
 
 # Honour inline ignore comments that are unchanged from the trust anchor
 # (https://codeveto.x47.dev/docs/configuration/#inline-ignores).
