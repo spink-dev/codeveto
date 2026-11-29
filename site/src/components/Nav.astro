@@ -1,6 +1,7 @@
 ---
 import Brand from './Brand.astro';
 import Button from './Button.astro';
+import Search from './Search.astro';
 import { GITHUB_URL } from '../config';
 
 const links = [
@@ -8,6 +9,15 @@ const links = [
   { label: 'Docs', href: '/docs/' },
   { label: 'Rules', href: '/rules/' },
   { label: 'Changelog', href: '/changelog/' },
+  { label: 'GitHub', href: GITHUB_URL },
+];
+/** The phone menu also lists Download, which the wide nav reaches through Install. */
+const menuLinks = [
+  { label: 'Examples', href: '/examples/' },
+  { label: 'Docs', href: '/docs/' },
+  { label: 'Rules', href: '/rules/' },
+  { label: 'Changelog', href: '/changelog/' },
+  { label: 'Download', href: '/download/' },
   { label: 'GitHub', href: GITHUB_URL },
 ];
 const path = Astro.url.pathname;
@@ -20,8 +30,45 @@ const current = (href: string) => (href.startsWith('/') && path.startsWith(href)
     <nav class="links" aria-label="Primary">
       {links.map((l) => <a href={l.href} aria-current={current(l.href)}>{l.label}</a>)}
     </nav>
+    <a
+      class="search-field"
+      href="/docs/"
+      aria-label="Search the site"
+      aria-keyshortcuts="Control+K Meta+K /"
+      data-search-trigger
+    >
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.75"></circle>
+        <path d="M10.5 10.5L14 14"></path>
+      </svg>
+      <span class="search-word">Search</span>
+      <kbd class="search-hint" data-search-key>Ctrl K</kbd>
+    </a>
+    <a class="icon-button search-icon" href="/docs/" aria-label="Search the site" data-search-trigger>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.75"></circle>
+        <path d="M10.5 10.5L14 14"></path>
+      </svg>
+    </a>
+    <button type="button" class="menu-button" popovertarget="nav-menu">Menu</button>
     <Button href="/#install" size="sm" class="nav-install">Install</Button>
   </div>
+  <div id="nav-menu" class="menu" popover>
+    <nav aria-label="Primary">
+      <ul>
+        {
+          menuLinks.map((l) => (
+            <li>
+              <a href={l.href} aria-current={current(l.href)}>
+                {l.label}
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+  </div>
+  <Search />
 </header>
 
 <style>
@@ -62,13 +109,154 @@ const current = (href: string) => (href.startsWith('/') && path.startsWith(href)
     }
   }
 
-  @media (max-width: 1000px) {
-    .links {
+  /* Search trigger, styled as a small field; a link to /docs/ until the script upgrades it. */
+  .search-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 6px 0 10px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-md);
+    color: var(--ink-3);
+    flex-shrink: 0;
+    transition:
+      color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease;
+  }
+
+  .search-word {
+    font-size: 0.875rem;
+    line-height: 1;
+  }
+
+  .search-hint {
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--ink-3);
+    font: 400 0.75rem/1.4 var(--font-mono);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .search-field:hover {
+      color: var(--ink-2);
+      border-color: var(--ink-3);
+    }
+  }
+
+  /* Phone controls: icon-only search and the Menu popover button. */
+  .icon-button,
+  .menu-button {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    height: 40px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--ink-2);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      color var(--duration-hover) ease,
+      background-color var(--duration-hover) ease;
+  }
+
+  .icon-button {
+    width: 40px;
+  }
+
+  .menu-button {
+    padding: 0 10px;
+    font: 400 0.9375rem/1 var(--font-sans);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .icon-button:hover,
+    .menu-button:hover {
+      color: var(--ink);
+      background: var(--bg-2);
+    }
+  }
+
+  .menu {
+    position: fixed;
+    inset: 60px clamp(20px, 5vw, 48px) auto auto;
+    width: min(280px, 100vw - 32px);
+    margin: 0;
+    padding: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-lg);
+    box-shadow: none;
+  }
+
+  .menu ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .menu a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 12px 16px;
+    border-radius: calc(var(--radius-lg) - 8px);
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+    line-height: 1.4;
+    transition:
+      color var(--duration-hover) ease,
+      background-color var(--duration-hover) ease;
+  }
+
+  .menu a[aria-current='page'] {
+    color: var(--ink);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .menu a:hover {
+      color: var(--ink);
+      background: var(--bg-2);
+    }
+  }
+
+  @media (max-width: 999.98px) {
+    .nav-row {
+      gap: 4px;
+    }
+
+    .links,
+    .search-field {
       display: none;
     }
 
-    .nav-row :global(.nav-install) {
+    .icon-button,
+    .menu-button {
+      display: inline-flex;
+    }
+
+    .search-icon {
       margin-left: auto;
+    }
+
+    .nav-row :global(.nav-install) {
+      margin-left: 4px;
+    }
+  }
+
+  /* At 320px the brand, search, Menu and Install only fit inside the gutters this tight. */
+  @media (max-width: 359.98px) {
+    .menu-button {
+      padding: 0 6px;
+    }
+
+    .nav-row :global(.nav-install) {
+      margin-left: 0;
     }
   }
 </style>
