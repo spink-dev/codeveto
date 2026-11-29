@@ -55,6 +55,12 @@ PREFILTERS: list[tuple[Any, str, tuple[str, ...]]] = [
             "security/world-writable",
         ),
     ),
+    (
+        secrets,
+        "_may_match",
+        ("secrets/private-key", "secrets/url-credentials", "secrets/generic-assignment"),
+    ),
+    (secrets, "_holds", ("secrets/private-key",)),
 ]
 """(module, prefilter, rules it gates): each prefilter answers ``True`` to let a file
 (or a line) through."""

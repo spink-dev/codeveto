@@ -160,21 +160,45 @@ def _line_matches(
     needles: tuple[str, ...],
     *,
     folded: bool = False,
+    required: tuple[str, ...] = (),
 ) -> Iterator[tuple[int, str, re.Match[str]]]:
     """``(line, full line, match)`` for each match on a changed line, once per start.
 
-    A line is searched only when it contains one of ``needles`` (compared in
-    lower case when ``folded``). Windows of long lines are searched, and each
+    A line is searched only when it contains one of ``needles`` (ASCII,
+    compared in lower case when ``folded``) and every one of ``required``
+    (each a literal every match of ``pattern`` holds); a file without them
+    is not read line by line. Windows of long lines are searched, and each
     match is redone on the full line at its start, so a token that crosses a
     window edge is matched whole and a match that a window edge cut out of a
     longer token (the lookbehind sees the real line) is dropped.
     """
+    if not _may_match(ctx.new_text or "", needles, folded, required):
+        return
     seen: set[tuple[int, int]] = set()
     for number, text in ctx.changed_lines():
         probe = text.lower() if folded else text
         if needles and not any(n in probe for n in needles):
             continue
+        if required and not all(n in text for n in required):
+            continue
         yield from _window_matches(ctx, number, text, pattern, seen)
+
+
+def _may_match(
+    text: str, needles: tuple[str, ...], folded: bool, required: tuple[str, ...]
+) -> bool:
+    """The file-wide prefilter of :func:`_line_matches`: could any line of ``text`` pass?
+
+    Every window is a slice of the text, and lower-casing maps no character
+    onto ASCII by its neighbours, so a needle in a window (lowered) is in the
+    text (lowered).
+    """
+    if any(n not in text for n in required):
+        return False
+    if needles:
+        probe = text.lower() if folded else text
+        return any(n in probe for n in needles)
+    return True
 
 
 def _window_matches(
@@ -195,6 +219,11 @@ def _window_matches(
         match = window_match if whole else pattern.match(full, start)
         if match is not None:
             yield number, full, match
+
+
+def _holds(text: str, *needles: str) -> bool:
+    """Prefilter: does ``text`` hold one of ``needles`` (a marker a finder needs)?"""
+    return any(n in text for n in needles)
 
 
 def _provider_gate(providers: tuple[Provider, ...]) -> re.Pattern[str] | None:
@@ -1115,6 +1144,8 @@ def _same_object_kty(lines: tuple[str, ...], index: int, column: int, lo: int, h
 
 
 def _jwk_keys(ctx: FileContext) -> Iterator[Hit]:
+    if not _holds(ctx.new_text or "", "kty"):
+        return  # a private member counts only in an object with a kty (_same_object_kty)
     lines = ctx.lines
     needles = ('"d"', "'d'", "d:", "d=", "d =")
     for number, _, match in _line_matches(ctx, _JWK_MEMBER, needles):
@@ -1497,10 +1528,12 @@ def private_key(ctx: FileContext) -> Iterator[Hit]:
     if not ctx.added_lines:
         return
     lines = ctx.lines
+    # Each finder reads only lines that hold its marker (lines are slices of the text).
+    text = ctx.new_text or ""
     blocks = (
-        *private_key_blocks(lines),
-        *encoded_key_blocks(lines),
-        *_putty_blocks(lines, require_header=True),
+        *(private_key_blocks(lines) if _holds(text, "PRIVATE KEY") else ()),
+        *(encoded_key_blocks(lines) if _holds(text, *_ENCODED_KEY) else ()),
+        *(_putty_blocks(lines, require_header=True) if _holds(text, "Private-Lines:") else ()),
     )
     for block in blocks:
         yield block.hit(f"Private key ({block.label}) in the change")
@@ -1666,12 +1699,14 @@ def url_credentials(ctx: FileContext) -> Iterator[Hit]:
     covered: dict[int, list[tuple[int, int]]] | None = None
     docs: frozenset[int] | None = None
     found: list[tuple[int, int, int, int, str]] = []  # line, column, start, end, message
-    for number, _, match in _line_matches(ctx, URL_CREDENTIALS, ("@",)):
+    for number, _, match in _line_matches(ctx, URL_CREDENTIALS, ("@",), required=("://",)):
         if real_url_password(match):
             start, end = match.span("password")
             message = f"Password in a {match.group('scheme')} URL"
             found.append((number, match.start() + 1, start, end, message))
-    for number, full, match in _line_matches(ctx, _QUERY_PASSWORD, ("pass", "pwd"), folded=True):
+    for number, full, match in _line_matches(
+        ctx, _QUERY_PASSWORD, ("pass", "pwd"), folded=True, required=("://",)
+    ):
         span = _query_passwords(full, match)
         if span is not None:
             found.append((number, span[0] + 1, *span, "Password in a URL query"))
