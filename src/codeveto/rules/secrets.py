@@ -29,6 +29,7 @@ import re
 import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import cache
 
 from codeveto import jsonsafe
 
@@ -196,12 +197,34 @@ def _window_matches(
             yield number, full, match
 
 
+def _provider_gate(providers: tuple[Provider, ...]) -> re.Pattern[str] | None:
+    """A regex for "holds a needle of one of ``providers``"; ``None`` when one has none."""
+    if not providers or not all(p.needles for p in providers):
+        return None
+    return _needle_gate(tuple(n for p in providers for n in p.needles))
+
+
+@cache
+def _needle_gate(needles: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile("|".join(re.escape(n) for n in sorted(set(needles), key=lambda n: -len(n))))
+
+
 def _provider_matches(
     ctx: FileContext, providers: tuple[Provider, ...]
 ) -> Iterator[tuple[Provider, int, str, re.Match[str]]]:
-    """:func:`_line_matches` for several providers in one pass over the changed lines."""
+    """:func:`_line_matches` for several providers in one pass over the changed lines.
+
+    When every provider has needles, a line (and the file) holding none of them
+    is skipped before the providers are tried one by one: the needles are each
+    format's literal prefix, which every match holds.
+    """
+    gate = _provider_gate(providers)
+    if gate is not None and gate.search(ctx.new_text or "") is None:
+        return
     seen: list[set[tuple[int, int]]] = [set() for _ in providers]
     for number, text in ctx.changed_lines():
+        if gate is not None and gate.search(text) is None:
+            continue
         for index, provider in enumerate(providers):
             if not provider.needles or any(n in text for n in provider.needles):
                 for _, full, match in _window_matches(

@@ -19,7 +19,7 @@ import pytest
 from codeveto import languages
 from codeveto.engine import DefaultPolicy, review
 from codeveto.model import Changeset, FileChange
-from codeveto.rules import load_rules, pack_names, security
+from codeveto.rules import load_rules, pack_names, secrets, security
 from codeveto.rules.base import Example, FileContext, Registry, bad
 from codeveto.rules.examples import example_changeset, load_examples
 
@@ -58,6 +58,8 @@ PREFILTERS: list[tuple[Any, str, tuple[str, ...]]] = [
 ]
 """(module, prefilter, rules it gates): each prefilter answers ``True`` to let a file
 (or a line) through."""
+
+PROVIDER_RULES = tuple(sorted(secrets.PROVIDERS))
 
 EXTRA_BAD: dict[str, list[Example]] = {
     "security/host-key-verification-disabled": [
@@ -162,15 +164,31 @@ def test_bad_examples_pass_their_prefilter(
     assert checked, f"no bad example of {rule_ids} is found through {name}"
 
 
+def test_bad_examples_pass_the_provider_gate() -> None:
+    checked = 0
+    for rule_id in PROVIDER_RULES:
+        gate = secrets._provider_gate(secrets.PROVIDERS[rule_id])
+        assert gate is not None, rule_id
+        for example in _bad_examples(rule_id):
+            for path, _, _ in example.expect:
+                text = example.files[path].new or ""
+                assert gate.search(text), (rule_id, example.note)
+                lines = [line for line in text.split("\n") if gate.search(line)]
+                assert lines, (rule_id, example.note)
+                checked += 1
+    assert checked >= 2 * len(PROVIDER_RULES)
+
+
 def test_prefilters_change_no_finding(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every prefiltered rule reports the same on every example file of every pack with its
     prefilters forced open."""
-    rule_ids = {r for _, _, rules in PREFILTERS for r in rules}
+    rule_ids = {r for _, _, rules in PREFILTERS for r in rules} | set(PROVIDER_RULES)
     registry = _registry(tuple(sorted(rule_ids)))
     changesets = [example_changeset(e) for e in _all_examples()]
     gated = [_report(cs, registry) for cs in changesets]
     for module, name, _ in PREFILTERS:
         monkeypatch.setattr(module, name, lambda *args, **kwargs: True)
+    monkeypatch.setattr(secrets, "_provider_gate", lambda providers: None)
     opened = [_report(cs, registry) for cs in changesets]
     assert gated == opened
     assert sum(1 for report in gated for row in report if len(row) == 8) > 50
