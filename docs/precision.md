@@ -934,6 +934,51 @@ they look for (`paramiko`, `trust_remote_code`, `tarfile`/`unpack_archive`),
 as the agent pack's prefilters do; that is left for a performance pass,
 since no budget is at risk.
 
+### Performance pass (0.3.0)
+
+That pass, done for 0.3.0 (PLAN H8). Only time changed: every finding,
+issue and coverage entry is byte-identical before and after on all 59
+corpora (the 57 of the 0.2.0 audit, the standard library and
+node_modules; 50,351 findings).
+
+- One walk of each Python file's AST is shared by the security rules
+  (`FileContext.memo`), and each AST-based rule first checks the tree's
+  identifiers and string constants for a name every one of its findings
+  needs (`paramiko`'s policy setter, `trust_remote_code`, `tarfile`).
+- The text-based security scans first check the file for a literal that
+  every match of their sink pattern holds (read from the parsed pattern),
+  and skip the binding walk when no statement matches a sink.
+- `secrets/provider-token` checks each format's literal prefix before trying
+  it; `private-key` and `url-credentials` read a file only when it holds
+  their markers; `agent/auto-approve-enabled` reads only lines that hold a
+  flag.
+
+`scripts/bench.py`, median of three runs. The machine was not idle (load
+average 3 to 5 on 15 cores), so both columns sit above the table above:
+
+| Corpus | Wall s | Rules s | Slowest review s | Peak RSS MiB | Budget events |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| python-stdlib | 178.3 → 85.0 (−52%) | 168.6 → 68.4 | 49.8 → 23.0 | 773 → 802 | 0 |
+| site-node-modules | 209.1 → 127.3 (−39%) | 185.6 → 104.8 | 40.6 → 23.2 | 459 → 466 | 0 |
+| synthetic (33 cases) | 104.3 → 62.4 (−40%) | 91.1 → 48.5 | 9.7 → 5.1 | 501 → 517 | 0 |
+
+Part of the drop in rule seconds on the standard library is the shared walk,
+which the benchmark now counts as context time (6.8 → 13.2 s). The largest
+single gains are `tls-verification-disabled` (8.9 → 0.6 s),
+`host-key-verification-disabled` (8.0 → 0.2 s) and `unsafe-deserialization`
+(7.8 → 0.5 s) on the standard library, and `xss-sink` (8.0 → 2.8 s),
+`provider-token` (8.0 → 1.1 s) and `auto-approve-enabled` (7.6 → 0.5 s) on
+node_modules. `agent/reviewer-directive` and `agent/injection-phrase` are
+unchanged (about 18 s each on node_modules) and are now the largest cost.
+Peak memory is 1.5 to 4% higher. `bench.py synthetic --max-rule-seconds 2`
+passes.
+
+The literal reader uses the standard library's private `re._parser`; a
+pattern it cannot read gets no prefilter, so nothing is skipped.
+`tests/rules/test_prefilters.py` checks that every bad example passes each
+prefilter and that every pack's examples give the same findings with all
+prefilters forced open.
+
 ### Known limitations after phase G
 
 In addition to the list above, which still holds:
