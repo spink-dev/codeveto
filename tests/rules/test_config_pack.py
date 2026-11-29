@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -264,6 +265,20 @@ def test_duplicate_json_key_is_fast_on_large_data_without_repeats() -> None:
     rows = ",\n".join(row % i for i in range(17_000))
     text = '{"source_filename": "x.wast",\n "commands": [\n' + rows + "\n]}\n"
     ctx = _ctx("spec/vectors.json", text)
-    started = time.perf_counter()
     assert list(duplicate_json_key(ctx)) == []
-    assert time.perf_counter() - started < 0.5
+    # Timed against the tokenizer the fast path skips, so a slow runner does not fail it:
+    # about 0.36 of the tokenizer's time here; without the fast path the rule runs the
+    # parse and the tokenizer, more than 1.
+    rule = _best_time(lambda: list(duplicate_json_key(ctx)))
+    tokenizer = _best_time(lambda: list(json_duplicates(text, jsonc=False)))
+    assert rule < 0.6 * tokenizer, (rule, tokenizer)
+
+
+def _best_time(run: Callable[[], object], times: int = 3) -> float:
+    """The fastest of ``times`` runs, in seconds (the least disturbed by other load)."""
+    best = float("inf")
+    for _ in range(times):
+        started = time.perf_counter()
+        run()
+        best = min(best, time.perf_counter() - started)
+    return best
