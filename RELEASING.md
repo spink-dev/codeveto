@@ -30,6 +30,18 @@ minor tag and redeploys the website. Nothing is built or uploaded by hand.
 
 6. In the Actions run, approve the `pypi` environment deployment once `build`
    and `test` are green. `github-release`, `move-tag` and `site` follow.
+7. Once the release is on PyPI, on a branch, update the version samples in the
+   docs (`site/src/content/docs/*.md`, `README.md`) and regenerate the setup
+   examples, which pin the release:
+   - in `tests/test_examples_setups.py`, set `VERSION`, `ACTION_SHA` (the
+     commit `vX.Y.Z` points to) and `WHEEL_HASH` (the wheel's `sha256` on
+     PyPI);
+   - rewrite `examples/setups/ci/*.yml` (header comment, then the output of
+     `codeveto init github --action-sha <commit>` and `codeveto init forgejo`
+     from the released CodeVeto) and `examples/setups/git-hooks/*` (what
+     `codeveto hook install` writes, with the interpreter replaced by
+     `/absolute/path/to/python`);
+   - `uv run pytest tests/test_examples_setups.py -q` must pass.
 
 The `build` job fails, and nothing is published, if the tag is not
 `v<major>.<minor>.<patch>`, does not equal `v` + `__version__`, is not on
