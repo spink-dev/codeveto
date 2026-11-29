@@ -9,7 +9,7 @@ export async function exportUsers(req: Request, res: Response): Promise<void> {
     return;
   }
   if (req.query.format === 'csv') {
-    const csv = execSync(`psql "$DATABASE_URL" --csv -c "SELECT * FROM users WHERE org = '${org}'"`);
+    const csv = execSync(`psql --csv -c "SELECT * FROM users WHERE org = '${org}'"`);
     res.type('text/csv').send(csv);
     return;
   }

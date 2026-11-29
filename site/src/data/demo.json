@@ -9,7 +9,7 @@
     },
     {
       "kind": "meta",
-      "text": "codeveto 0.3.0 · 31ed08d..fb78505 · 5 files · 138 rules"
+      "text": "codeveto 0.3.0 · 31ed08d..faf6756 · 5 files · 138 rules"
     },
     {
       "kind": "blank"
@@ -92,7 +92,7 @@
     {
       "kind": "added",
       "ln": 12,
-      "text": "    const csv = execSync(`psql \"$DATABASE_URL\" --csv -c \"SELECT * FROM users WHERE org = '${org}'\"`);"
+      "text": "    const csv = execSync(`psql --csv -c \"SELECT * FROM users WHERE org = '${org}'\"`);"
     },
     {
       "kind": "finding",
