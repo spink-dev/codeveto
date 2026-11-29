@@ -220,7 +220,7 @@ Research and probe outputs were working files in the orchestrator's scratchpad; 
 | H5 | Escape raw U+FEFF in source; source-scan test | Light | H0 | done |
 | H6 | Release: move-tag retries; hash-pinned build backend | Medium | H0 | done |
 | H7 | Website CSP and security headers; `check-csp.mjs` | Medium | H0 | done |
-| H8 | Phase G performance: prefilters, shared per-file walk, provider-token gate | Heavy | H1, H4, H5 | |
+| H8 | Phase G performance: prefilters, shared per-file walk, provider-token gate | Heavy | H1, H4, H5 | done |
 | H9 | SPEC and SECURITY.md in line with the 0.3 code | Medium | H0 | done |
 | H10 | Docs samples and CI pins for 0.3.0 | Light | H9 | done |
 | H11 | Website examples, security page and docs cleanup (hardening session, branch `site-examples`) | — | H7 | done |
