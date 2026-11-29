@@ -37,10 +37,12 @@ import { packCount, rulesSection } from '../../data/home';
 
   .rule-row {
     display: grid;
-    grid-template-columns: minmax(0, 3fr) minmax(0, 6fr) 90px;
+    /* The count track's 5rem floor ("103 rules" fits) keeps the rule-ID column aligned
+       across rows. */
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) minmax(5rem, auto);
     gap: 24px;
     align-items: baseline;
-    padding: 18px 0;
+    padding: 18px 16px;
     border-bottom: 1px solid var(--line);
     transition: background-color var(--duration-hover) ease;
   }
@@ -63,6 +65,7 @@ import { packCount, rulesSection } from '../../data/home';
 
   p {
     margin: 4px 0 0;
+    max-width: 44ch;
     color: var(--ink-3);
     font-size: 0.9375rem;
   }
@@ -82,6 +85,7 @@ import { packCount, rulesSection } from '../../data/home';
 
   .count {
     text-align: right;
+    white-space: nowrap;
     font-variant-numeric: tabular-nums;
     color: var(--ink-2);
     font-size: 0.9375rem;
@@ -95,7 +99,7 @@ import { packCount, rulesSection } from '../../data/home';
 
   @media (max-width: 1000px) {
     .rule-row {
-      grid-template-columns: minmax(0, 1fr) 70px;
+      grid-template-columns: minmax(0, 1fr) auto;
     }
 
     .ids {

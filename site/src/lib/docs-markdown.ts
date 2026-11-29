@@ -9,7 +9,9 @@
  *   (src/scripts/copy.ts); the info string `output` marks terminal output, which gets
  *   a label and no copy button;
  * - a blockquote that starts with `[!NOTE]` or `[!WARNING]` becomes a plain note;
- * - tables sit in their own horizontal scroller;
+ * - tables sit in their own horizontal scroller; they carry explicit ARIA table roles and
+ *   each body cell a `data-label` with its column header, so docs.css can stack them on
+ *   phones without losing the table semantics;
  * - links to other sites get rel="noopener noreferrer".
  */
 import type { MarkdownIt as MarkdownItInstance, Token } from 'markdown-it';
@@ -174,6 +176,49 @@ function markCallouts(tokens: Token[]): void {
   }
 }
 
+const TABLE_ROLES: Record<string, string> = {
+  thead_open: 'rowgroup',
+  tbody_open: 'rowgroup',
+  tr_open: 'row',
+  th_open: 'columnheader',
+  td_open: 'cell',
+};
+
+/** Plain text of an inline token: Markdown and code backticks dropped, whitespace collapsed. */
+function plainText(inline: Token | undefined): string {
+  const parts = (inline?.children ?? []).map((c) =>
+    c.type === 'softbreak' || c.type === 'hardbreak' ? ' ' : c.content,
+  );
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Give table sections, rows and cells their ARIA roles (a stacked, `display: block` table
+ * keeps its semantics) and every body cell a `data-label` with its column's header text.
+ * Attribute values are escaped by markdown-it's renderAttrs.
+ */
+function markTables(tokens: Token[]): void {
+  let labels: string[] = [];
+  let column = 0;
+  let inHead = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token) continue;
+    const role = TABLE_ROLES[token.type];
+    if (role) token.attrSet('role', role);
+    if (token.type === 'table_open') labels = [];
+    else if (token.type === 'thead_open') inHead = true;
+    else if (token.type === 'thead_close') inHead = false;
+    else if (token.type === 'tr_open') column = 0;
+    else if (token.type === 'th_open' && inHead) labels.push(plainText(tokens[i + 1]));
+    else if (token.type === 'td_open') {
+      const label = labels[column];
+      if (label) token.attrSet('data-label', label);
+      column++;
+    }
+  }
+}
+
 function createRenderer(): { md: MarkdownItInstance; headings: DocHeading[] } {
   const md = createSafeMarkdown();
   const headings: DocHeading[] = [];
@@ -181,6 +226,7 @@ function createRenderer(): { md: MarkdownItInstance; headings: DocHeading[] } {
 
   md.core.ruler.push('codeveto-docs', (state) => {
     markCallouts(state.tokens);
+    markTables(state.tokens);
     for (let i = 0; i < state.tokens.length; i++) {
       const token = state.tokens[i];
       if (token?.type !== 'heading_open') continue;
@@ -213,8 +259,14 @@ function createRenderer(): { md: MarkdownItInstance; headings: DocHeading[] } {
     return token ? codeFigure(token.content, 'text') : '';
   };
 
-  md.renderer.rules.table_open = () => '<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table>\n';
+  md.renderer.rules.table_open = () =>
+    '<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table role="table">\n';
   md.renderer.rules.table_close = () => '</table></div>\n';
+  // The value wrapper lets a stacked cell lay out as label (td::before) and value.
+  md.renderer.rules.td_open = (tokens, idx, options, _env, self) =>
+    `${self.renderToken(tokens, idx, options)}<span class="td-v">`;
+  md.renderer.rules.td_close = (tokens, idx, options, _env, self) =>
+    `</span>${self.renderToken(tokens, idx, options)}`;
 
   md.renderer.rules.blockquote_open = (tokens, idx) => {
     const kind = tokens[idx]?.meta?.callout as string | undefined;
